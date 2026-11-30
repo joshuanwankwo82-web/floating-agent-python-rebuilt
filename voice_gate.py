@@ -15,8 +15,10 @@ recognition / PyAudio), turning on reports that fact instead of pretending
 to listen -- same honest-control rule the rest of Friday follows.
 """
 
-ENABLE_MESSAGE = "Voice chat turned on, sir."
-DISABLE_MESSAGE = "Voice chat turned off, sir."
+ENABLE_MESSAGE = "Voice chat turned on."
+DISABLE_MESSAGE = "Voice chat turned off."
+# (spoken address follows the Profile display name via _spoken_lead();
+# the on/off confirmations stay short and unconditional)
 
 
 class VoiceChatGate:
@@ -77,7 +79,7 @@ class VoiceChatGate:
             reason = self._last_error or "the microphone stack did "
             "not start"
             self._announce(
-                f"Sir, I couldn't turn on voice chat — {reason}.")
+                f"{_spoken_lead()}I couldn't turn on voice chat — {reason}.")
             self._on_changed(False)
             return self._enabled
         self._enabled = True
@@ -122,3 +124,15 @@ class VoiceChatGate:
             worker.pause()
         except Exception:  # noqa: BLE001
             pass
+
+def _spoken_lead():
+    """'Name, ' when the user set a display name on the Profile page,
+    '' otherwise -- spoken announcements follow the profile instead of a
+    hardcoded honorific. Best-effort; never raises."""
+    try:
+        import user_profile
+        name = user_profile.display_name()
+        return f"{name}, " if name else ""
+    except Exception:  # noqa: BLE001
+        return ""
+

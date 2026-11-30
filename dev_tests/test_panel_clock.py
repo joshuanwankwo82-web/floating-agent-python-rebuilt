@@ -556,12 +556,14 @@ def check_alerts():
         check("alert says what and when",
               (ctrl.alertKind, ctrl.alertTitle, ctrl.alertTime) == ("alarm", "Wake up", "7:00 AM")
               and text_of(alert, "alertTitle") == "Wake up")
-        check("Friday says it out loud", said == ["Sir, it's 7:00 AM. Wake up."])
+        check("Friday says it out loud (addressed by the Profile display name "
+      "when set -- no hardcoded honorific)",
+      said == ["it's 7:00 AM. Wake up."])
         click(alert, "alert_dismiss")
         check("Dismiss -> the queued reminder rings next",
               ctrl.alertActive and ctrl.alertKind == "reminder"
               and ctrl.alertTitle == "Take pills"
-              and said[-1] == "Sir, a reminder for 7:00 AM: Take pills.")
+              and said[-1] == "a reminder for 7:00 AM: Take pills.")
         click(alert, "alert_snooze")
         check("Snooze -> alert closes", not ctrl.alertActive
               and wait_for(lambda: not alert.isVisible(), 0.5))

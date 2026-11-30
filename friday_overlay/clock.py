@@ -29,6 +29,18 @@ import time
 
 from friday_overlay import clock_data
 
+
+def _spoken_address():
+    """What Friday calls the user in spoken alerts: their display name
+    from the Profile page when set, otherwise a plain greeting-less
+    form. Best-effort and never raises -- an unreadable profile must
+    not stop an alarm from ringing."""
+    try:
+        import user_profile
+        return user_profile.display_name()
+    except Exception:  # noqa: BLE001
+        return ""
+
 POLL_MS = 50           # panel visibility check: the clock reacts at once
 TICK_MS = 1000         # alarm / reminder check
 USE_24H = False        # default format until the user picks one in the menu
@@ -412,14 +424,16 @@ def _make_controller(visible_panels=None, placement=None, speaker=None, store=No
             self._beeper.start()
             self.alertChanged.emit()
             say = None
+            lead = _spoken_address()      # "Name, " or "" -- never "Sir, "
+            lead = f"{lead}, " if lead else ""
             when = clock_data.fmt_hm(ev["hour"], ev["minute"], self.data.use24h)
             if ev["kind"] == "alarm":
-                say = f"Sir, it's {when}. {ev['title']}." if ev["title"] != "Alarm" \
-                    else f"Sir, it's {when}. Your alarm."
+                say = f"{lead}it's {when}. {ev['title']}." if ev["title"] != "Alarm" \
+                    else f"{lead}it's {when}. Your alarm."
             elif ev["kind"] == "task":
-                say = f"Sir, it's {when}. Time for your to-do: {ev['title']}."
+                say = f"{lead}it's {when}. Time for your to-do: {ev['title']}."
             else:
-                say = f"Sir, a reminder for {when}: {ev['title']}."
+                say = f"{lead}a reminder for {when}: {ev['title']}."
             if callable(self.speaker):
                 try:
                     self.speaker(say)
