@@ -423,6 +423,11 @@ class AgentTools(unittest.TestCase):
         cls.at = at
         cls.ws = tempfile.mkdtemp(prefix="fkws_")
         ws = cls.ws
+        # Friday's own state home for this test run: design-deal history
+        # must land HERE, never inside the user's project.
+        cls.home = tempfile.mkdtemp(prefix="fkhome_")
+        cls._prev_home_env = os.environ.get("FRIDAY_MEMORY_PATH")
+        os.environ["FRIDAY_MEMORY_PATH"] = cls.home
 
         class App:
             root_dir = ws
@@ -440,7 +445,12 @@ class AgentTools(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.at._ide_app = cls._prev
+        if cls._prev_home_env is None:
+            os.environ.pop("FRIDAY_MEMORY_PATH", None)
+        else:
+            os.environ["FRIDAY_MEMORY_PATH"] = cls._prev_home_env
         shutil.rmtree(cls.ws, ignore_errors=True)
+        shutil.rmtree(cls.home, ignore_errors=True)
 
     def test_off_agent_mode(self):
         at = self.at
@@ -474,7 +484,58 @@ class AgentTools(unittest.TestCase):
         out = at.ide_frontend_deal("place", trade="bakery", has="photo", project_type="landing")
         self.assertIn("PALETTES", out)
         self.assertIn("landing page", out)
-        self.assertTrue(os.path.isfile(os.path.join(self.ws, ".friday", "design-history.json")))
+        # The design-deal history lives in Friday's OWN home, keyed by the
+        # workspace -- the user's project must NOT gain a .friday folder.
+        self.assertFalse(os.path.exists(os.path.join(self.ws, ".friday")))
+        hist_files = os.listdir(os.path.join(self.home, "design-history"))
+        self.assertEqual(len(hist_files), 1)
+        with open(os.path.join(self.home, "design-history", hist_files[0]),
+                  encoding="utf-8") as fh:
+            self.assertIn("palettes", fh.read())
+
+    def test_agent_listings_hide_fridays_own_dirs(self):
+        # fs.list / fs.tree show the USER'S project: .friday and
+        # .friday_trash never appear (old projects included).
+        from friday_ide.core import WorkspaceFS
+
+        class App:
+            root_dir = self.ws
+
+            def run_later(self, ms, fn):
+                fn()
+
+        fs = WorkspaceFS(App())
+        os.makedirs(os.path.join(self.ws, ".friday"), exist_ok=True)
+        os.makedirs(os.path.join(self.ws, ".friday_trash"), exist_ok=True)
+        with open(os.path.join(self.ws, ".friday", "x.json"), "w") as fh:
+            fh.write("{}")
+        with open(os.path.join(self.ws, ".friday_trash", "gone.txt"), "w") as fh:
+            fh.write("x")
+        with open(os.path.join(self.ws, "index.html"), "w") as fh:
+            fh.write("<html></html>")
+        self.assertEqual(fs.list("."), ["index.html"])
+        self.assertEqual(fs.tree(), ["index.html"])
+        self.assertTrue(os.path.exists(os.path.join(self.ws, ".friday", "x.json")))
+
+    def test_deal_history_migrates_from_old_projects(self):
+        # A project that still carries the old in-project
+        # .friday/design-history.json keeps its palette memory: the first
+        # deal copies it out to the new home (the leftover folder stays
+        # the user's to delete).
+        old = os.path.join(self.ws, ".friday", "design-history.json")
+        os.makedirs(os.path.dirname(old), exist_ok=True)
+        with open(old, "w", encoding="utf-8") as fh:
+            fh.write('{"palettes": ["old-project-memory"], "types": [],'
+                     ' "dealt": [], "heroes": [], "moments": []}')
+        at = self.at
+        self.addCleanup(shutil.rmtree, os.path.join(self.ws, ".friday"),
+                        ignore_errors=True)   # "the user deleted the leftover"
+        at.ide_frontend_deal("software", trade="devtools", project_type="web app")
+        hist_files = os.listdir(os.path.join(self.home, "design-history"))
+        self.assertTrue(hist_files)
+        with open(os.path.join(self.home, "design-history", hist_files[0]),
+                  encoding="utf-8") as fh:
+            self.assertIn("old-project-memory", fh.read())
         app = at.ide_frontend_deal("software", trade="fintech", project_type="web app", record=False)
         self.assertIn("HERO: none", app)
         self.assertIn("Error", at.ide_frontend_deal("zzz"))

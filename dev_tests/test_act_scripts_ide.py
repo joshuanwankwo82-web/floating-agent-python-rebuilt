@@ -73,9 +73,10 @@ def install_stub_providers(behavior):
     settings_store.load = lambda: data
 
     def _factory(provider_id):
-        def _dispatch(entry, system_prompt, user_prompt, model_name):
+        def _dispatch(entry, system_prompt, user_prompt, model_name,
+                      max_tokens=None):
             call_log.append({"provider": provider_id, "system": system_prompt,
-                             "user": user_prompt})
+                             "user": user_prompt, "max_tokens": max_tokens})
             for key, fn in behavior:
                 if key in system_prompt:
                     return fn(provider_id, system_prompt, user_prompt, model_name)
@@ -261,6 +262,12 @@ def main():
             check("the report step saw the REAL step log (files + commands)",
                   "greet.py" in calls[-1]["user"]
                   and "python greet.py" in calls[-1]["user"])
+            act_calls_log = [c for c in calls
+                             if "Act step of Friday's IDE Act Script" in c["system"]]
+            check("a build's Act step gets an explicit output budget "
+                  "(whole files ride inside one JSON reply)",
+                  act_calls_log
+                  and all((c["max_tokens"] or 0) >= 4096 for c in act_calls_log))
         finally:
             ws.restore()
 
@@ -440,7 +447,55 @@ def main():
         finally:
             ws.restore()
 
-        # ---- Part I: routing -------------------------------------------------
+        # ---- Part I: a failed run reports its RAW step log -------------------
+        model_router.reset_health()
+        ws = _FakeIDESurface()
+        ws.install()
+        install_stub_providers([
+            ("Understand step of Friday's IDE Act Script",
+             lambda p, s, u, m: json.dumps({
+                 "kind": "build", "level": "guided", "level_reason": "",
+                 "done_when": "x", "target_files": [], "question": ""})),
+            ("Act step of Friday's IDE Act Script",
+             lambda p, s, u, m: json.dumps({
+                 "last_step_ok": None, "plan_step": 0,
+                 "why": "give up honestly", "action": "stuck",
+                 "args": {"reason": "no way forward from here"},
+                 "expect": "", "ask_first": ""})),
+            ("Report step of Friday's IDE Act Script",
+             lambda p, s, u, m: "I couldn't find a way forward."),
+        ])
+        try:
+            out = ide.run(task="do something impossible")
+            check("a failed run shows the RAW step log, not just prose",
+                  "Step log (raw):" in out
+                  and "no actions ran" in out
+                  and "Stopped" in out)
+        finally:
+            ws.restore()
+
+        # ---- Part I-bis: Friday's own dirs are invisible to listings ---------
+        import tempfile as _tf
+        from friday_ide.core import WorkspaceFS
+
+        class _App:
+            root_dir = _tf.mkdtemp(prefix="ide-fs-")
+
+            def run_later(self, ms, fn):
+                fn()
+
+        fs = WorkspaceFS(_App())
+        os.makedirs(os.path.join(_App.root_dir, ".friday"), exist_ok=True)
+        os.makedirs(os.path.join(_App.root_dir, ".friday_trash"), exist_ok=True)
+        with open(os.path.join(_App.root_dir, ".friday", "design-history.json"),
+                  "w") as fh:
+            fh.write("{}")
+        with open(os.path.join(_App.root_dir, "index.html"), "w") as fh:
+            fh.write("<html></html>")
+        check("fs.list shows the user's project, never Friday's own dirs",
+              fs.list(".") == ["index.html"] and fs.tree() == ["index.html"])
+
+        # ---- Part II: routing -------------------------------------------------
         check("the classifier offers the ide_task route",
               '"ide_task"' in act_script.CLASSIFY_SYSTEM
               and "ide_task" in act_script._VALID_ROUTES)

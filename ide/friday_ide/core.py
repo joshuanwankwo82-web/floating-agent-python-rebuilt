@@ -719,7 +719,13 @@ class WorkspaceFS:
 
     def list(self, path="."):
         p = self.resolve(path)
-        return sorted(os.listdir(p)) if os.path.isdir(p) else []
+        if not os.path.isdir(p):
+            return []
+        # Friday's own metadata (.friday history, .friday_trash) and the
+        # other noise dirs are invisible here: agent listings show the
+        # USER'S project, not Friday's bookkeeping (tree() already
+        # filters the same set).
+        return sorted(n for n in os.listdir(p) if n not in SKIP_DIRS)
 
     def tree(self, path=".", max_entries=2000):
         """Recursive listing of workspace-relative file paths."""
@@ -1166,7 +1172,7 @@ def find_url(text):
 
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv",
              ".idea", ".vscode", "dist", "build", ".mypy_cache",
-             ".friday_trash"}
+             ".friday_trash", ".friday"}
 
 # Name of the recoverable-trash folder Friday moves agent-deleted files into
 # (see WorkspaceFS.trash()) instead of ever permanently unlinking something

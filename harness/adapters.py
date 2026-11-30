@@ -281,6 +281,11 @@ class BaseAdapter:
         self.api_key = (self.entry.get("api_key") or "").strip()
         self.read_timeout = read_timeout
         self.entry_key = str(self.entry.get("id") or self.entry.get("name") or self.model)
+        # Optional explicit output cap. None = the provider's own default
+        # (what plain chat turns use). Act Script steps that carry whole
+        # files inside one JSON reply set this so a gateway's small
+        # default can't truncate the JSON mid-file.
+        self.max_tokens = None
 
     # -- text mode memory ------------------------------------------------
     def _cache_key(self):
@@ -426,6 +431,8 @@ class OpenAICompatAdapter(BaseAdapter):
         use_text = bool(specs) and not tools_off and (text_mode or self.text_mode)
         sys_text = system + (tool_guide(specs) if use_text else "")
         body = {"model": self.model, "messages": self.render(sys_text, history, use_text)}
+        if self.max_tokens:
+            body["max_tokens"] = self.max_tokens
         if specs and not use_text and not tools_off:
             body["tools"] = [s.openai_schema() for s in specs]
         data = post_json(self.url, body, self.headers,
@@ -578,6 +585,8 @@ class GeminiAdapter(BaseAdapter):
         use_text = bool(specs) and not tools_off and (text_mode or self.text_mode)
         sys_text = system + (tool_guide(specs) if use_text else "")
         body = {"contents": self.render(history, use_text)}
+        if self.max_tokens:
+            body["generationConfig"] = {"maxOutputTokens": self.max_tokens}
         if sys_text:
             body["systemInstruction"] = {"parts": [{"text": sys_text}]}
         if specs and not use_text and not tools_off:
@@ -746,11 +755,15 @@ def for_entry(entry, read_timeout=READ_TIMEOUT_S):
     raise ProviderError("other", f"no chat integration for check_kind {kind!r}")
 
 
-def simple_completion(entry, system, user, read_timeout=READ_TIMEOUT_S, stop_check=None):
+def simple_completion(entry, system, user, read_timeout=READ_TIMEOUT_S,
+                      stop_check=None, max_tokens=None):
     """One plain text call, no tools -- what act_script's model steps use.
-    Raises on failure (act_script.call_model turns that into CallResult)."""
+    Raises on failure (act_script.call_model turns that into CallResult).
+    max_tokens: optional explicit output cap (see BaseAdapter.max_tokens)."""
     from .loop import History  # noqa: PLC0415
     adapter = for_entry(entry, read_timeout)
+    if max_tokens:
+        adapter.max_tokens = max_tokens
     history = History(user)
     reply = adapter.complete(system or "", history, [], tools_off=True, stop_check=stop_check)
     return (reply.text or "").strip()

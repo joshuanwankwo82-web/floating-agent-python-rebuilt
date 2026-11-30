@@ -186,15 +186,17 @@ def _act():
     return act_script
 
 
-def ask_model(run, step, role, system, user, exclude=None):
+def ask_model(run, step, role, system, user, exclude=None, max_tokens=None):
     """One short model call for `step` (a display name like "Plan"), by
     `role` (what the step needs). Returns act_script.CallResult; records
-    which model did the step for the report."""
+    which model did the step for the report. max_tokens: an explicit
+    output cap for steps whose reply carries whole-file content."""
     act = _act()
     provider, degraded = act.next_provider(role, exclude=exclude)
     if provider is None:
         return act.CallResult(ok=False, error=act._NO_PROVIDER_MSG)
-    res = act.call_model(role, provider, system, user, exclude=exclude)
+    res = act.call_model(role, provider, system, user, exclude=exclude,
+                         max_tokens=max_tokens)
     if res.ok:
         run.models[step] = act.provider_label(role, res.provider)
         if degraded and exclude:
@@ -202,11 +204,12 @@ def ask_model(run, step, role, system, user, exclude=None):
     return res
 
 
-def ask_json(run, step, role, system, user, exclude=None):
+def ask_json(run, step, role, system, user, exclude=None, max_tokens=None):
     """ask_model, parsed as JSON; one retry with a stricter nudge when the
     reply isn't JSON. Returns (dict_or_None, CallResult)."""
     act = _act()
-    res = ask_model(run, step, role, system, user, exclude=exclude)
+    res = ask_model(run, step, role, system, user, exclude=exclude,
+                    max_tokens=max_tokens)
     if not res.ok:
         return None, res
     data = act._extract_json(res.text)
@@ -214,7 +217,8 @@ def ask_json(run, step, role, system, user, exclude=None):
         return data, res
     retry = ask_model(run, step, role, system,
                       user + "\n\nYour last reply wasn't valid JSON. Reply with ONLY the "
-                             "JSON object, nothing else.", exclude=exclude)
+                             "JSON object, nothing else.", exclude=exclude,
+                      max_tokens=max_tokens)
     if not retry.ok:
         return None, retry
     data = act._extract_json(retry.text)

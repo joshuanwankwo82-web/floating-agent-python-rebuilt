@@ -68,6 +68,7 @@ _dispatch_generic_http is the call Friday makes for any other provider
 the user added (OpenAI-compatible POST .../chat/completions -- see its
 own docstring).
 """
+import functools
 import json
 import re
 import time
@@ -96,7 +97,8 @@ import model_router  # noqa: E402 -- plain module, no Qt; ranks Settings models 
 # role -> faculty table any more -- the user never assigns models to jobs.
 # ---------------------------------------------------------------------------
 
-def _harness_call(entry, system_prompt, user_prompt, model_name, kind=None):
+def _harness_call(entry, system_prompt, user_prompt, model_name, kind=None,
+                  max_tokens=None):
     """One plain text call (no tools) through the harness adapter that
     speaks this entry's dialect -- the same provider layer Friday's chat
     and IDE turns use, so there is exactly one implementation of each
@@ -111,7 +113,8 @@ def _harness_call(entry, system_prompt, user_prompt, model_name, kind=None):
     try:
         return adapters.simple_completion(entry, system_prompt, user_prompt,
                                           read_timeout=REQUEST_TIMEOUT_SECONDS,
-                                          stop_check=_stop_requested)
+                                          stop_check=_stop_requested,
+                                          max_tokens=max_tokens)
     except adapters.ProviderError as exc:
         status = f"HTTP {exc.status}" if exc.status else exc.kind
         raise RuntimeError(f"{status} -- {exc.detail[:220]}" if exc.detail else status) from None
@@ -119,23 +122,31 @@ def _harness_call(entry, system_prompt, user_prompt, model_name, kind=None):
         raise RuntimeError("stopped by the user") from None
 
 
-def _dispatch_gemini(entry, system_prompt, user_prompt, model_name):
-    return _harness_call(entry, system_prompt, user_prompt, model_name, "gemini")
+def _dispatch_gemini(entry, system_prompt, user_prompt, model_name,
+                     max_tokens=None):
+    return _harness_call(entry, system_prompt, user_prompt, model_name,
+                         "gemini", max_tokens=max_tokens)
 
 
-def _dispatch_groq(entry, system_prompt, user_prompt, model_name):
-    return _harness_call(entry, system_prompt, user_prompt, model_name, "groq")
+def _dispatch_groq(entry, system_prompt, user_prompt, model_name,
+                     max_tokens=None):
+    return _harness_call(entry, system_prompt, user_prompt, model_name,
+                         "groq", max_tokens=max_tokens)
 
 
-def _dispatch_mistral(entry, system_prompt, user_prompt, model_name):
-    return _harness_call(entry, system_prompt, user_prompt, model_name, "mistral")
+def _dispatch_mistral(entry, system_prompt, user_prompt, model_name,
+                     max_tokens=None):
+    return _harness_call(entry, system_prompt, user_prompt, model_name,
+                         "mistral", max_tokens=max_tokens)
 
 
-def _dispatch_generic_http(entry, system_prompt, user_prompt, model_name):
+def _dispatch_generic_http(entry, system_prompt, user_prompt, model_name,
+                           max_tokens=None):
     """"+ Add Model" entries in their own dialect (OpenAI-compatible
     .../chat/completions or Anthropic /v1/messages, settled by
     provider_autodetect.entry_api_style)."""
-    return _harness_call(entry, system_prompt, user_prompt, model_name, "generic_http")
+    return _harness_call(entry, system_prompt, user_prompt, model_name,
+                         "generic_http", max_tokens=max_tokens)
 
 
 # check_kind -> callable(entry, system_prompt, user_prompt, model_name) ->
@@ -334,7 +345,22 @@ def note_route(text):
         pass
 
 
-def call_model(role, provider_id, system_prompt, user_prompt, exclude=None):
+@functools.lru_cache(maxsize=None)
+def _dispatch_takes_max_tokens(kind):
+    """True when the dispatch callable accepts a max_tokens keyword.
+    Test fakes keep the documented 4-arg seam; real dispatchers take the
+    optional 5th. call_model only forwards the budget when it can."""
+    import inspect
+    try:
+        params = inspect.signature(_DISPATCH[kind]).parameters
+    except Exception:  # noqa: BLE001
+        return False
+    return "max_tokens" in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def call_model(role, provider_id, system_prompt, user_prompt, exclude=None,
+               max_tokens=None):
     """Call the chosen Settings model; if it fails, move on to the next
     best model for this role (model_router order) and leave a short note
     in the progress messages. Each entry is called with its OWN model
@@ -374,7 +400,11 @@ def call_model(role, provider_id, system_prompt, user_prompt, exclude=None):
                        f"({model_router.short_error(failed_names[-1][1], 60)}) "
                        f"— switched to {name}")
         try:
-            text = dispatch(entry, system_prompt, user_prompt, model_name)
+            if max_tokens and _dispatch_takes_max_tokens(entry.get("check_kind")):
+                text = dispatch(entry, system_prompt, user_prompt, model_name,
+                                max_tokens=max_tokens)
+            else:
+                text = dispatch(entry, system_prompt, user_prompt, model_name)
         except Exception as exc:  # noqa: BLE001
             model_router.record_failure(entry_id, exc)
             failed_names.append((name, str(exc)))

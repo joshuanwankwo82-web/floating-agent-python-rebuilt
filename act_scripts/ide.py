@@ -83,6 +83,13 @@ _FORCE_RE = re.compile(r"--force|--hard|-D\b|drop\s+(table|database)|"
 
 _STOP_WORDS = ("pressed Stop",)
 
+# The Act step's JSON carries the FULL content of every file it writes.
+# A landing page is easily 6-10 KB; a provider's small default output cap
+# truncates the JSON mid-file ("the model's replies weren't usable JSON")
+# or squeezes the build into one crammed file. Give build steps an
+# explicit budget; every other step keeps the provider default.
+ACT_MAX_TOKENS = 8192
+
 
 # ---------------------------------------------------------------------------
 # Small helpers (browser.py's idiom)
@@ -166,7 +173,10 @@ Script. Read the user's workspace task and reply with ONLY a JSON object:
 Kinds:
 - build: create or change files -- a small feature, a script, a module, a \
 focused change (a big dependent multi-step build belongs to Sequential \
-Rotation, not here).
+Rotation, not here). When the workspace already has relevant files (an \
+earlier version of the page, an assets/ kit, brand material), name them \
+in target_files too: the build READS them first and improves/replaces \
+them deliberately -- it never pretends they don't exist.
 - investigate: find out or explain -- why something fails, how code is \
 wired, where something lives. READ-ONLY: nothing is written.
 - operate: run, test or verify -- execute commands, run the tests, start \
@@ -213,7 +223,13 @@ Rules:
 - KIND-VOCABULARY-RULE
 - Prefer edit_file over write_file for existing files; anchors must match \
 the file's current content EXACTLY ONCE.
-- Never invent file contents you haven't read: read before you write.
+- Never invent file contents you haven't read: read before you write. \
+When the workspace already holds relevant files (earlier version, \
+assets/, brand material), read them FIRST and build on them -- they \
+are the reference, not an obstacle.
+- ONE file per write_file action, with its full content. Never cram \
+several files' worth into one (a styles.css named by the task gets its \
+own file and its own action).
 - Set "ask_first" when it would overwrite an existing file, delete or \
 destroy anything, force-push, or publish (git push).
 - If the last step failed, recover: read the real file, fix the anchor, \
@@ -315,8 +331,10 @@ class IdeScript(engine.ActScript):
             ("This is a %s task. You may use only: %s."
              % (KINDS[run.kind]["label"], ", ".join(_ACTIONS[run.kind]))))
         user = self._decide_prompt(run, state)
+        budget = ACT_MAX_TOKENS if run.kind == BUILD else None
         for _attempt in range(2):
-            data, res = engine.ask_json(run, "Act", "coding", system, user)
+            data, res = engine.ask_json(run, "Act", "coding", system, user,
+                                        max_tokens=budget)
             if data is None:
                 run.info["_decide_error"] = (res.error if not res.ok else
                                              "the model's replies weren't usable JSON")
@@ -582,6 +600,15 @@ class IdeScript(engine.ActScript):
         for c in commands[-3:]:
             footer.append(f"Ran: {c['command']} -> "
                           + _norm(c["output"])[:160])
+        if run.status != "done":
+            # The report model writes prose; on a failed run its summary
+            # can drift (a thin log invites invention). The raw step log
+            # goes out verbatim so the user sees exactly what happened.
+            footer.append("Step log (raw):")
+            if log_lines:
+                footer += [f"  {line}" for line in log_lines[-6:]]
+            else:
+                footer.append("  (no actions ran -- nothing was changed)")
         return body + "\n" + "\n".join(footer)
 
     def review(self, run, report_text):

@@ -4243,6 +4243,36 @@ def _frontend_workspace_path(rel):
     return _ide_app.fs.resolve(rel or ".")
 
 
+def _frontend_history_path():
+    """Friday's per-workspace design-deal history, kept in FRIDAY'S OWN
+    home -- never inside the user's project (a ``.friday/`` metadata
+    folder in their Explorer read as project content). Keyed by a digest
+    of the workspace root, so each project keeps its own palette memory
+    without any file landing in it. Migrates an old in-project
+    .friday/design-history.json if one exists (the file is copied out;
+    the leftover folder is the user's to delete)."""
+    import hashlib
+
+    ws_root = _frontend_workspace_path(".")
+    digest = hashlib.sha1(os.path.abspath(ws_root).lower().encode("utf-8")).hexdigest()[:12]
+    home = (os.environ.get("FRIDAY_MEMORY_PATH")
+            or os.path.join(os.path.expanduser("~"), ".friday"))
+    hist_dir = os.path.join(home, "design-history")
+    path = os.path.join(hist_dir, f"{digest}.json")
+    if not os.path.exists(path):
+        old_path = os.path.join(ws_root, ".friday", "design-history.json")
+        if os.path.isfile(old_path):
+            try:
+                os.makedirs(hist_dir, exist_ok=True)
+                with open(old_path, encoding="utf-8") as fh:
+                    data = fh.read()
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(data)
+            except OSError:
+                pass                                  # keep going without history
+    return path
+
+
 def _frontend_sync_tree():
     sync = getattr(getattr(_ide_app, "fs", None), "_sync", None)
     if callable(sync):
@@ -4340,7 +4370,7 @@ def ide_frontend_deal(kind: str, trade: str = "", has: str = "",
         fk = _frontend_kit()
         has_list = [h.strip().lower() for h in str(has or "").replace(";", ",").split(",")
                     if h.strip()]
-        history = _frontend_workspace_path(fk.HISTORY_REL)
+        history = _frontend_history_path()
         d = fk.deal(kind, trade=trade, has=has_list or None, history_path=history,
                     record=bool(record), dark=(True if dark else None),
                     long_page=bool(long_page), project_type=str(project_type or ""))
