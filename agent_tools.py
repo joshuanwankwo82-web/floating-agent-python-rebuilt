@@ -4733,7 +4733,9 @@ def ide_run_act_script(task_description: str, mode: str = "auto") -> str:
         mode: "auto" (default -- classifies the task itself and picks
             the right pipeline), or force one of "sequential", "debug",
             "ide_task" (the focused IDE Act Script -- ide_workspace_task
-            is its direct tool), "fan_out", "debate" directly.
+            is its direct tool), "todo_task" (the To-Do Act Script --
+            todo_run_task is its direct tool), "fan_out", "debate"
+            directly.
     """
     if not is_agent_mode_on():
         return "Agent Mode / the IDE isn't open right now."
@@ -5363,6 +5365,44 @@ def _long_due(task):
     return text
 
 
+def todo_run_task(task: str = "", effort: str = "auto", resume_id: str = "",
+                  answer: str = "") -> str:
+    """Do coherent, multi-change work on the to-do list with Friday's
+    To-Do Act Script (the whole board in view):
+
+    - Capture or plan (add tasks with dates/priorities/subtasks/lists,
+      plan a day or week) -- Quick
+    - Clean up or organize (merge duplicates, make vague tasks concrete,
+      prioritize, complete or delete old ones) -- Guided
+    - Review or report (read the board, report; nothing changes) -- Quick
+
+    One batch at a time, checked after each step, resolving every task
+    through the store before anything changes (an ambiguous title is
+    refused, never guessed), pausing to ask before deletes and before
+    touching more than 8 tasks at once. It PAUSES (and says so) when it
+    needs the user's OK or a missing detail -- ask the user exactly that
+    question and call this tool again with resume_id and their answer.
+    A single quick edit ("add milk at 5") belongs to the plain todo
+    tools, not here.
+
+    Args:
+        task: The to-do task in full, in the user's words (include "go
+            deep" or "just do it quickly" if they said so).
+        effort: "auto" (default), or "quick"/"guided"/"deep" when the
+            user asked for that effort.
+        resume_id: To continue a paused task: the id it gave.
+        answer: With resume_id: the user's answer, in their words.
+    """
+    if not is_agent_mode_on():
+        return "Agent Mode isn't on right now."
+    try:
+        from act_scripts import todo as todo_script
+        return todo_script.run(task=task, effort=effort,
+                               resume_id=resume_id, answer=answer)
+    except Exception as exc:  # noqa: BLE001
+        return f"To-do task error: {exc}"
+
+
 def _pick_task(which, status, verb):
     """(task, None) or (None, message) for a number or words from a title."""
     which = (which or "").strip()
@@ -5906,6 +5946,7 @@ TOOL_FUNCTIONS = {
     "ide_git_checkout": ide_git_checkout,
     "ide_run_act_script": ide_run_act_script,
     "ide_workspace_task": ide_workspace_task,
+    "todo_run_task": todo_run_task,
 }
 
 # The IDE-specific tools only make sense — and are only worth the extra

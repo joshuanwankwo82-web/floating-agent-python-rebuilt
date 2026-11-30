@@ -458,11 +458,16 @@ def _drive(script, run):
                 break
 
         # The model's verdict on the previous step is part of Check.
+        # A "done" claim never resets the recovery counter: otherwise a
+        # model that keeps re-claiming done while the evidence gate keeps
+        # refusing would spin forever (each claim cancels the refusal
+        # count, and refusals burn no steps).
         if action.last_ok is False and run.log and run.log[-1].get("ok"):
             run.log[-1]["ok"] = False
             run.log[-1]["note"] = "the page didn't show what was expected"
             run.failures += 1
-        elif action.last_ok is True and run.log and run.log[-1].get("ok"):
+        elif (action.last_ok is True and action.kind != "done"
+              and run.log and run.log[-1].get("ok")):
             run.failures = 0
         if run.failures > MAX_RETRIES:
             run.status = "stuck"

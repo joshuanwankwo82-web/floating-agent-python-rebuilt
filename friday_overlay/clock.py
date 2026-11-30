@@ -206,6 +206,11 @@ def _make_controller(visible_panels=None, placement=None, speaker=None, store=No
                 friday_theme.add_listener(self._on_theme)
             except Exception:  # noqa: BLE001
                 pass
+            try:
+                import todo_data
+                todo_data.add_listener(self._on_todo_change)
+            except Exception:  # noqa: BLE001
+                pass
 
             self._engine = QQmlEngine()
             self._engine.rootContext().setContextProperty("clock", self)
@@ -334,19 +339,67 @@ def _make_controller(visible_panels=None, placement=None, speaker=None, store=No
 
         @Slot(str, result="QVariantList")
         def logsFor(self, date):
+            """Everything on one day: clock logs AND the to-do tasks due
+            that day (task rows carry task=True, done=status)."""
             out = []
             for e in self.data.logs_for(date):
-                when = ""
+                minutes, when = None, ""
                 if e.get("time"):
                     h, m = (int(x) for x in e["time"].split(":"))
+                    minutes = h * 60 + m
                     when = clock_data.fmt_hm(h, m, self.data.use24h)
                 out.append({"id": e["id"], "text": e["text"], "time": when,
-                            "reminder": bool(e.get("time"))})
+                            "reminder": bool(e.get("time")), "task": False,
+                            "done": False, "_min": minutes})
+            out.extend(self._todo_rows(date))
+            out.sort(key=lambda r: (r["_min"] is None, r["_min"] or 0, r["task"]))
+            for r in out:
+                r.pop("_min")
             return out
+
+        def _todo_rows(self, date_iso):
+            """The to-do tasks due on one day, shaped like log rows."""
+            rows = []
+            try:
+                import todo_data as td
+                tasks = td.all_tasks()
+            except Exception:  # noqa: BLE001 -- no store: the calendar is logs-only
+                return rows
+            for t in tasks:
+                if str(t.get("due_date") or "") != str(date_iso):
+                    continue
+                minutes, when = None, ""
+                raw = str(t.get("due_time") or "")
+                if raw:
+                    try:
+                        h, m = (int(x) for x in raw.split(":")[:2])
+                        minutes = h * 60 + m
+                        when = clock_data.fmt_hm(h, m, self.data.use24h)
+                    except Exception:  # noqa: BLE001
+                        when = raw[:12]
+                rows.append({"id": f"todo-{t.get('id')}",
+                             "text": str(t.get("text") or ""), "time": when,
+                             "reminder": False, "task": True,
+                             "done": t.get("status") == "done",
+                             "_min": minutes})
+            return rows
 
         @Slot(int, int, result="QVariantList")
         def logDays(self, year, month):
-            return self.data.log_days(year, month)
+            """Days to dot in the month grid: logged days + to-do due days."""
+            days = set(self.data.log_days(year, month))
+            try:
+                import todo_data as td
+                prefix = f"{int(year):04d}-{int(month):02d}-"
+                days |= {int(str(t["due_date"])[8:10]) for t in td.all_tasks()
+                         if str(t.get("due_date") or "").startswith(prefix)}
+            except Exception:  # noqa: BLE001
+                pass
+            return sorted(days)
+
+        def _on_todo_change(self):
+            """The to-do list changed elsewhere (panel, script): re-read."""
+            self._changed()
 
         @Slot(str, str, str, str, result=str)
         def addLog(self, date, time_text, meridiem, text):
@@ -549,6 +602,11 @@ def _make_controller(visible_panels=None, placement=None, speaker=None, store=No
             try:
                 import friday_theme
                 friday_theme.remove_listener(self._on_theme)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                import todo_data
+                todo_data.remove_listener(self._on_todo_change)
             except Exception:  # noqa: BLE001
                 pass
             _graveyard.append(self)        # outlive the engine (QML bindings)

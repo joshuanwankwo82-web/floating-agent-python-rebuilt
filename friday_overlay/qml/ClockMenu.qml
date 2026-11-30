@@ -591,6 +591,14 @@ Window {
                                 x: 8
                                 anchors.verticalCenter: parent.verticalCenter
                                 spacing: 7
+                                Text {
+                                    visible: modelData.task === true
+                                    text: modelData.done ? "☑" : "☐"
+                                    color: modelData.done ? menu.t.fg_faint
+                                                          : menu.t.accent
+                                    font.pixelSize: 13
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
                                 Rectangle {
                                     visible: parent.parent.modelData.time !== ""
                                     width: tTxt.implicitWidth + 12; height: 18; radius: 5
@@ -604,8 +612,9 @@ Window {
                                 Text {
                                     width: logList.width - 110
                                     text: parent.parent.modelData.text
-                                    color: menu.t.fg
+                                    color: modelData.done ? menu.t.fg_faint : menu.t.fg
                                     font.pixelSize: 12
+                                    font.strikeout: modelData.done === true
                                     elide: Text.ElideRight
                                     anchors.verticalCenter: parent.verticalCenter
                                 }
@@ -616,7 +625,8 @@ Window {
                                 anchors.right: parent.right; anchors.rightMargin: 4
                                 anchors.verticalCenter: parent.verticalCenter
                                 width: 20; height: 20; radius: 6
-                                visible: lm.containsMouse || xm.containsMouse
+                                visible: modelData.task !== true
+                                         && (lm.containsMouse || xm.containsMouse)
                                 color: xm.containsMouse ? menu.t.hover : "transparent"
                                 Ico { anchors.centerIn: parent; name: "close"; width: 11; height: 11
                                       tint: menu.t.danger }

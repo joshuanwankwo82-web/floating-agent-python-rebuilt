@@ -703,6 +703,85 @@ def check_with_the_real_ide():
         pump(0.3)
 
 
+def check_todo_bridge():
+    """Dated to-do tasks show up in the clock's calendar: a dot on the
+    due day, a task row in the day detail (checkbox glyph, strikethrough
+    when done), live via todo_data's listener, and the listener is gone
+    after shutdown."""
+    import todo_data as td
+
+    box = {}
+
+    class _Mem:                       # minimal memory-like store (tasks too)
+        def kv_get(self, k, d=None):
+            return box.get(k, d)
+
+        def kv_set(self, k, v):
+            box[k] = v
+
+        def __init__(self):
+            self.tasks = []
+
+        def add_task(self, text, due_date="", **extra):
+            tid = 100 + len(self.tasks)
+            obj = {"id": tid, "text": text, "due_date": due_date,
+                   "status": "pending", "created_at": 0.0,
+                   "completed_at": None}
+            obj.update(extra)
+            self.tasks.append(obj)
+            return tid
+
+        def list_tasks(self, status="pending"):
+            return [dict(t) for t in self.tasks
+                    if status == "all" or t["status"] == status]
+
+        def get_task(self, tid):
+            return next((dict(t) for t in self.tasks if t["id"] == tid), None)
+
+        def update_task(self, tid, **fields):
+            for t in self.tasks:
+                if t["id"] == tid:
+                    t.update(fields)
+                    return dict(t)
+            return None
+
+        def delete_task(self, tid):
+            self.tasks = [t for t in self.tasks if t["id"] != tid]
+
+    td.use_memory(_Mem())
+    ctrl = controller()
+    try:
+        task = td.add("Water the plants", due_date="2026-03-05",
+                      due_time="07:30")
+        check("a dated to-do task dots its day in the calendar",
+              5 in ctrl.logDays(2026, 3))
+        rows = ctrl.logsFor("2026-03-05")
+        check("the day detail lists the task with task=True",
+              any(r.get("task") and r["text"] == "Water the plants"
+                  for r in rows))
+        check("the task's time is rendered in the clock's format",
+              any(r.get("task") and r["time"] == "7:30 AM" for r in rows))
+        before = ctrl.revision
+        td.set_done(task["id"], True)
+        pump(0.1)
+        check("completing the task in the panel bumps the clock live",
+              ctrl.revision != before
+              and any(r.get("task") and r.get("done")
+                      for r in ctrl.logsFor("2026-03-05")))
+        ctrl.addLog("2026-03-05", "", "", "Note to self")
+        both = ctrl.logsFor("2026-03-05")
+        check("clock logs and task rows share the day (timed first)",
+              sum(1 for r in both if r.get("task")) == 1
+              and sum(1 for r in both if not r.get("task")) == 1
+              and both[0]["time"] == "7:30 AM")
+        check("the task row never offers the log's remove button",
+              all(not r.get("task") or r.get("id", "").startswith("todo-")
+                  for r in both))
+    finally:
+        close(ctrl)
+        td.use_memory(None)           # back to the real store
+
+
 def main():
     check_visibility_rules()
     check_panels_on_screen()
@@ -712,6 +791,7 @@ def main():
     check_clock_data()
     check_menu()
     check_alerts()
+    check_todo_bridge()
     check_app_panel_records()
     check_qml_panel_window_resolution()
     check_clock_reuses_window_across_panels()

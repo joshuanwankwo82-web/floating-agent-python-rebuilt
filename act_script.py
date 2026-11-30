@@ -780,6 +780,10 @@ files, run/test something, investigate how the workspace is wired, \
 commit the work -- governed one action at a time by the IDE Act Script. \
 (A big dependent multi-step build stays sequential; a whole-artifact \
 report stays debate.)
+- todo_task: COHERENT multi-change work on the to-do list -- capture or \
+plan a batch of tasks, clean up or organize the list, review it and \
+report -- governed one batch at a time by the To-Do Act Script. (A \
+single "add milk" belongs to the plain todo tools, not here.)
 - fan_out: breadth / independent perspectives -- research questions, \
 weighing options, wanting several independent takes merged into one.
 - debate: a single whole artifact where quality matters more than speed \
@@ -789,10 +793,11 @@ critiquing cold, and revising before it ships.
 the overhead of any of the above.
 
 Respond with ONLY a JSON object, no prose before or after:
-{"route": "sequential"|"debug"|"ide_task"|"fan_out"|"debate"|"single", "reason": "<one sentence>"}
+{"route": "sequential"|"debug"|"ide_task"|"todo_task"|"fan_out"|"debate"|"single", "reason": "<one sentence>"}
 """
 
-_VALID_ROUTES = {"sequential", "debug", "ide_task", "fan_out", "debate", "single"}
+_VALID_ROUTES = {"sequential", "debug", "ide_task", "todo_task",
+                 "fan_out", "debate", "single"}
 
 
 def thinking_classify(user_request, provider=None):
@@ -2103,7 +2108,7 @@ def run_act_script(user_request, mode="auto"):
     if not providers:
         return _NO_PROVIDER_MSG
 
-    route = mode if mode in ("sequential", "debug", "ide_task",
+    route = mode if mode in ("sequential", "debug", "ide_task", "todo_task",
                              "fan_out", "debate") else None
     if route is None:
         route, _ = thinking_classify(user_request)
@@ -2118,6 +2123,12 @@ def run_act_script(user_request, mode="auto"):
         except Exception:  # noqa: BLE001
             return "The IDE Act Script isn't available."
         return ide_script.run(task=user_request)
+    if route == "todo_task":
+        try:
+            from act_scripts import todo as todo_script
+        except Exception:  # noqa: BLE001
+            return "The To-Do Act Script isn't available."
+        return todo_script.run(task=user_request)
     if route == "fan_out":
         return run_fan_out(user_request)
     if route == "debate":

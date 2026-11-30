@@ -185,7 +185,7 @@ PERMISSIONS = [
          description="Add, change, tick off and organise your tasks and lists (the To-do panel).",
          off_note="Friday won't manage your to-dos (the To-do panel still works for you).",
          tools=("add_task", "list_tasks", "complete_task", "delete_task",
-                "update_task", "manage_task_lists")),
+                "update_task", "manage_task_lists", "todo_run_task")),
 ]
 
 # Tools that need no permission (harmless, read-only facts).

@@ -2465,4 +2465,47 @@ TOOL_SCHEMAS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "todo_run_task",
+            "description": (
+                "Do coherent, multi-change work on the to-do list with "
+                "Friday's To-Do Act Script: capture or plan a batch of "
+                "tasks (dates, priorities, subtasks, lists), clean up or "
+                "organize the list (merge duplicates, prioritize, complete "
+                "or delete old ones), or review it and report (read-only). "
+                "One batch at a time, every task resolved through the store "
+                "before anything changes, pausing before deletes and before "
+                "touching more than 8 tasks at once. For a single quick "
+                "edit (add milk at 5) use the plain todo tools instead. It "
+                "PAUSES (and says so) when it needs the user's OK or a "
+                "missing detail -- ask the user exactly that question and "
+                "call this again with resume_id and their answer."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "task": {"type": "string",
+                             "description": "The to-do task in full, in the "
+                                            "user's words (include \"go deep\" "
+                                            "or \"just do it quickly\" if they "
+                                            "said so)."},
+                    "effort": {"type": "string",
+                               "enum": ["auto", "quick", "guided", "deep"],
+                               "description": "auto (default) lets Friday "
+                                              "decide; use the explicit "
+                                              "level only when the user "
+                                              "asked for it."},
+                    "resume_id": {"type": "string",
+                                  "description": "To continue a paused task: "
+                                                 "the id it gave."},
+                    "answer": {"type": "string",
+                               "description": "With resume_id: the user's "
+                                              "answer, in their words."},
+                },
+                "required": ["task"],
+            },
+        },
+    },
 ]
