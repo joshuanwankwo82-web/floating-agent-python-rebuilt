@@ -113,24 +113,44 @@ class CirclePillTests(unittest.TestCase):
 
             items = [pill_item(handle.pill_id) for handle in handles]
             self.assertTrue(all(item is not None for item in items))
+            # -- the drag chase: the stack WINDOW eases after the circle
+            #    (it must not teleport, and pills must not be offset
+            #    outside the small window's clipped bounds) --
             self.circle._dragged = True
             self.circle.move(original.x() - 70, original.y() + 40)
-            self.pump(0.075)
+            self.pump(0.05)
             target_y = self.circle.frameGeometry().bottom() + 1
+            old_y = original.y() + self.circle.height() + 1
+            mid_y = ctrl.window.y()
+            self.assertLess(old_y + 3, mid_y,
+                            "stack did not start following the dragged circle")
+            self.assertLess(mid_y, target_y - 3,
+                            "stack teleported to the target instead of easing")
+            self.pump(0.6)
             self.assertEqual(ctrl.window.y(), target_y)
-            lags = [
-                target_y + index * ctrl.step - (ctrl.window.y() + item.y())
-                for index, item in enumerate(items)
-            ]
-            self.assertGreater(lags[0], -1)
-            self.assertLess(lags[0], lags[1])
-            self.assertLess(lags[1], lags[2])
-            self.pump(0.35)
+
+            # -- the axis of the complaint: dragging LEFT eases left --
+            #    (kept away from screen edges so no clamp muddies the
+            #    settle assertion; the circle starts pinned top-right)
+            self.circle.move(original.x() - 70, original.y())
+            self.pump(0.05)
+            old_x = ctrl.window.x()
+            self.circle.move(original.x() - 140, original.y())
+            self.pump(0.05)
+            mid_x = ctrl.window.x()
+            self.assertLess(mid_x, old_x - 3, "no horizontal easing")
+            self.pump(0.6)
+            centre = self.circle.frameGeometry()
+            self.assertLessEqual(
+                abs((ctrl.window.x() + ctrl.window.width() // 2)
+                    - int(centre.x() + centre.width() / 2)),
+                1, "stack did not settle centred under the circle")
+
+            # -- the stack laid out exactly as before at rest: pill i sits
+            #    one step under pill i-1, connectors attached --
             for index, item in enumerate(items):
                 self.assertAlmostEqual(
-                    ctrl.window.y() + item.y(),
-                    target_y + index * ctrl.step,
-                    delta=1)
+                    item.y(), index * ctrl.step, delta=1)
         finally:
             self.circle._dragged = False
             self.circle.move(original)

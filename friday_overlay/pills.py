@@ -16,10 +16,16 @@ is posted to Qt's GUI thread, where one PillController keeps a model of
 all pills and a single small QML window (qml/PillStack.qml) shows them,
 as a transient child of the circle so it follows its stacking order. The
 stack follows the circle directly in Qt (no
-round trip through Tk while it's dragged), and every change animates:
-pills drop in on a growing connector, slide when the stack reflows,
-pulse while their panel is busy and fold back into the circle when
-restored. Clicks are handed back to the pill owner's own thread
+round trip through Tk while it's dragged): while you drag the circle the
+stack window itself eases after it (a fast exponential chase, ~16 ms
+ticks) -- the whole stack glides with its connectors attached. The
+earlier design teleported the window and counter-offset each pill
+instead, but the window is only ~100 px wide, so on a real horizontal
+drag the trailing pills slid outside the window surface and were clipped
+(pills vanished / got cut, then popped back). Inside the stack every
+change still animates: pills drop in on a growing connector, slide when
+the stack reflows, pulse while their panel is busy and fold back into
+the circle when restored. Clicks are handed back to the pill owner's own thread
 (``master.run_later(0, ...)`` for the QML IDE, ``master.after(0, ...)``
 for the Tk app panels), so restore_from_pill() & co. run where they belong.
 
@@ -457,13 +463,17 @@ def _make_controller(circle_widget):
         groupChanged = Signal(str)
         onRightChanged = Signal()
         lineOffsetChanged = Signal()
-        dragFollow = Signal(int, int)
-        dragFollowReset = Signal()
 
         def __init__(self, circle):
             self._on_right = True       # the circle starts top-right
             self._line_offset = 0       # circle centre - stack centre (px)
+            self._target_pos = None     # where the eased chase is heading
             super().__init__()
+            # the drag chase: the WINDOW eases toward the circle (16 ms
+            # ticks) -- see follow()'s animate branch and _smooth_step
+            self._smooth = QTimer(self)
+            self._smooth.setInterval(16)
+            self._smooth.timeout.connect(self._smooth_step)
             self._model = PillModel()
             self._handles = {}
             self._circle = None
@@ -531,17 +541,25 @@ def _make_controller(circle_widget):
             return False
 
         def follow(self, animate=False):
-            """Pin the stack's top centre to the circle's bottom centre."""
+            """Pin the stack's top centre to the circle's bottom centre.
+
+            While the circle is dragged (`animate=True`) the window eases
+            after it via _smooth_step; every other caller snaps straight
+            there (first placement, show/hide, restore, the release snap
+            -- the circle animates that itself and the stack tracks each
+            small step exactly)."""
             if self.window is None:
                 return
             self._sync_transient_parent()
             if self._circle is None:
+                self._stop_smoothing()
                 self._sync_visible()
                 return
             try:
                 g = self._circle.frameGeometry()
             except RuntimeError:          # the circle widget was deleted
                 self._circle = None
+                self._stop_smoothing()
                 self._sync_visible()
                 return
             center = int(g.x() + g.width() / 2)
@@ -563,19 +581,54 @@ def _make_controller(circle_widget):
                 pass
             self._set_line_offset(center - (x + self.window.width() // 2))
             target = QPoint(x, y)
-            current = self.window.position()
             if animate and self.window.isVisible():
-                delta = target - current
-                if delta.x() or delta.y():
-                    self.dragFollow.emit(delta.x(), delta.y())
+                # ease the whole stack toward the circle; pills are NOT
+                # counter-offset (they would clip at the small window's
+                # bounds on any real horizontal drag)
+                self._set_target(target)
             else:
-                self.dragFollowReset.emit()
-            self.window.setPosition(target)
+                self._stop_smoothing()
+                self.window.setPosition(target)
             # the restore chevron (and the two-IDE peek) face the middle
             # of the screen: left while the circle is on the right half
             from .side import widget_on_right
             self._set_on_right(widget_on_right(self._circle))
             self._sync_visible()
+
+        def _set_target(self, target):
+            self._target_pos = target
+            if not self._smooth.isActive():
+                self._smooth.start()
+
+        def _stop_smoothing(self):
+            self._target_pos = None
+            self._smooth.stop()
+
+        def _smooth_step(self):
+            """One chase tick: move ~28% of the remaining distance (a
+            fast start, a gentle settle, ~180 ms overall), snap exactly
+            once close enough."""
+            if self.window is None or self._target_pos is None:
+                self._stop_smoothing()
+                return
+            current = self.window.position()
+            dx = self._target_pos.x() - current.x()
+            dy = self._target_pos.y() - current.y()
+            if abs(dx) <= 1 and abs(dy) <= 1:
+                self.window.setPosition(self._target_pos)
+                self._stop_smoothing()
+                return
+
+            def step(d):
+                if d == 0:
+                    return 0
+                s = d * 0.28
+                if abs(s) < 1:
+                    return 1 if d > 0 else -1
+                return int(round(s))
+
+            self.window.setPosition(QPoint(current.x() + step(dx),
+                                           current.y() + step(dy)))
 
         def _set_line_offset(self, value):
             value = int(value)
@@ -684,6 +737,7 @@ def _make_controller(circle_widget):
                 except Exception:  # noqa: BLE001
                     pass
                 self._circle = None
+            self._stop_smoothing()
             window, self.window = self.window, None
             if window is not None:
                 try:

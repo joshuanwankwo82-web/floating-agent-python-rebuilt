@@ -23,36 +23,15 @@ Item {
     // laptops) -- every fixed size below derives from it so the pill
     // hugs the screen corner instead of overlaying a maximized window
     readonly property real sf: stack.scaleF
-    readonly property int dragFollowDuration: 110 + slot * 65
-
     width: stack.width
     height: lineLen + pillH + Math.round(4 * sf)
-    property real dragX: 0
-    property real dragY: 0
+    // the stack window itself eases after the circle while it is dragged
+    // (see friday_overlay.pills), so pills simply ride along with it --
+    // no per-pill counter-offsets (those clipped at the window bounds).
     property real slotY: slot * step
-    x: dragX
-    y: slotY + dragY
+    x: 0
+    y: slotY
     Behavior on slotY { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
-
-    ParallelAnimation {
-        id: dragFollow
-        NumberAnimation { target: pill; property: "dragX"; to: 0; duration: pill.dragFollowDuration; easing.type: Easing.OutCubic }
-        NumberAnimation { target: pill; property: "dragY"; to: 0; duration: pill.dragFollowDuration; easing.type: Easing.OutCubic }
-    }
-    Connections {
-        target: pills
-        function onDragFollow(dx, dy) {
-            dragFollow.stop()
-            pill.dragX -= dx
-            pill.dragY -= dy
-            dragFollow.start()
-        }
-        function onDragFollowReset() {
-            dragFollow.stop()
-            pill.dragX = 0
-            pill.dragY = 0
-        }
-    }
 
     // status colours come from the IDE theme (friday_overlay.pills.status_color);
     // body/text colours from Friday's theme (pillTheme: grey/black/white)
