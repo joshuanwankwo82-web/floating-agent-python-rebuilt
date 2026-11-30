@@ -217,6 +217,40 @@ def chat_model_count():
     return len(_all_chat_entries(_settings_data()))
 
 
+def empty_pool_reason(surface="Friday chat"):
+    """The honest message for an empty model pool. Three different causes
+    look identical from the outside -- region_pool() returned nothing --
+    but they need different fixes, so they get different messages:
+
+      * Settings couldn't be READ (a store hiccup) -> say that; the
+        models are probably fine, retry in a moment;
+      * models ARE saved but none is callable (an entry is missing its
+        API key or model name) -> name the count and the fix;
+      * genuinely nothing configured -> the classic message.
+    """
+    try:
+        data = settings_store.load()
+    except Exception:  # noqa: BLE001
+        return (f"Settings couldn't be read just now, so I have no model "
+                f"pool for {surface}. Your models are probably fine -- "
+                "try again in a moment; if it keeps happening, restart "
+                "Friday.")
+    # "saved" = the user added an entry (a key and/or a model name on it);
+    # "callable" = it would actually be dialed (a key AND a model name AND
+    # a known kind). Entries can be saved without being callable.
+    saved = sum(1 for fac in settings_store.FACULTIES
+                for e in (data.get(fac) or [])
+                if isinstance(e, dict) and (e.get("api_key") or e.get("model")))
+    if saved and not _all_chat_entries(data):
+        return (f"{saved} model(s) are saved in Settings but none is "
+                f"callable for {surface} right now -- an entry is missing "
+                "its API key or its model name. Open Settings → Keys & "
+                "Connect and fill in each entry, then try again.")
+    return (f"No runnable model is configured in Settings → Keys & Connect "
+            f"for {surface}. Add or check a compatible model, then "
+            "try again.")
+
+
 def provider_label(role, provider_id):
     """Human-friendly display name for a provider id -- a user-added
     entry's own name (e.g. "My OpenRouter key") rather than its opaque

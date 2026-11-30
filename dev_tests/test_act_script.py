@@ -821,6 +821,38 @@ def main():
     check("run_act_script() fails cleanly with no providers configured, never raises",
           "Keys & Connect" in empty_msg)
 
+    # ---- Part I-bis: the empty-pool message tells the truth ---------------
+    # Three causes collapse into one observable fact (no callable pool):
+    # nothing configured, saved-but-broken entries, unreadable Settings.
+    # Each gets its own message with its own fix.
+    orig_load = settings_store.load
+    try:
+        import settings_store as ss
+        install_stub_providers([], thinking_ids=())
+        msg = act_script.empty_pool_reason("IDE work")
+        check("empty_pool_reason: nothing configured -> the classic message",
+              "No runnable model is configured" in msg and "IDE work" in msg)
+        blank = {fac: [] for fac in ss.FACULTIES}
+        blank["Thinking"] = [{"id": "m1", "name": "Half-added", "model": "",
+                              "api_key": "k", "check_kind": "gemini",
+                              "builtin": False, "status": "unknown",
+                              "detail": "", "last_checked": None}]
+        ss.load = lambda: blank
+        msg = act_script.empty_pool_reason("IDE work")
+        check("empty_pool_reason: saved-but-uncallable names the count and the fix",
+              "1 model(s) are saved" in msg
+              and "missing its API key or its model name" in msg
+              and "Keys & Connect" in msg)
+        def _boom():
+            raise RuntimeError("store locked")
+        ss.load = _boom
+        msg = act_script.empty_pool_reason("Friday chat")
+        check("empty_pool_reason: an unreadable store says so, not 'not configured'",
+              "couldn't be read" in msg and "Friday chat" in msg
+              and "No runnable model" not in msg)
+    finally:
+        settings_store.load = orig_load
+
     # ---- Part J: real tool registration/gating via agent_tools -----------
     check("ide_run_act_script is registered in GEMINI_TOOLS/TOOL_FUNCTIONS/TOOL_SCHEMAS",
           "ide_run_act_script" in {f.__name__ for f in at.GEMINI_TOOLS}

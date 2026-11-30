@@ -851,11 +851,10 @@ class AIWorker(QThread):
             return
         if not active_pool:
             surface = "IDE work" if self._ide_scoped else "Friday chat"
-            self.failed.emit(
-                f"No runnable model is configured in Settings → Keys & Connect "
-                f"for {surface}. Add or check a compatible model, then "
-                "try again."
-            )
+            # Three causes look identical here (nothing callable right
+            # now): nothing configured, saved-but-broken entries, or a
+            # Settings read hiccup. Say which one it really is.
+            self.failed.emit(act_script.empty_pool_reason(surface))
             return
 
         # The IDE chat follows the ACT Script protocol directly (see
