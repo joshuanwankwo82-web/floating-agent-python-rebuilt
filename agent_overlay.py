@@ -457,7 +457,7 @@ def _ide_act_script_protocol(prompt):
         if not providers:
             return False, ""
         route, _ = act_script.thinking_classify(prompt, providers[0])
-        if route not in ("sequential", "fan_out", "debate"):
+        if route not in ("sequential", "fan_out", "debate", "debug"):
             return False, ""  # "single" -> the normal chat loop answers
         text = act_script.run_act_script(prompt, mode=route)
         if not text or _is_empty_model_reply(text):

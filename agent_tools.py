@@ -4731,8 +4731,8 @@ def ide_run_act_script(task_description: str, mode: str = "auto") -> str:
         task_description: The task, in full -- the same level of detail
             you'd want a careful coworker to have before starting.
         mode: "auto" (default -- classifies the task itself and picks
-            the right pipeline), or force one of "sequential", "fan_out",
-            "debate" directly.
+            the right pipeline), or force one of "sequential", "debug",
+            "fan_out", "debate" directly.
     """
     if not is_agent_mode_on():
         return "Agent Mode / the IDE isn't open right now."

@@ -17,6 +17,13 @@ what runs next, and never reaches into another region's private state.
 That's deliberate, not incidental: it's what keeps each region
 independently testable and swappable later.
 
+  0. Debugging worker -- a concrete failure (error, traceback, failed
+     test, wrong behavior): Triage picks the evidence files and one
+     verify command, then bounded rounds of Diagnose (root cause, never
+     the last round's verifier, shown the already-failed attempts) ->
+     Patch (minimal anchored edits) -> Re-check (the real command runs,
+     and a Verify model that is never the fixer judges the evidence).
+     Exhaustion says so plainly; nothing is guessed into looking fixed.
   1. Sequential Rotation -- dependent, multi-step builds/refactors/
      migrations. One real model per step (round-robin), strict
      read-before-write, a shared Contract, mechanical (non-LLM) verify
@@ -765,9 +772,11 @@ to need any of them.
 each step's real output must exist before the next step can safely \
 start (e.g. "add a field to the model, migrate the DB, update the API, \
 update the UI").
+- debug: a CONCRETE failure to find and fix now -- an error, traceback, \
+crash, failed test or plainly wrong behavior in the open workspace -- \
+where the work is diagnose -> patch -> re-check, bounded.
 - fan_out: breadth / independent perspectives -- research questions, \
-weighing options, debugging hypotheses, wanting several independent \
-takes merged into one.
+weighing options, wanting several independent takes merged into one.
 - debate: a single whole artifact where quality matters more than speed \
 -- a report, a strategy document, a piece of writing -- worth drafting, \
 critiquing cold, and revising before it ships.
@@ -775,10 +784,10 @@ critiquing cold, and revising before it ships.
 the overhead of any of the above.
 
 Respond with ONLY a JSON object, no prose before or after:
-{"route": "sequential"|"fan_out"|"debate"|"single", "reason": "<one sentence>"}
+{"route": "sequential"|"debug"|"fan_out"|"debate"|"single", "reason": "<one sentence>"}
 """
 
-_VALID_ROUTES = {"sequential", "fan_out", "debate", "single"}
+_VALID_ROUTES = {"sequential", "debug", "fan_out", "debate", "single"}
 
 
 def thinking_classify(user_request, provider=None):
@@ -1303,6 +1312,367 @@ def run_sequential(user_request):
 
 
 # ---------------------------------------------------------------------------
+# Debugging worker (fix-forward): a concrete failure -- error, traceback,
+# failed test, wrong behavior -- is triaged, diagnosed, patched and
+# re-checked in bounded rounds. The independence covenant holds: whichever
+# model verifies a fix is never the model that wrote it.
+# ---------------------------------------------------------------------------
+
+DEBUG_MAX_ROUNDS = 3        # diagnose -> patch -> re-check cycles
+
+DEBUG_TRIAGE_SYSTEM = """You are the Triage region of Friday's debugging \
+worker. The user reports a concrete failure in their open workspace. \
+Decide what is actually being reported and what evidence is needed.
+
+1. error_summary: the failure in one or two sentences, in plain words.
+2. files_involved: the 1-4 workspace files (relative paths) most likely \
+involved -- ONLY files a professional would read first as evidence. [] \
+if the report names none and none are inferable.
+3. verify_command: the ONE shell command that, run in the workspace, \
+demonstrates whether the failure is gone (e.g. "python -m pytest \
+tests/test_x.py -x", "python app.py"). Choose the cheapest honest one. \
+"" (empty) only if nothing runnable applies.
+
+Respond with ONLY a JSON object, no prose before or after:
+{"error_summary": "<...>", "files_involved": ["<relative/path>", "..."],
+ "verify_command": "<shell command or empty>"}
+"""
+
+DEBUG_DIAGNOSE_SYSTEM_TMPL = """You are the Diagnose region of Friday's \
+debugging worker, round {round_no} of at most {max_rounds}. Find the \
+ROOT CAUSE -- not a symptom, not a guess to keep busy.
+
+The reported failure: {error_summary}
+
+Evidence (fresh, host-read file contents -- ground truth):
+{evidence}
+{attempts_block}
+Changes already tried and FAILED (do NOT repeat them; do not propose a \
+variant that amounts to the same change):
+{failed_summary}
+
+Respond with ONLY a JSON object, no prose before or after:
+{{"root_cause": "<the actual cause, 1-3 sentences>",
+  "confidence": "high"|"medium"|"low",
+  "fix_plan": "<what to change, where, and why it addresses the cause>",
+  "files_to_change": ["<relative/path>", "..."]}}
+"""
+
+DEBUG_FIX_SYSTEM_TMPL = """You are the Coding region of Friday's debugging \
+worker. Apply EXACTLY this fix plan -- the smallest change that \
+addresses the root cause, nothing else (no drive-by refactors, no \
+reformatting).
+
+Root cause: {root_cause}
+Fix plan: {fix_plan}
+
+Current real content of the file(s) (fresh, host-read -- patch anchors \
+must match this content EXACTLY ONCE):
+{file_contents}
+
+Output ONLY blocks in these formats:
+===EDIT: relative/path.ext===
+<<<ANCHOR
+<lines to find, copied exactly from the current content>
+===
+<replacement lines>
+>>>PATCH
+(one or more patches per file; anchors must be unique in the file), or, \
+only for a file that does not exist yet:
+===FILE: relative/path.ext===
+<entire file content>
+===END===
+If truly no change is needed, reply with exactly NO_FILE_CHANGES."""
+
+DEBUG_VERIFY_SYSTEM_TMPL = """You are the Verify region of Friday's \
+debugging worker -- a DIFFERENT model from the one that wrote the fix. \
+Judge ONLY on the evidence below (host-gathered ground truth), never on \
+how plausible the fix sounds.
+
+The reported failure: {error_summary}
+The fix that was applied:
+{fix_desc}
+
+Evidence:
+{evidence}
+
+Was the failure actually fixed? If the evidence is inconclusive, say so \
+rather than guessing either way.
+
+Respond with ONLY a JSON object, no prose before or after:
+{{"fixed": true|false, "evidence": "<what the evidence shows, 1-3 sentences>"}}
+"""
+
+DEBUG_REVIEW_SYSTEM_TMPL = """You are the Review region of Friday's \
+debugging worker -- a different model from every one that produced the \
+work. One cold read before it ships.
+
+The reported failure: {error_summary}
+What was done across {rounds} round(s):
+{rounds_desc}
+
+Respond with ONLY a JSON object, no prose before or after:
+{{"verdict": "done"|"await_decision",
+  "report": "<1-4 sentences: is the diagnosis sound, is the fix minimal, \
+what should the user check next>",
+  "options": ["<only when verdict is await_decision: 2-4 concrete next \
+steps>", "..."]}}
+"""
+
+
+def _debug_read_evidence(paths):
+    """Fresh host reads of the triaged files -- the ground truth every
+    later stage reasons over."""
+    parts = []
+    for p in paths[:4]:
+        parts.append(f"--- {p} ---\n{_read_file_or_note(p)[:4000]}")
+    return "\n\n".join(parts) if parts else "(no files were implicated)"
+
+
+def _debug_run_command(command):
+    """Run the triaged verify command through the IDE's real terminal
+    (visible to the user, permission-gated like every IDE tool). Never
+    raises; returns (ran, output)."""
+    if not (command or "").strip():
+        return False, "(no verify command)"
+    try:
+        import agent_tools
+        out = str(agent_tools.call_tool(
+            "ide_run_terminal_command", {"command": command},
+            ide_scoped=True))
+        if out.startswith("Agent Mode"):
+            return False, out
+        return True, out[:4000]
+    except Exception as exc:  # noqa: BLE001
+        return False, f"(command couldn't run: {exc})"
+
+
+def _debug_apply_fix(text, file_hint_paths):
+    """Turn Coding's reply into real on-disk changes -- same markers,
+    same rescue ladder, same honesty as Sequential's steps. Returns
+    (written, apply_error, rescued, no_changes)."""
+    if (text or "").strip() == "NO_FILE_CHANGES":
+        return [], None, False, True
+    file_blocks = _extract_file_blocks(text)
+    edit_blocks = _extract_edit_blocks(text)
+    rescued = False
+    if not file_blocks and not edit_blocks:
+        file_blocks = _rescue_file_blocks(text, "; ".join(file_hint_paths)[:200])
+        rescued = bool(file_blocks)
+    written = _write_files(file_blocks)
+    edited, edit_error = _apply_edit_blocks(edit_blocks)
+    written = sorted(set(written) | set(edited))
+    if edit_error:
+        return written, edit_error, rescued, False
+    return written, None, rescued, not written and not rescued
+
+
+def run_debug(user_request):
+    """The debugging worker: triage -> (diagnose -> patch -> re-check)
+    x DEBUG_MAX_ROUNDS -> cold review. A 'debug' route from Thinking, or
+    run_act_script(user_request, mode="debug")."""
+    run_id = uuid.uuid4().hex[:8]
+    if not region_pool("debug"):
+        return _NO_PROVIDER_MSG
+    _single_model_notice()
+
+    # -- Triage: what is the failure, what evidence, how to re-check ----
+    triage_provider = next(iter(available_providers("debug")), None)
+    triage = call_model("debug", triage_provider, DEBUG_TRIAGE_SYSTEM,
+                        user_request)
+    triage_provider = triage.provider or triage_provider
+    triage_data = _extract_json(triage.text) if triage.ok else None
+    if not triage_data:
+        return (f"Act Script (Debug, run `{run_id}`): couldn't triage the "
+                f"failure -- {triage.error or 'the reply was not valid JSON.'}")
+    error_summary = str(triage_data.get("error_summary")
+                        or user_request)[:500]
+    files_involved = [str(p) for p in (triage_data.get("files_involved") or [])
+                      if str(p).strip()][:4]
+    verify_command = str(triage_data.get("verify_command") or "").strip()
+    _log_evidence(run_id, "triage", {
+        "summary": error_summary, "provider": triage_provider,
+        "files_involved": files_involved, "verify_command": verify_command,
+    })
+
+    evidence = _debug_read_evidence(files_involved)
+    failed_attempts = []      # [{"root_cause", "written", "new_output"}]
+    rounds = []               # the per-round report lines
+
+    diagnose_provider = triage_provider
+    coder_provider = triage_provider
+    verify_provider = triage_provider
+    fixed = False
+
+    for round_no in range(1, DEBUG_MAX_ROUNDS + 1):
+        # -- Diagnose (never the model that verified the last failure) --
+        attempts_block = ""
+        if failed_attempts:
+            lines = [f"- round {i + 1}: {a['root_cause']} (changed: "
+                     f"{', '.join(a['written']) or 'nothing usable'})"
+                     for i, a in enumerate(failed_attempts)]
+            attempts_block = "\nPrevious rounds tried:\n" + "\n".join(lines)
+        diagnose_provider, _ = next_provider(
+            "debug", after=diagnose_provider,
+            exclude={verify_provider} if failed_attempts else None)
+        diag_prompt = (DEBUG_DIAGNOSE_SYSTEM_TMPL.format(
+            round_no=round_no, max_rounds=DEBUG_MAX_ROUNDS,
+            error_summary=error_summary, evidence=evidence,
+            attempts_block=attempts_block,
+            failed_summary="\n".join(
+                a["new_output"][:300] for a in failed_attempts[-1:])
+            or "(none yet)"))
+        diag = call_model("debug", diagnose_provider, diag_prompt, "")
+        diagnose_provider = diag.provider or diagnose_provider
+        diag_data = _extract_json(diag.text) if diag.ok else None
+        if not diag_data or not diag_data.get("root_cause"):
+            rounds.append(f"Round {round_no}: the Diagnose region failed "
+                          f"({diag.error or 'no usable verdict'}) -- stopping here.")
+            _log_evidence(run_id, "debug", {
+                "summary": f"round {round_no}: diagnose failed",
+                "provider": diagnose_provider})
+            break
+        root_cause = str(diag_data.get("root_cause"))[:600]
+        fix_plan = str(diag_data.get("fix_plan") or "").strip()
+        files_to_change = [str(p) for p in (diag_data.get("files_to_change") or [])
+                           if str(p).strip()][:4]
+        _log_evidence(run_id, "debug", {
+            "summary": f"round {round_no}: {root_cause}",
+            "provider": diagnose_provider,
+            "files_to_change": files_to_change})
+
+        # -- Patch (Coding region; smallest honest change) --
+        fresh = _debug_read_evidence(files_to_change or files_involved)
+        coder_provider, _ = next_provider("coding", after=coder_provider,
+                                          exclude={diagnose_provider})
+        fix = call_model("debug", coder_provider,
+                         DEBUG_FIX_SYSTEM_TMPL.format(
+                             root_cause=root_cause,
+                             fix_plan=fix_plan or root_cause,
+                             file_contents=fresh), "")
+        coder_provider = fix.provider or coder_provider
+        if not fix.ok:
+            rounds.append(f"Round {round_no}: the Coding region failed "
+                          f"({fix.error or 'no reply'}) -- nothing changed.")
+            failed_attempts.append({"root_cause": root_cause,
+                                    "written": [], "new_output": fix.error or ""})
+            continue
+        written, apply_error, rescued, no_changes = _debug_apply_fix(
+            fix.text, files_to_change or files_involved)
+        if apply_error:
+            rounds.append(f"Round {round_no}: the fix could not be applied "
+                          f"({apply_error}).")
+            failed_attempts.append({"root_cause": root_cause, "written": written,
+                                    "new_output": apply_error})
+            continue
+        if no_changes and not written:
+            rounds.append("Round {0}: the Coding region declared no change "
+                          "is needed -- treating that as an unverified claim, "
+                          "not a fix.".format(round_no))
+            failed_attempts.append({"root_cause": root_cause, "written": [],
+                                    "new_output": "NO_FILE_CHANGES"})
+            continue
+        _log_evidence(run_id, "debug", {
+            "summary": f"round {round_no}: patched {', '.join(written)}",
+            "provider": coder_provider, "written": written,
+            "rescued": rescued})
+
+        # -- Re-check: mechanical first (the real command), then the
+        #    Verify region judges the whole evidence package -- never the
+        #    model that wrote the fix --
+        ran, cmd_output = _debug_run_command(verify_command)
+        verify_provider, verify_degraded = next_provider(
+            "verify", after=verify_provider, exclude={coder_provider,
+                                                      diagnose_provider})
+        fix_desc = (f"round {round_no}: {root_cause}\nchanged: "
+                    f"{', '.join(written)}"
+                    + (" (recovered from a fenced reply)" if rescued else ""))
+        evidence_parts = []
+        for p in written:
+            evidence_parts.append(f"--- {p} (after the fix) ---\n"
+                                  f"{_read_file_or_note(p)[:4000]}")
+        evidence_parts.append(
+            f"--- verify command ---\n{verify_command or '(none)'}\n"
+            f"ran: {ran}\noutput:\n{cmd_output}")
+        ver = call_model("verify", verify_provider,
+                         DEBUG_VERIFY_SYSTEM_TMPL.format(
+                             error_summary=error_summary, fix_desc=fix_desc,
+                             evidence="\n\n".join(evidence_parts)),
+                         "", exclude={coder_provider})
+        verify_provider = ver.provider or verify_provider
+        ver_data = _extract_json(ver.text) if ver.ok else None
+        verdict = bool(ver_data.get("fixed")) if (
+            ver_data and "fixed" in ver_data) else False
+        why = str((ver_data or {}).get("evidence")
+                  or ver.error or "the verify region's reply was not usable")
+        state = ("fixed" if verdict
+                 else f"NOT fixed ({'verified by the real command; ' if ran else ''}"
+                      f"verify: {why[:200]})")
+        rounds.append(
+            f"Round {round_no}: {root_cause} -- "
+            f"{provider_label('coding', coder_provider)} patched "
+            f"{', '.join(written)}"
+            f"{' (recovered from a fenced reply)' if rescued else ''} "
+            f"-- {provider_label('verify', verify_provider)}"
+            f"{'' if not verify_degraded else ' (same model as the fix -- only one configured)'}"
+            f": {state}")
+        _log_evidence(run_id, "verify", {
+            "summary": f"round {round_no}: {'fixed' if verdict else 'not fixed'}",
+            "provider": verify_provider, "verify_passed": verdict,
+            "command_ran": ran, "verify_output": why[:400]})
+        if verdict:
+            fixed = True
+            break
+        failed_attempts.append({"root_cause": root_cause, "written": written,
+                                "new_output": cmd_output or why})
+
+    # -- Cold review by yet another model --
+    rounds_desc = "\n".join(rounds) or "(no rounds completed)"
+    review_provider, review_degraded = next_provider(
+        "reasoning", after=diagnose_provider,
+        exclude={coder_provider, diagnose_provider, verify_provider})
+    review = call_model("reasoning", review_provider,
+                        DEBUG_REVIEW_SYSTEM_TMPL.format(
+                            error_summary=error_summary,
+                            rounds=len(rounds), rounds_desc=rounds_desc), "")
+    review_provider = review.provider or review_provider
+    review_data = _extract_json(review.text) if review.ok else None
+    verdict = str((review_data or {}).get("verdict") or
+                  ("done" if fixed else "done")).strip().lower()
+    if verdict not in ("done", "await_decision"):
+        verdict = "done"
+    report = str((review_data or {}).get("report")
+                 or review.error or "(no report produced)").strip()
+    _log_evidence(run_id, "review", {
+        "summary": report[:300], "provider": review_provider,
+        "verdict": verdict})
+
+    header = (
+        f"**Act Script -- Debugging worker** (run `{run_id}`, "
+        f"{len(rounds)} round(s); reviewed by "
+        f"{provider_label('reasoning', review_provider)}"
+        + (" -- every configured model worked on this, so the review could "
+           "not be independent" if review_degraded else "")
+        + ")\n\n")
+    body = "\n".join(f"- {r}" for r in rounds)
+    tail = f"\n\nReview verdict: {verdict}. {report}"
+    if not fixed and rounds:
+        tail += ("\n\nI could not confirm a fix within "
+                 f"{DEBUG_MAX_ROUNDS} rounds. Nothing above was guessed "
+                 "into looking fixed -- the last real state is on disk, "
+                 "and the failures are listed so the next attempt starts "
+                 "from evidence, not hope.")
+    if verdict == "await_decision":
+        options = [o for o in ((review_data or {}).get("options") or [])
+                   if str(o).strip()][:4]
+        tags = "\n\n{{AWAIT_DECISION}}"
+        if len(options) >= 2:
+            tags += " {{OPTIONS: " + " | ".join(f'"{o}"' for o in options) + "}}"
+        return header + body + f"\n\n\u26a0\ufe0f {report}" + tags
+    return header + body + tail
+
+
+# ---------------------------------------------------------------------------
 # Fan-Out
 # ---------------------------------------------------------------------------
 
@@ -1720,20 +2090,22 @@ def run_debate(user_request):
 
 def run_act_script(user_request, mode="auto"):
     """Friday's ACT Script entry point. `mode` is "auto" (Thinking
-    classifies it) or one of "sequential"/"fan_out"/"debate" to force a
-    pipeline directly. Returns the final report/answer/artifact as plain
-    text -- ready to hand straight back to whichever lightweight model
-    asked for this (see agent_tools.ide_run_act_script)."""
+    classifies it) or one of "sequential"/"debug"/"fan_out"/"debate" to
+    force a pipeline directly. Returns the final report/answer/artifact
+    as plain text -- ready to hand straight back to whichever lightweight
+    model asked for this (see agent_tools.ide_run_act_script)."""
     providers = available_providers("thinking")
     if not providers:
         return _NO_PROVIDER_MSG
 
-    route = mode if mode in ("sequential", "fan_out", "debate") else None
+    route = mode if mode in ("sequential", "debug", "fan_out", "debate") else None
     if route is None:
         route, _ = thinking_classify(user_request)
 
     if route == "sequential":
         return run_sequential(user_request)
+    if route == "debug":
+        return run_debug(user_request)
     if route == "fan_out":
         return run_fan_out(user_request)
     if route == "debate":

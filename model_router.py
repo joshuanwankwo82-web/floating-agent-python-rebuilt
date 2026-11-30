@@ -57,6 +57,10 @@ ROLE_PROFILE = {
     "reasoning": "strong",  # review, critic, adjudicator, aggregator
     "review": "strong",
     "coding": "coding",     # IDE work: strong + tool calling
+    "debug": "coding",      # the debugging worker: same needs as coding
+                            # (strongest + tools), its own ROLE so logs,
+                            # labels and future debug-specific tuning have
+                            # a name to hang on -- see act_script.run_debug
     "writing": "writing",   # whole-artifact drafting (Debate's author)
     "understand": "fast",   # Act Scripts: read the task, pick kind + effort
     "browse": "browse",     # Act Scripts: drive a web page one action at a time

@@ -431,6 +431,7 @@ the best fit among the models you added:
 | Understand, plan, verify, review, judge | the strongest model |
 | IDE coding | strong + tool calling, with a nudge for code models |
 | Writing (Debate's author) | the best text quality |
+| Debug (the debugging worker) | the coding pick -- strongest models that can call tools |
 | Anything with images attached | models that can see images |
 
 Inside each step it ranks by **capability → score** (from `model_rank`,
