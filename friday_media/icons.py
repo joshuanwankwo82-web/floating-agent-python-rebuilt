@@ -1,6 +1,12 @@
 """Line icons for Friday's native media panels (Image and Video), drawn
 in-app with Pillow.
 
+This is the ONE implementation, shared by the Image and Video panels:
+friday_image.icons and friday_video.icons are thin shims that re-export
+from here under their historical class names (ImageIconBank /
+VideoIconBank), so each package's imports and tests keep working while
+the raster code exists exactly once (previously three drifted copies).
+
 No icon fonts, network assets, or downloaded SVGs are required. Pure Pillow
 bitmaps are global/cached, while every native Tk image is owned by the panel
 interpreter that created its Friday child view.
