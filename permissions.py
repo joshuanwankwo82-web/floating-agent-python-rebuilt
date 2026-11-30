@@ -168,9 +168,13 @@ PERMISSIONS = [
          tools=("update_profile",)),
     dict(id="memory", group="personal", icon="memory",
          title="Memory",
-         description="Remember things you tell him and recall them later.",
+         description="Remember things you tell him and recall them later, "
+                     "including his projects registry (cloned, developed "
+                     "and brainstormed work).",
          off_note="Friday won't save or look up memories.",
-         tools=("remember", "recall", "forget")),
+         tools=("remember", "recall", "forget",
+                "remember_project", "list_projects", "update_project",
+                "forget_project")),
     dict(id="calendar", group="personal", icon="calendar",
          title="Calendar",
          description="See your upcoming events and add new ones.",

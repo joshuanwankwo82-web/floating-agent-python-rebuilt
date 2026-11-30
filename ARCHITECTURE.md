@@ -293,7 +293,7 @@ lives in `memory.py`'s own module docstring, so it isn't duplicated here
 | `facts/` | Deliberately-saved facts/preferences (`remember`/`recall`/`forget` tools below), one encrypted file per fact, each with an embedding — semantic ("vector DB") search |
 | `conversations/<session-id>/` | Every exchange, logged automatically (no tool call needed) after each reply, also embedded — one folder per run of the app, one file per turn — the same semantic search, over the raw transcript, across every session |
 | `tasks/<id>/` | The To-do list (§2.2) — one folder per task, plain exact fields (text, status, list, priority, due date/time, reminder, notes, parent for subtasks, order), no embedding involved. The named lists themselves live in `kv/todo_lists` |
-| `kv/` | Small key→value session state, one encrypted file per key — the "localStorage" role, given there's no browser here to provide a literal one |
+| `kv/` | Small key→value session state, one encrypted file per key — the "localStorage" role, given there's no browser here to provide a literal one. Notably `kv/projects_v1`: **the projects registry** (`projects_data.py`) — every cloned repo (auto-registered by a successful `ide_clone_repository`), work in development, and brainstormed ideas, each with kind/status/path/url/notes/tags; Friday's `remember_project` / `list_projects` / `update_project` / `forget_project` tools read and write it (they ride the Memory permission) |
 | `uploads/`, `generated/{images,videos,documents}/` | Empty scaffolding reserved for upcoming features (uploading files to Friday; Friday-generated media) — not wired to anything yet, just given a stable, organized, individually-addressable home in advance |
 
 Every `*.json.enc` file is a whole JSON object encrypted with

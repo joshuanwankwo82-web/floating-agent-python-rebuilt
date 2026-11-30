@@ -2294,4 +2294,133 @@ TOOL_SCHEMAS = [
                                   'properties': {'theme': {'type': 'string',
                                                            'description': 'grey, black or white.'}},
                                   'required': ['theme']}}},
+    {
+        "type": "function",
+        "function": {
+            "name": "remember_project",
+            "description": (
+                "Record a project in Friday's projects registry: something "
+                "being built, a repository that was cloned, or a "
+                "brainstormed idea worth keeping. Clones register "
+                "themselves automatically; use this for developed work and "
+                "ideas, and update_project later as work progresses."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string",
+                             "description": "The project's name."},
+                    "kind": {"type": "string",
+                             "enum": ["cloned", "developed", "brainstorm"],
+                             "description": "cloned = a repo cloned from "
+                                            "somewhere; developed = work "
+                                            "being built; brainstorm = an "
+                                            "idea (default)."},
+                    "path": {"type": "string",
+                             "description": "The project's folder on disk, "
+                                            "if it has one yet."},
+                    "url": {"type": "string",
+                            "description": "The git remote URL, if any."},
+                    "notes": {"type": "string",
+                              "description": "Free text: the idea itself "
+                                             "for a brainstorm, progress "
+                                             "notes otherwise."},
+                    "tags": {"type": "string",
+                             "description": "Comma-separated freeform "
+                                            "labels, e.g. \"python, "
+                                            "client-work\"."},
+                    "status": {"type": "string",
+                               "enum": ["idea", "active", "paused", "done",
+                                        "archived"],
+                               "description": "Defaults: brainstorm -> "
+                                              "idea, others -> active."},
+                },
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_projects",
+            "description": (
+                "List Friday's registered projects -- cloned repositories, "
+                "work in development, and brainstormed ideas -- optionally "
+                "filtered by kind or status. Call this before touching a "
+                "project so you know the current ids."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string",
+                             "enum": ["cloned", "developed", "brainstorm"],
+                             "description": "Optional kind filter."},
+                    "status": {"type": "string",
+                               "enum": ["idea", "active", "paused", "done",
+                                        "archived"],
+                               "description": "Optional status filter."},
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "update_project",
+            "description": (
+                "Update a registered project's status, notes, name, path, "
+                "URL or tags. Select it by id (from list_projects), a "
+                "unique id number (e.g. \"2\" for proj-0002), or its "
+                "exact name."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "project": {"type": "string",
+                                "description": "Id, id number, or exact "
+                                               "name of the project."},
+                    "name": {"type": "string",
+                             "description": "New display name (optional)."},
+                    "status": {"type": "string",
+                               "enum": ["idea", "active", "paused", "done",
+                                        "archived"],
+                               "description": "New status (optional)."},
+                    "notes": {"type": "string",
+                              "description": "Replacement notes text "
+                                             "(optional; replaces, not "
+                                             "appends)."},
+                    "path": {"type": "string",
+                             "description": "The project's folder on disk "
+                                            "(optional)."},
+                    "url": {"type": "string",
+                            "description": "The git remote URL (optional)."},
+                    "tags": {"type": "string",
+                             "description": "Comma-separated labels "
+                                            "(optional)."},
+                },
+                "required": ["project"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "forget_project",
+            "description": (
+                "Remove a project from the registry (by id, id number or "
+                "exact name). Nothing on disk is deleted -- this only "
+                "forgets the record."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "project": {"type": "string",
+                                "description": "Id, id number, or exact "
+                                               "name of the project."},
+                },
+                "required": ["project"],
+            },
+        },
+    },
 ]

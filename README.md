@@ -471,6 +471,13 @@ definitions and implementations live in `agent_tools.py`.
   (nothing opens on screen); [Tavily](https://tavily.com) is the optional
   backup when that fails. Hands-on web tasks (signing in, forms, creating
   accounts) run in the visible Browser panel so you can watch.
+- **Projects registry** — Friday keeps an encrypted list of his work:
+  every repository he clones registers itself automatically, and you can
+  ask him to remember projects you're developing or ideas you're
+  brainstorming ("remember a project called Voice Notebook, it's an
+  idea — wake word plus a local LLM"), then update status and notes as
+  things move ("mark Voice Notebook active", "what projects am I
+  sitting on?").
 - **File access** — can read, create, and edit files and folders anywhere
   your user account can already reach (no sandboxing, per your setup
   choice). Deliberately **cannot delete anything** outside the IDE — only

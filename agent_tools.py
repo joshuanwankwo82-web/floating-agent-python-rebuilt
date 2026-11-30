@@ -3510,6 +3510,11 @@ def ide_clone_repository(url: str, destination_folder: str = "") -> str:
     if not os.path.isdir(os.path.join(dest, ".git")):
         return f"Clone did not complete successfully:\n{output}"
 
+    try:
+        _projects.register_clone(url, dest)   # the projects registry learns every clone
+    except Exception:  # noqa: BLE001 -- a DB hiccup must never fail a finished clone
+        pass
+
     def _do():
         app = _ide_app
         app.set_root(dest)
@@ -3517,7 +3522,9 @@ def ide_clone_repository(url: str, destination_folder: str = "") -> str:
         app._index_workspace()
 
     _run_on_main(_do)
-    return f"Cloned '{name}' and opened it in the IDE."
+    return (f"Cloned '{name}' and opened it in the IDE. Registered it "
+            "in the projects registry (update_project can change its "
+            "status as work happens).")
 
 
 # ---------------------------------------------------------------------------
@@ -5102,6 +5109,7 @@ def create_calendar_event(
 # ---------------------------------------------------------------------------
 
 import memory as _memory
+import projects_data as _projects
 
 
 def remember(text: str, category: str = "fact") -> str:
@@ -5171,8 +5179,135 @@ def forget(which: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Projects registry (projects_data.py): cloned / developed / brainstormed
+# work in one encrypted place. Clones auto-register through
+# ide_clone_repository; these tools cover everything else.
+# ---------------------------------------------------------------------------
+def _project_lines(projects):
+    lines = []
+    for p in projects:
+        bits = [f"{p['id']}", p["name"], f"({p['kind']}/{p['status']})"]
+        if p["path"]:
+            bits.append(p["path"])
+        if p["url"]:
+            bits.append(p["url"])
+        if p["tags"]:
+            bits.append("#" + " #".join(p["tags"]))
+        lines.append(" ".join(bits))
+        if p["notes"]:
+            lines.append(f"    notes: {p['notes'][:400]}")
+    return lines
+
+
+def remember_project(name: str, kind: str = "brainstorm", path: str = "",
+                     url: str = "", notes: str = "", tags: str = "",
+                     status: str = "") -> str:
+    """Record a project in Friday's projects registry: something being
+    built, a repo that was cloned, or a brainstormed idea worth keeping.
+    Use update_project later to change status/notes as work progresses.
+
+    Args:
+        name: the project's name, e.g. "Voice Notebook".
+        kind: "cloned" (a repo cloned from somewhere), "developed"
+            (work being built here), or "brainstorm" (an idea, default).
+        path: the project's folder on disk, if it has one yet.
+        url: the git remote URL, if any.
+        notes: free text -- the idea itself for a brainstorm, progress
+            notes otherwise.
+        tags: comma-separated freeform labels, e.g. "python, client-work".
+        status: "idea", "active", "paused", "done" or "archived"
+            (defaults: brainstorm -> "idea", others -> "active").
+    """
+    try:
+        p = _projects.add(name, kind=kind, path=path, url=url,
+                          notes=notes, tags=tags, status=status)
+    except ValueError as exc:
+        return f"Couldn't record that project: {exc}"
+    return (f"Recorded {p['id']} '{p['name']}' ({p['kind']}, "
+            f"{p['status']}). It will show up in list_projects.")
+
+
+def list_projects(kind: str = "", status: str = "") -> str:
+    """List Friday's registered projects -- cloned repositories, work in
+    development, and brainstormed ideas. Optionally filter by kind or
+    status. Use this before touching a project so ids are known.
+
+    Args:
+        kind: optional filter: "cloned", "developed" or "brainstorm".
+        status: optional filter: "idea", "active", "paused", "done"
+            or "archived".
+    """
+    projects = _projects.load()
+    if kind.strip():
+        projects = [p for p in projects if p["kind"] == kind.strip().lower()]
+    if status.strip():
+        projects = [p for p in projects if p["status"] == status.strip().lower()]
+    if not projects:
+        return ("No projects registered yet -- remember_project records one "
+                "(clones register themselves automatically).")
+    return "\n".join(_project_lines(projects))
+
+
+def update_project(project: str, name: str = "", status: str = "",
+                   notes: str = "", path: str = "", url: str = "",
+                   tags: str = "") -> str:
+    """Update a registered project: its status, notes, name, path, URL
+    or tags. Select it by id (shown by list_projects), a unique id
+    number (e.g. "2" for proj-0002), or its exact name.
+
+    Args:
+        project: id, id number, or exact name of the project.
+        name: new display name (optional).
+        status: "idea", "active", "paused", "done" or "archived" (optional).
+        notes: replacement notes text (optional -- this replaces, not appends).
+        path: the project's folder on disk (optional).
+        url: the git remote URL (optional).
+        tags: comma-separated labels (optional).
+    """
+    fields = {}
+    if name.strip():
+        fields["name"] = name
+    if status.strip():
+        fields["status"] = status
+    if notes:
+        fields["notes"] = notes
+    if path.strip():
+        fields["path"] = path
+    if url.strip():
+        fields["url"] = url
+    if tags.strip():
+        fields["tags"] = tags
+    if not fields:
+        return "Nothing to change -- pass at least one field to update."
+    try:
+        p = _projects.update(project, **fields)
+    except ValueError as exc:
+        return f"Couldn't update that project: {exc}"
+    if p is None:
+        return (f"No project matches '{project}' -- call list_projects "
+                "for the current ids and names.")
+    return (f"Updated {p['id']} '{p['name']}' -- now {p['kind']}/"
+            f"{p['status']}.")
+
+
+def forget_project(project: str) -> str:
+    """Remove a project from the registry (by id, id number or exact
+    name). Nothing on disk is deleted -- this only forgets the record.
+
+    Args:
+        project: id, id number, or exact name of the project.
+    """
+    removed = _projects.remove(project)
+    if removed:
+        return "Removed that project from the registry (files on disk, if any, are untouched)."
+    return (f"No project matches '{project}' -- call list_projects "
+            "for the current ids and names.")
+
+
+# ---------------------------------------------------------------------------
 # To-do list (todo_data.py; the To-do panel shows the same tasks live)
 # ---------------------------------------------------------------------------
+
 import todo_data as _todo  # noqa: E402
 
 
@@ -5643,6 +5778,10 @@ TOOL_FUNCTIONS = {
     "remember": remember,
     "recall": recall,
     "forget": forget,
+    "remember_project": remember_project,
+    "list_projects": list_projects,
+    "update_project": update_project,
+    "forget_project": forget_project,
     "add_task": add_task,
     "list_tasks": list_tasks,
     "complete_task": complete_task,
