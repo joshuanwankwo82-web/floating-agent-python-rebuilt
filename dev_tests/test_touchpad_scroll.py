@@ -135,13 +135,14 @@ check("PanelScrollFrame is the ONLY direct CTkScrollableFrame subclass "
       "(one grid_remove covers every scrollable CTk panel)",
       only_subclass)
 
-settings_src = src("settings_panel.py")
-check("settings panel: vertical side bar NEVER packed",
-      "vsb.pack(" not in settings_src)
-check("settings panel: NO private per-widget wheel system remains "
-      "(the global pointer-routed handler in touchpad_scroll covers the "
-      "canvas's rows -- pinned in the v3 section below)",
-      "_bind_mousewheel" not in settings_src)
+settings_backend = src("settings_panel/backend.py")
+check("settings panel backend: NO private per-widget wheel system "
+      "(the QML panel scrolls natively; nothing re-binds Tk wheels)",
+      "_bind_mousewheel" not in settings_backend)
+settings_keys_qml = src("settings_panel/qml/KeysPage.qml")
+check("settings panel (QML): the connection list scrolls natively "
+      "(ListView inside a Flickable, not Tk wheel plumbing)",
+      "ListView {" in settings_keys_qml and "Flickable" in settings_keys_qml)
 
 # The IDE is QML now: touchpad/two-finger scrolling is native Qt
 # (Flickable + WheelHandler-free ScrollBars), no Tk scroll plumbing.
@@ -507,11 +508,9 @@ _qpanel.update_idletasks()
 _qcanvas.configure(scrollregion=_qcanvas.bbox("all"))
 _STATE = ts.attach_edge_autoscroll(_qpanel, _qcanvas, tick_ms=20)
 _qpanel.deiconify(); _qpanel.update()
-_pump_q = _pump if "_pump" in dir() else None
 
 
 def _qpump(seconds):
-    deadline = _jtime.monotonic() + seconds if "_jtime" in dir() else None
     import time as _t
     end = _t.monotonic() + seconds
     while _t.monotonic() < end:

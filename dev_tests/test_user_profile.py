@@ -7,8 +7,6 @@ any prompt text, masks at fixed length, and decodes a real PNG avatar
 seams: Settings submenu/page flip, "open my profile" redirect,
 system-prompt injection, and the chat header presence badge.
 """
-import io
-import json
 import os
 import sys
 import tempfile
@@ -226,7 +224,9 @@ class TestPromptSafety(unittest.TestCase):
         text2 = user_profile.prompt_summary(prof2)
         self.assertIn("a@x.io", text2)
         self.assertIn("b@y.io", text2)
-        self.assertIn("emails:", text2)
+        # the mailboxes ride Friday's own-email prompt line (pluralized)
+        self.assertIn("Friday's OWN email", text2)
+        self.assertIn("a@x.io, b@y.io", text2)
         # email-only profile still counts as a real profile
         only = user_profile.prompt_summary(
             {"name": "", "dev_names": "", "bio": "", "links": {},
@@ -364,27 +364,38 @@ class TestJumpButtonsRuntime(unittest.TestCase):
 
 
 class TestSettingsWiringPins(unittest.TestCase):
-    SRC = "settings_panel.py"
+    """Pins for the LIVE QML Settings panel package (settings_panel/).
+
+    The old tkinter settings_panel.py was shadowed by this package and
+    is gone now, so the Tk-widget pins (pack geometry, CTkCheckBox
+    rows, _del_cred dialogs) went with it. The QML panel's own layout
+    and pages are pinned by dev_tests/test_profile_page_layout.py and
+    dev_tests/test_settings_panel_qml.py; what remains here are the
+    pins that still guard live code: the package's page model, the
+    backend's selection/removal flow through the encrypted store, and
+    user_profile's vault API.
+    """
+
+    SRC = "settings_panel/__init__.py"
 
     def setUp(self):
         self.src = _src(self.SRC)
 
     def test_nav_and_pages(self):
-        self.assertIn('"Keys & Connect"', self.src)
-        self.assertIn('"Profile"', self.src)
+        self.assertIn('PAGES = ("profile", "permissions", "keys")', self.src)
         self.assertIn("def show_page(self, name):", self.src)
         self.assertIn("initial_page", self.src)
-        self.assertIn("_build_profile_page", self.src)
+        main_qml = _src("settings_panel/qml/Main.qml")
+        self.assertIn('"Keys & Connect"', main_qml)
+        self.assertIn('"Profile"', main_qml)
 
-    def test_f35_rows_never_clip_actions(self):
-        # actions are packed RIGHT before the info side fills -- pack
-        # feeds side-packed children first, so Check/Edit/Remove cannot
-        # be clipped however narrow the centered column gets
-        self.assertIn('actions.pack(side="right"', self.src)
-        self.assertIn('info.pack(side="left", fill="x", expand=True',
-                      self.src)
-        self.assertIn('info.bind("<Configure>", _rewrap', self.src)
-        self.assertIn("wraplength=max(120", self.src)
+    def test_backend_removal_goes_through_the_encrypted_store(self):
+        backend = _src("settings_panel/backend.py")
+        self.assertIn("self._selected = set()", backend)
+        self.assertIn("def selectedCount(self):", backend)
+        # removal reuses the encrypted store's per-id remover
+        self.assertIn("settings_store.remove_model(self._data, faculty, entry_id)",
+                      backend)
 
     def test_f39_vault_api_pins(self):
         up = _src("user_profile.py")
@@ -396,160 +407,6 @@ class TestSettingsWiringPins(unittest.TestCase):
         self.assertIn('.get("site", "").lower() != site.lower()', up)
         # generated passwords must cover all four char classes
         self.assertIn('string.digits, "!@#$%^&*()-_=+"', up)
-
-    def test_f35_multi_select_removal(self):
-        self.assertIn("self._selected_ids = set()", self.src)
-        self.assertIn("ctk.CTkCheckBox(", self.src)
-        self.assertIn("def _toggle_sel(self, faculty, entry, var):",
-                      self.src)
-        self.assertIn("def _set_all_selection(self, on):", self.src)
-        self.assertIn("def _remove_selected(self):", self.src)
-        self.assertIn('text="Remove selected (0)"', self.src)
-        self.assertIn('Remove selected ({n})', self.src)
-        self.assertIn('text="All", width=54', self.src)
-        self.assertIn('text="None", width=54', self.src)
-        # removal reuses the encrypted store's per-id remover per selection
-        self.assertIn("settings_store.remove_model(self._data, faculty, entry_id)",
-                      self.src)
-
-    def test_f40_credential_format_and_confirms(self):
-        # record format: site url, email, username, password
-        s = self.src
-        self.assertIn('"site": site,', s)
-        self.assertIn('"email": self._new_mail.get(),', s)
-        self.assertIn('row.get("email", "")', s)
-        self.assertIn("self._new_mail", s)
-        # removal asks first -- web passwords AND emails alike
-        # (only substring pins here: the exact wording was line-wrapped
-        # by the source's own formatter during F35's heredoc pipeline)
-        i_del = s.index("def _del_cred(self, frame):")
-        seg = s[i_del:i_del + 900]
-        self.assertIn("messagebox.askyesno(", seg)
-        self.assertIn('Are you sure you want to remove the web password',
-                      seg)
-        self.assertIn("def _del_email(self, frame):", s)
-        seg2 = s[s.index("def _del_email(self, frame):"):]
-        self.assertIn("messagebox.askyesno(", seg2[:900])
-        # multi-email editor: rows + add inputs
-        self.assertIn("def _email_row(self, stored):", s)
-        self.assertIn("self._new_addr", s)
-        self.assertIn("self._new_epass", s)
-        self.assertIn('_heading("Emails")', s)
-        self.assertIn('profile["emails"] = [dict(r["row"]) '
-                      'for r in self._email_rows]', s)
-        # the single-email fields are GONE
-        self.assertNotIn("self._email_addr", s)
-        self.assertNotIn("self._email_prov", s)
-
-    def test_f35_photo_clear_x_and_email_section(self):
-        self.assertIn("def _clear_photo(self):", self.src)
-        self.assertIn("text=" + chr(34) + chr(0x2715) + chr(34) + ", width=30,", self.src)
-        self.assertIn("_clear_photo", self.src)
-        # F39: masked by DEFAULT, "Show" reveals locally to the user only
-        self.assertIn('text="Show"', self.src)
-        self.assertIn("def _toggle_reveal(btn=None):", self.src)
-        self.assertIn("pass_lbl", self.src)
-
-    def test_f34_top_segment_switcher_and_panel_fitting_content(self):
-        # nav moved to a horizontal customtkinter-segmented top switcher
-        self.assertIn("ctk.CTkSegmentedButton(", self.src)
-        self.assertIn('self._page_keys = {"Profile": "profile", '
-                      '"Keys & Connect": "keys"}', self.src)
-        # page flips keep the switcher's active segment honest
-        self.assertIn("self._seg.set(self._page_labels[name])", self.src)
-        # both scroll pages follow the PANEL width (F36: the user saw
-        # dead margins + clipped ids at the old fixed 660px column),
-        # capped + centered only past a wide readability ceiling; the
-        # constraint is the canvas WINDOW width (pack won't clamp
-        # children), and centering never goes negative
-        self.assertEqual(self.src.count("min(e.width, 660)"), 0)
-        self.assertIn("_CONTENT_CAP = 1280", self.src)
-        self.assertEqual(
-            self.src.count("min(e.width - 2 * _CONTENT_PAD, "
-                           "_CONTENT_CAP)"), 2)
-        # (pin the width-arg form: bare "itemconfigure(" self-matches
-        # the explanatory comment next to the call)
-        self.assertEqual(self.src.count("itemconfigure("), 3)
-        self.assertEqual(self.src.count(", width=w)"), 2)
-        self.assertEqual(
-            self.src.count("max(0, (e.width - w) // 2)"), 2)
-        # every text field rides one dark input-well style; the bio
-        # textbox wears the same border palette (never tk's white focus
-        # ring default)
-        self.assertIn("def _style_entry(entry):", self.src)
-        self.assertGreaterEqual(self.src.count("_style_entry("), 8)
-        self.assertIn("highlightthickness=1", self.src)
-
-    def test_both_canvases_edge_scroll(self):
-        self.assertEqual(
-            self.src.count("touchpad_scroll.attach_edge_autoscroll("), 2)
-
-    def test_f41_github_authors_ui(self):
-        s = self.src
-        self.assertIn('_heading("GitHub authors")', s)
-        self.assertIn("def _gh_row(self, stored):", s)
-        self.assertIn("def _del_gh(self, frame):", s)
-        # removal asks first (same covenant as the vault rows)
-        seg = s[s.index("def _del_gh(self, frame):"):][:900]
-        self.assertIn("messagebox.askyesno(", seg)
-        self.assertIn("self._new_gh_user", s)
-        self.assertIn("self._new_gh_mail", s)
-        self.assertIn("for r in self._gh_rows]", s)
-        # F47: per-author token field, masked, saved encrypted at rest
-        self.assertIn("self._new_gh_tok", s)
-        self.assertIn('placeholder_text="token (optional)"', s)
-        self.assertIn('show="•"', s)
-        self.assertIn('"token": r["tok"].get().strip()', s)
-        self.assertIn('"tok": tok', s)
-
-    def test_f41_check_all_scoped_to_keys_page(self):
-        s = self.src
-        i = s.index('self._check_all_btn = panel_ui.style_button(')
-        assert 'pack(' not in s[i:i+260].split(")")[0]
-        i_sp = s.index("def show_page(self, name):", i)
-        seg = s[i_sp:i_sp + 1200]
-        self.assertIn('self._check_all_btn.pack(side="right"', seg)
-        self.assertIn("self._check_all_btn.pack_forget()", seg)
-
-    def test_f41_hover_language(self):
-        up_src = open(__import__("os").path.join(
-            __import__("os").path.dirname(__import__("os").path.
-                       abspath(__file__)), "..", "panel_ui.py")).read()
-        self.assertIn("hover_color=accent_hover", up_src)
-        self.assertIn('# F41: accent-family hovers on EVERY kind',
-                      up_src)
-
-    def test_f41_push_protocol_spec_in_the_store_docstring(self):
-        up = _src("user_profile.py")
-        self.assertIn("github_authors: [{username, email, token?}]", up)
-        self.assertIn("CLONED from one of these accounts keeps that", up)
-        self.assertIn("ACCESS TOKEN", up)
-
-    def test_f38_jump_buttons(self):
-        # both pages get one-tap travel; sane wiring below
-        self.assertEqual(self.src.count("self._add_jump_buttons("), 2)
-        self.assertIn('self._add_jump_buttons(body_host, self._canvas,'
-                      ' "keys")', self.src)
-        self.assertIn('self._add_jump_buttons(host, canvas, "profile")',
-                      self.src)
-        self.assertIn("def _fly_scroll(self, canvas, target):", self.src)
-        self.assertIn('text="\u2191 Top"', self.src.replace(
-            "↑", "\u2191"))
-        self.assertIn('text="\u2193 Bottom"', self.src.replace(
-            "↓", "\u2193"))
-        # bottom target derives from the LIVE scrollregion, never a
-        # blind 1.0 (yview clamps, but a computed target lands exactly)
-        self.assertIn('canvas.bbox("all")', self.src)
-
-    def test_avatar_and_save_wiring(self):
-        self.assertIn("user_profile.avatar_photoimage(", self.src)
-        self.assertIn("user_profile.save(profile)", self.src)
-        self.assertIn("_view.refresh_presence()", self.src)
-
-    def test_cred_rows_masked_and_single_arg_delete(self):
-        self.assertIn("user_profile.mask(", self.src)
-        self.assertIn("def _del_cred(self, frame):", self.src)
-        self.assertNotIn("_del_cred(frame, row_frame)", self.src)
 
 
 class TestCrossFileSeamPins(unittest.TestCase):
