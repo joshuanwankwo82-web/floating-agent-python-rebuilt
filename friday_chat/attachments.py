@@ -31,7 +31,6 @@ import base64
 import csv
 import gzip
 import bz2
-import html
 import io
 import lzma
 import mimetypes

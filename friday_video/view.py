@@ -28,7 +28,7 @@ from .model import (AppSettings, FORMAT_CHOICES, FPS_CHOICES, IMAGE_EXTENSIONS,
 from .renderer import RenderCancelled, render_still
 from .storage import EncryptedVideoStore
 from .widgets import (C, PanelLabel, Tooltip, VideoScrollFrame,
-                      accent_button, choice_group, divider, icon_button, section,
+                      accent_button, choice_group, icon_button, section,
                       stat_pill, ValueSlider)
 
 

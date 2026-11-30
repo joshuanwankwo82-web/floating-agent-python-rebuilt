@@ -109,8 +109,6 @@ if __name__ == "__main__":
 import logging
 logging.getLogger("google_genai").setLevel(logging.ERROR)
 
-import json
-
 from PySide6.QtCore import Qt, QPoint, QRectF, QTimer, QThread, QObject, Signal
 from PySide6.QtGui import (QPainter, QColor, QPen, QBrush, QGuiApplication, QAction,
                            QActionGroup)
@@ -331,22 +329,38 @@ ENABLE_SPEECH = True
 # in overlay_speech.py now (split out purely to keep this file a readable
 # size; see that module's own docstring for the full rationale and for
 # why this stays a plain star-free, explicit re-export rather than a
-# `from overlay_speech import *`). Imported with their exact original
-# names so every reference below (and every `agent_overlay.NAME` a test
-# or another file reaches for) keeps working unchanged.
+# `from overlay_speech import *`). Two explicit blocks: the names this
+# module itself uses, and the tunables/tests surface -- dev_tests reach
+# several tunables THROUGH agent_overlay (ov.WHISPER_BEAM_SIZE,
+# ov.WAKE_PAUSE_THRESHOLD_SECONDS, ov._speak_with_piper, ...), so those
+# stay importable here under their exact original names, marked as the
+# deliberate re-exports they are.
 from overlay_speech import (  # noqa: E402
-    ENABLE_VOICE_MODE, USE_PIPER_VOICE, PIPER_VOICE_MODEL,
-    TTS_RATE, TTS_VOLUME, TTS_VOICE_NAME,
-    WHISPER_MODEL_SIZE, WHISPER_COMPUTE_TYPE, WHISPER_DEVICE,
-    WHISPER_BEAM_SIZE, WHISPER_INITIAL_PROMPT,
-    WAKE_PAUSE_THRESHOLD_SECONDS, COMMAND_PAUSE_THRESHOLD_SECONDS,
-    WAKE_WORDS, WAKE_ACK_PHRASES,
+    ENABLE_VOICE_MODE, WAKE_ACK_PHRASES,
     TEXT_CHAT_TRIGGER_PHRASES, COMMAND_CAPTURE_TIMEOUT_MS,
-    PAUSE_THRESHOLD_SECONDS, PHRASE_TIME_LIMIT_SECONDS,
-    CONFIRMATION_WORD_THRESHOLD, CONFIRMATION_ACTION_VERBS,
-    CONFIRMATION_AFFIRMATIVE_PHRASES, CONFIRMATION_SUMMARY_INSTRUCTION,
+    CONFIRMATION_SUMMARY_INSTRUCTION,
     SpeechWorker, VoiceListenWorker,
     _normalize_for_wake_check, _extract_wake_command,
+)
+from overlay_speech import (  # noqa: E402 -- tunables/tests re-export surface
+    USE_PIPER_VOICE,                 # noqa: F401 -- re-exported for dev_tests
+    PIPER_VOICE_MODEL,               # noqa: F401 -- re-exported for dev_tests
+    TTS_RATE,                        # noqa: F401 -- re-exported for dev_tests
+    TTS_VOLUME,                      # noqa: F401 -- re-exported for dev_tests
+    TTS_VOICE_NAME,                  # noqa: F401 -- re-exported for dev_tests
+    WHISPER_MODEL_SIZE,              # noqa: F401 -- re-exported for dev_tests
+    WHISPER_COMPUTE_TYPE,            # noqa: F401 -- re-exported for dev_tests
+    WHISPER_DEVICE,                  # noqa: F401 -- re-exported for dev_tests
+    WHISPER_BEAM_SIZE,               # noqa: F401 -- re-exported for dev_tests
+    WHISPER_INITIAL_PROMPT,          # noqa: F401 -- re-exported for dev_tests
+    WAKE_PAUSE_THRESHOLD_SECONDS,    # noqa: F401 -- re-exported for dev_tests
+    COMMAND_PAUSE_THRESHOLD_SECONDS,  # noqa: F401 -- re-exported for dev_tests
+    WAKE_WORDS,                      # noqa: F401 -- re-exported for dev_tests
+    PAUSE_THRESHOLD_SECONDS,         # noqa: F401 -- re-exported for dev_tests
+    PHRASE_TIME_LIMIT_SECONDS,       # noqa: F401 -- re-exported for dev_tests
+    CONFIRMATION_WORD_THRESHOLD,     # noqa: F401 -- re-exported for dev_tests
+    CONFIRMATION_ACTION_VERBS,       # noqa: F401 -- re-exported for dev_tests
+    CONFIRMATION_AFFIRMATIVE_PHRASES,  # noqa: F401 -- re-exported for dev_tests
 )
 from voice_gate import VoiceChatGate
 from overlay_speech import (  # noqa: F401 -- re-export used by tests
@@ -383,10 +397,9 @@ from harness.adapters import CONNECTIVITY_ERROR_TAG  # noqa: E402 -- one definit
 # message contained zero text (the old "(empty response)" bubble -- seen
 # live after a build whose closing summary never materialized). The
 # transcript-mining variant below names the real actions instead.
-EMPTY_REPLY_FALLBACK_NO_TRANSCRIPT = (
-    "The model finished without any text in its reply — say 'continue' "
-    "and I'll pick it up from here."
-)
+# Single home for the wording: harness.loop.EMPTY_REPLY_TEXT, imported
+# below -- the old duplicated literal + `assert` pair (which silently
+# vanished under python -O) could drift apart with nothing to notice.
 
 # IDE-chat tasks must run to completion: an empty final message is
 # recovered, recap'd, and continued AUTOMATICALLY (up to this many extra
@@ -403,9 +416,7 @@ AUTO_CONTINUE_EMPTY_REPLIES_MAX = 2
 # -------------------------------------------------------------------------
 import harness  # noqa: E402
 from harness import markup as _markup  # noqa: E402
-from harness.loop import EMPTY_REPLY_TEXT as _HARNESS_EMPTY_TEXT  # noqa: E402
-
-assert _HARNESS_EMPTY_TEXT == EMPTY_REPLY_FALLBACK_NO_TRANSCRIPT
+from harness.loop import EMPTY_REPLY_TEXT as EMPTY_REPLY_FALLBACK_NO_TRANSCRIPT  # noqa: E402
 _extract_text_tool_calls = _markup.extract_calls
 _coerce_tool_value = _markup._coerce_tool_value
 _resolve_text_tool_name = _markup._resolve_text_tool_name

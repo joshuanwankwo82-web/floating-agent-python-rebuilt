@@ -62,15 +62,11 @@ the user added (OpenAI-compatible POST .../chat/completions -- see its
 own docstring).
 """
 import json
-import os
 import re
-import subprocess
-import sys
-import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 
 # One model call's read timeout -- the same number the harness uses.
@@ -458,7 +454,7 @@ def _rescue_file_blocks(text, file_hint=""):
             first = next((ln for ln in body.splitlines() if ln.strip()), "")
             cpath = _COMMENT_PATH_RE.match(first)
             if cpath:
-                hit, strip_start = cpath, True
+                hit = cpath
                 body = body.replace(first, "", 1).lstrip("\n")
         if hit:
             path = _safe_rescue_path(hit.group("path"))

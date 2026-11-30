@@ -14,12 +14,10 @@ by matching the same small interface rather than subclassing them.
 """
 
 import platform
-import re
 import subprocess
 import sys
 import threading
 import time
-import tkinter as tk
 
 
 class RealLauncher:
@@ -361,7 +359,6 @@ class RealWindowBackend:
         if not parent_hwnd or not child_hwnd:
             return False, None
         try:
-            import ctypes
             user32 = self._user32()
 
             raw_style = user32.GetWindowLongPtrW(child_hwnd, self.GWL_STYLE)
