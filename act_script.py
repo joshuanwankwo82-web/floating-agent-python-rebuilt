@@ -775,6 +775,11 @@ update the UI").
 - debug: a CONCRETE failure to find and fix now -- an error, traceback, \
 crash, failed test or plainly wrong behavior in the open workspace -- \
 where the work is diagnose -> patch -> re-check, bounded.
+- ide_task: FOCUSED hands-on workspace work -- create or change a few \
+files, run/test something, investigate how the workspace is wired, \
+commit the work -- governed one action at a time by the IDE Act Script. \
+(A big dependent multi-step build stays sequential; a whole-artifact \
+report stays debate.)
 - fan_out: breadth / independent perspectives -- research questions, \
 weighing options, wanting several independent takes merged into one.
 - debate: a single whole artifact where quality matters more than speed \
@@ -784,10 +789,10 @@ critiquing cold, and revising before it ships.
 the overhead of any of the above.
 
 Respond with ONLY a JSON object, no prose before or after:
-{"route": "sequential"|"debug"|"fan_out"|"debate"|"single", "reason": "<one sentence>"}
+{"route": "sequential"|"debug"|"ide_task"|"fan_out"|"debate"|"single", "reason": "<one sentence>"}
 """
 
-_VALID_ROUTES = {"sequential", "debug", "fan_out", "debate", "single"}
+_VALID_ROUTES = {"sequential", "debug", "ide_task", "fan_out", "debate", "single"}
 
 
 def thinking_classify(user_request, provider=None):
@@ -2098,7 +2103,8 @@ def run_act_script(user_request, mode="auto"):
     if not providers:
         return _NO_PROVIDER_MSG
 
-    route = mode if mode in ("sequential", "debug", "fan_out", "debate") else None
+    route = mode if mode in ("sequential", "debug", "ide_task",
+                             "fan_out", "debate") else None
     if route is None:
         route, _ = thinking_classify(user_request)
 
@@ -2106,6 +2112,12 @@ def run_act_script(user_request, mode="auto"):
         return run_sequential(user_request)
     if route == "debug":
         return run_debug(user_request)
+    if route == "ide_task":
+        try:
+            from act_scripts import ide as ide_script
+        except Exception:  # noqa: BLE001
+            return "The IDE Act Script isn't available."
+        return ide_script.run(task=user_request)
     if route == "fan_out":
         return run_fan_out(user_request)
     if route == "debate":

@@ -2423,4 +2423,46 @@ TOOL_SCHEMAS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "ide_workspace_task",
+            "description": (
+                "Do a focused, hands-on workspace task with Friday's IDE "
+                "Act Script (Agent Mode must be on): build or change a few "
+                "files, find out or explain (read-only), run/test/verify "
+                "(terminal work), or commit the work -- one action at a "
+                "time, checked after each step, pausing before overwrites, "
+                "destructive commands or pushes. The focused middle ground "
+                "between a single edit (ide_edit_file) and a big multi-step "
+                "build (ide_run_act_script). It PAUSES (and says so) when "
+                "it needs the user's OK or a missing detail -- ask the user "
+                "exactly that question and call this again with resume_id "
+                "and their answer."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "task": {"type": "string",
+                             "description": "The workspace task in full, in "
+                                            "the user's words (include \"go "
+                                            "deep\" or \"just do it quickly\" "
+                                            "if they said so)."},
+                    "effort": {"type": "string",
+                               "enum": ["auto", "quick", "guided", "deep"],
+                               "description": "auto (default) lets Friday "
+                                              "decide; use the explicit "
+                                              "level only when the user "
+                                              "asked for it."},
+                    "resume_id": {"type": "string",
+                                  "description": "To continue a paused task: "
+                                                 "the id it gave."},
+                    "answer": {"type": "string",
+                               "description": "With resume_id: the user's "
+                                              "answer, in their words."},
+                },
+                "required": ["task"],
+            },
+        },
+    },
 ]

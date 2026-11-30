@@ -4732,7 +4732,8 @@ def ide_run_act_script(task_description: str, mode: str = "auto") -> str:
             you'd want a careful coworker to have before starting.
         mode: "auto" (default -- classifies the task itself and picks
             the right pipeline), or force one of "sequential", "debug",
-            "fan_out", "debate" directly.
+            "ide_task" (the focused IDE Act Script -- ide_workspace_task
+            is its direct tool), "fan_out", "debate" directly.
     """
     if not is_agent_mode_on():
         return "Agent Mode / the IDE isn't open right now."
@@ -4741,6 +4742,44 @@ def ide_run_act_script(task_description: str, mode: str = "auto") -> str:
         return act_script.run_act_script(task_description, mode=mode)
     except Exception as exc:  # noqa: BLE001
         return f"Act Script error: {exc}"
+
+
+def ide_workspace_task(task: str = "", effort: str = "auto",
+                       resume_id: str = "", answer: str = "") -> str:
+    """Do a focused, hands-on workspace task with Friday's IDE Act Script
+    (Agent Mode must be on). The focused middle ground between a single
+    edit and a full multi-step build:
+
+    - Build or change (write/edit a few files, verify by running) -- Guided
+    - Find out or explain (read-only evidence, then explain) -- Quick
+    - Run, test or verify (terminal work, nothing written) -- Guided
+    - Commit or push (git add/commit; push asks first) -- Guided
+
+    One action at a time, checked after each step, up to 2 recovery
+    tries, and it pauses to ask before overwriting an existing file,
+    destructive commands, or pushing. It PAUSES (and says so) when it
+    needs the user's OK or a missing detail -- ask the user exactly that
+    question and call this tool again with resume_id and their answer.
+    A big dependent multi-step build belongs to ide_run_act_script
+    (Sequential Rotation) and a concrete failure to the debugging
+    worker; this tool is the focused hands-on loop.
+
+    Args:
+        task: The workspace task in full, in the user's words (include
+            "go deep" or "just do it quickly" if they said so).
+        effort: "auto" (default), or "quick"/"guided"/"deep" when the
+            user asked for that effort.
+        resume_id: To continue a paused task: the id it gave.
+        answer: With resume_id: the user's answer, in their words.
+    """
+    if not is_agent_mode_on():
+        return "Agent Mode / the IDE isn't open right now."
+    try:
+        from act_scripts import ide as ide_script
+        return ide_script.run(task=task, effort=effort,
+                              resume_id=resume_id, answer=answer)
+    except Exception as exc:  # noqa: BLE001
+        return f"IDE task error: {exc}"
 
 
 # ---------------------------------------------------------------------------
@@ -5866,6 +5905,7 @@ TOOL_FUNCTIONS = {
     "ide_git_branch": ide_git_branch,
     "ide_git_checkout": ide_git_checkout,
     "ide_run_act_script": ide_run_act_script,
+    "ide_workspace_task": ide_workspace_task,
 }
 
 # The IDE-specific tools only make sense — and are only worth the extra
