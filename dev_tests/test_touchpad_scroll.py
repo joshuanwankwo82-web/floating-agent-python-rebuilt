@@ -103,7 +103,7 @@ check("tk.Canvas has NO native wheel scroll (confirms the settings + "
 # B: the removals + the invisible-bar wiring that must keep running
 # =========================================================================
 import customtkinter as ctk  # noqa: E402
-from friday_chat.widgets import PanelScrollFrame  # noqa: E402
+from quiet_tk.widgets import PanelScrollFrame  # noqa: E402
 
 frame = PanelScrollFrame(top, width=260, height=160)
 frame.pack(fill="both", expand=True)
@@ -124,8 +124,8 @@ def src(rel):
 
 
 only_subclass = True
-for rel in ("friday_chat/widgets.py", "friday_image/widgets.py",
-            "friday_video/widgets.py", "ide/quiet/widgets.py",
+for rel in ("quiet_tk/widgets.py", "friday_image/widgets.py",
+            "friday_video/widgets.py",
             "conversation_panels.py", "app_panels.py"):
     for line in src(rel).splitlines():
         if "class " in line and "ctk.CTkScrollableFrame" in line \
@@ -143,31 +143,22 @@ check("settings panel: NO private per-widget wheel system remains "
       "canvas's rows -- pinned in the v3 section below)",
       "_bind_mousewheel" not in settings_src)
 
-ide_src = src("ide/ide.py")
-check("IDE chat log: no side scrollbar packed",
-      "vsb.pack(side=" not in ide_src)
-check("IDE media preview: no vertical side bar packed (its own _wheel "
-      "handler scrolls the canvas)",
-      "self.vbar.pack(" not in ide_src)
-check("IDE main editor: no vertical side bar packed",
-      "self.vbar.pack(side=\"left\"" not in ide_src)
-check("IDE editor: top/bottom minimap re-pack anchors against the TEXT "
-      "widget, not the removed vbar",
-      "after=self.text" in ide_src and "after=self.vbar" not in ide_src)
-check("IDE editor: horizontal BOTTOM bar is kept (wide lines still "
-      "scroll horizontally)", 'self.hbar.pack(fill="x")' in ide_src)
-check("IDE editor: scrollcommand wiring intact -- the invisible bar + "
-      "gutter/minimap still receive every scroll update",
-      "yscrollcommand=self._on_scroll" in ide_src
-      and "self.vbar.set(first, last)" in ide_src)
+# The IDE is QML now: touchpad/two-finger scrolling is native Qt
+# (Flickable + WheelHandler-free ScrollBars), no Tk scroll plumbing.
+editor_qml = src("ide/friday_ide/qml/EditorView.qml")
+check("QML IDE editor scrolls in a native Flickable (touchpad-ready)",
+      "Flickable {" in editor_qml and "flickableDirection: Flickable.HorizontalAndVerticalFlick"
+      in editor_qml)
+check("QML IDE editor: scroll bars only appear when needed",
+      "ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded" in editor_qml
+      and "ScrollBar.horizontal: ScrollBar { policy: ScrollBar.AsNeeded }" in editor_qml)
+check("QML IDE gutter follows the editor's scroll position",
+      "contentY: flick.contentY" in editor_qml)
+chat_qml = src("ide/friday_ide/qml/ChatSidePanel.qml")
+check("QML IDE chat log scrolls natively (ListView/Flickable)",
+      "ListView" in chat_qml or "Flickable" in chat_qml)
 
-quiet_src = src("ide/quiet/editor.py")
-check("quiet editor: no vertical side bar packed",
-      "vbar.pack" not in quiet_src)
-check("quiet editor: horizontal BOTTOM bar is kept there too",
-      "hbar.pack(fill='x')" in quiet_src)
-
-widgets_src = src("friday_chat/widgets.py")
+widgets_src = src("quiet_tk/widgets.py")
 check("PanelScrollFrame hides its scrollbar and stays Button-4/5 "
       "two-finger wired at TOPLEVEL level",
       "_scrollbar.grid_remove()" in widgets_src
@@ -303,7 +294,7 @@ check("F16v3: ignore()d surfaces (media preview's Ctrl-zoom canvas) "
       "are left entirely alone", cv_guard.yview()[0] == cv_guard.yview()[0]
       and cv_guard.yview()[0] < 0.01)
 
-from friday_chat.widgets import PanelScrollFrame  # noqa: E402
+from quiet_tk.widgets import PanelScrollFrame  # noqa: E402
 ctkf = PanelScrollFrame(top3, width=200, height=100)
 ctkf.pack()
 inner_lbl = __import__("customtkinter").CTkLabel(ctkf, text="inner")
@@ -324,9 +315,10 @@ check("F16v3: settings panel keeps NO private wheel system (the "
       "recursion/method/sets are gone, wheels route globally)",
       "_bind_mousewheel" not in ssp and "_on_mousewheel" not in ssp
       and "_wheel_widgets" not in ssp)
-check("F16v3: media preview registers its canvas as ignored and keeps "
-      "its Ctrl-zoom _wheel",
-      "touchpad_scroll.ignore(self.canvas)" in src("ide/ide.py"))
+_media_qml = src("ide/friday_ide/qml/MediaView.qml")
+check("F16v3: the (QML) media preview keeps its Ctrl-zoom wheel and leaves "
+      "plain two-finger scrolling to its Flickable",
+      "WheelHandler" in _media_qml and "ControlModifier" in _media_qml)
 
 # ---- F18 v4: focus-hole discriminator for CTk frames, landmines ----
 top4 = tk.Toplevel(_ROOT)

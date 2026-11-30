@@ -1,5 +1,5 @@
 """Proof that Friday's unified window-management system works: his IDE
-and every app_panels.py panel (Chrome/Notepad/Calculator) are treated
+and every app_panels.py panel (Chrome/Calculator stand-ins, To-do, Settings...) are treated
 as one single pool for pill-stacking, and share one single on-screen
 rule -- exactly ONE panel is ever visible at a time (Task 48's full
 removal of the old 3-side-slot layout).
@@ -44,6 +44,8 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import app_panels as ap  # noqa: E402
+import _native_test_apps  # noqa: E402  -- stand-in native apps (Chrome/Calculator panels were removed)
+_native_test_apps.install()
 
 CHECKS = []
 
@@ -53,12 +55,26 @@ def check(label, cond):
     print(("PASS" if cond else "FAIL") + " - " + label)
 
 
+def _pump_qt():
+    """The IDE is a QML window on this (the Qt GUI) thread, so waiting must
+    keep Qt's event loop turning -- animations, timers and queued calls
+    only progress while events are processed."""
+    try:
+        from PySide6.QtCore import QCoreApplication
+        if QCoreApplication.instance() is not None:
+            QCoreApplication.processEvents()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def wait_for(predicate, timeout=3.0):
     deadline = time.time() + timeout
     while time.time() < deadline:
+        _pump_qt()
         if predicate():
             return True
         time.sleep(0.03)
+    _pump_qt()
     return predicate()
 
 
@@ -235,29 +251,29 @@ def part_a():
     mgr._bridge.call(scratch.destroy)
 
     # ---- maximize_panel/unmaximize_panel: embedded path ----
-    mgr.open("notepad")
-    wait_for(lambda: mgr._panels.get("notepad", {}).get("embedded"))
-    check("notepad embedded successfully for this test's setup",
-          mgr._panels["notepad"].get("embedded"))
+    mgr.open("scratchpad")
+    wait_for(lambda: mgr._panels.get("scratchpad", {}).get("embedded"))
+    check("scratchpad embedded successfully for this test's setup",
+          mgr._panels["scratchpad"].get("embedded"))
 
-    ok, reason = mgr.maximize_panel("notepad", (11, 22, 777, 555))
+    ok, reason = mgr.maximize_panel("scratchpad", (11, 22, 777, 555))
     check("maximize_panel() succeeds for an embedded panel", ok and reason is None)
-    frame = mgr._panels["notepad"]["frame"]
+    frame = mgr._panels["scratchpad"]["frame"]
     check("the embedded frame is marked maximized",
-          mgr._panels["notepad"]["maximized"] is True)
+          mgr._panels["scratchpad"]["maximized"] is True)
     geom = mgr._bridge.call(lambda: (frame.winfo_x(), frame.winfo_y(),
                                       frame.winfo_width(), frame.winfo_height()))
     check("the embedded frame's real geometry matches the requested bounds",
           geom == (11, 22, 777, 555))
 
-    mgr.unmaximize_panel("notepad")
+    mgr.unmaximize_panel("scratchpad")
     dgeom = mgr._bridge.call(lambda: (frame.winfo_x(), frame.winfo_y(),
                                        frame.winfo_width(), frame.winfo_height()))
     default_xywh = mgr._bridge.call(lambda: frame._default_geometry)
     check("unmaximize_panel() shrinks the embedded frame back to its own default",
           dgeom == default_xywh)
     check("unmaximize_panel() clears the maximized flag",
-          mgr._panels["notepad"]["maximized"] is False)
+          mgr._panels["scratchpad"]["maximized"] is False)
 
     # ---- maximize_panel/unmaximize_panel: non-embedded (hwnd) path ----
     msg = mgr.open("chrome")
@@ -311,11 +327,11 @@ def part_a():
     no_host_mgr = ap.AppPanelManager(launcher=FakeLauncher(),
                                       window_backend=FakeWindowBackend(),
                                       agent_host=None)
-    no_host_mgr.open("notepad")
-    msg = no_host_mgr.minimize("notepad")
+    no_host_mgr.open("scratchpad")
+    msg = no_host_mgr.minimize("scratchpad")
     check("minimize() with no agent_host at all still works (local fallback)",
           "tucked under the circle" in msg or "minimized normally" in msg)
-    msg = no_host_mgr.restore("notepad")
+    msg = no_host_mgr.restore("scratchpad")
     check("...and restore() still works too", "Restored" in msg)
 
     mgr.close("all")
@@ -352,8 +368,8 @@ def part_b():
         return at._panel_manager._bridge.call(pill.winfo_y) if pill is not None else None
 
     def ide_bounds():
-        return at._run_on_main(lambda: (at._ide_app.winfo_x(), at._ide_app.winfo_y(),
-                                         at._ide_app.winfo_width(), at._ide_app.winfo_height()))
+        return at._run_on_main(lambda: (at._ide_app.window_rect()[0], at._ide_app.window_rect()[1],
+                                         at._ide_app.window_rect()[2], at._ide_app.window_rect()[3]))
 
     def panel_bounds(key):
         if key == "ide":
@@ -399,19 +415,19 @@ def part_b():
           panel_bounds("chrome") == at._ide_reference_bounds())
     check("the IDE, previously active, is now minimized", wait_for(lambda: is_minimized("ide")))
 
-    msg = at.open_app("notepad")
-    check("open_app('notepad') (panel #3) reports minimizing chrome to make room",
-          "Opened Notepad" in msg and "Chrome was minimized" in msg)
-    check("notepad is now the maximized/active panel", at._maximized_panel_key == "notepad")
-    check("notepad's panel was actually placed at the shared reference bounds",
-          wait_for(lambda: panel_bounds("notepad") == at._ide_reference_bounds(), timeout=8.0))
+    msg = at.open_app("scratchpad")
+    check("open_app('scratchpad') (panel #3) reports minimizing chrome to make room",
+          "Opened Scratchpad" in msg and "Chrome was minimized" in msg)
+    check("scratchpad is now the maximized/active panel", at._maximized_panel_key == "scratchpad")
+    check("scratchpad's panel was actually placed at the shared reference bounds",
+          wait_for(lambda: panel_bounds("scratchpad") == at._ide_reference_bounds(), timeout=8.0))
     check("chrome, previously active, is now minimized", is_minimized("chrome"))
     check("the IDE is still minimized too -- only one panel is ever visible at once",
           is_minimized("ide"))
 
     msg = at.open_app("calculator")
-    check("open_app('calculator') (panel #4) reports minimizing notepad to make room",
-          "Opened Calculator" in msg and "Notepad was minimized" in msg)
+    check("open_app('calculator') (panel #4) reports minimizing scratchpad to make room",
+          "Opened Calculator" in msg and "Scratchpad was minimized" in msg)
     check("calculator is now the maximized/active panel", at._maximized_panel_key == "calculator")
     check("calculator's panel was actually placed at the shared reference bounds",
           wait_for(lambda: panel_bounds("calculator") == at._ide_reference_bounds(), timeout=8.0))
@@ -419,10 +435,10 @@ def part_b():
     listing = at.list_open_apps()
     check("only calculator shows as open -- everything else is minimized",
           "Calculator (open" in listing and "Chrome (minimized)" in listing
-          and "Notepad (minimized)" in listing and "IDE (minimized)" in listing)
+          and "Scratchpad (minimized)" in listing and "IDE (minimized)" in listing)
 
     at.close_app("all")
-    time.sleep(0.3)  # let the previous IDE/panel Tk threads fully tear down
+    wait_for(lambda: False, timeout=0.3)  # let the IDE window and panel threads tear down
     check("everything closed cleanly at the end of phase 1",
           "No panels are open" in at.list_open_apps()
           or "No app panels are open" in at.list_open_apps())
@@ -493,8 +509,8 @@ def part_b():
           wait_for(lambda: ide_pill() is not None))
     ide_y0 = ide_pill_y()
 
-    at.open_app("notepad")
-    check("opening notepad minimized chrome into the shared stack too, slot 1",
+    at.open_app("scratchpad")
+    check("opening scratchpad minimized chrome into the shared stack too, slot 1",
           wait_for(lambda: at._MINIMIZED_STACK == ["ide", "chrome"]))
     chrome_y1 = wait_for(lambda: panel_pill_y("chrome") is not None and ide_y0 is not None and
                           abs((panel_pill_y("chrome") - ide_y0) - ap.MinimizedPill.STACK_STEP) <= 1)
@@ -503,15 +519,15 @@ def part_b():
 
     msg = at.restore_app("chrome")
     check("restore_app('chrome') restores it and promotes it to active", "Restored Chrome" in msg)
-    check("...minimizing notepad (the panel that *was* active) to make room for it",
-          "Notepad was minimized" in msg)
+    check("...minimizing scratchpad (the panel that *was* active) to make room for it",
+          "Scratchpad was minimized" in msg)
     check("chrome is gone from the shared pill stack after being restored",
           "chrome" not in at._MINIMIZED_STACK)
     check("the IDE's pill stayed right where it was -- restoring chrome never touched it",
           at._MINIMIZED_STACK[0] == "ide" and
           wait_for(lambda: ide_pill_y() == ide_y0))
-    check("notepad joined the end of the shared stack instead",
-          at._MINIMIZED_STACK == ["ide", "notepad"])
+    check("scratchpad joined the end of the shared stack instead",
+          at._MINIMIZED_STACK == ["ide", "scratchpad"])
     check("restoring a panel now always promotes it straight to active/maximized -- "
           "there's no smaller, separate 'just restored, not maximized' state left any more",
           at._maximized_panel_key == "chrome"
@@ -528,9 +544,9 @@ def part_b():
     # to prevent this, unaffected by the placement-policy rewrite.
     # ----------------------------------------------------------------
     at.minimize_app("all")
-    check("minimize_app('all') leaves the IDE and notepad right where they already were "
+    check("minimize_app('all') leaves the IDE and scratchpad right where they already were "
           "(both already minimized) and minimizes chrome (the one active panel) last",
-          wait_for(lambda: at._MINIMIZED_STACK == ["ide", "notepad", "chrome"]))
+          wait_for(lambda: at._MINIMIZED_STACK == ["ide", "scratchpad", "chrome"]))
     check("minimizing everything cleared the one active-panel slot",
           at._maximized_panel_key is None)
 
@@ -539,8 +555,8 @@ def part_b():
     msg = at.restore_app("all")
     check("restore_app('all') restores the single most-recently-minimized panel",
           "Restored Chrome" in msg)
-    check("...making it active again, leaving the IDE and notepad minimized",
-          at._maximized_panel_key == "chrome" and at._MINIMIZED_STACK == ["ide", "notepad"])
+    check("...making it active again, leaving the IDE and scratchpad minimized",
+          at._maximized_panel_key == "chrome" and at._MINIMIZED_STACK == ["ide", "scratchpad"])
 
     # ----------------------------------------------------------------
     # Regression: closing a panel while it's minimized (pill showing)
@@ -552,19 +568,19 @@ def part_b():
     # itself changed), so still covered here.
     # ----------------------------------------------------------------
     at.minimize_app("chrome")
-    check("chrome is minimized, joining the stack", at._MINIMIZED_STACK == ["ide", "notepad", "chrome"])
+    check("chrome is minimized, joining the stack", at._MINIMIZED_STACK == ["ide", "scratchpad", "chrome"])
     at.close_app("chrome")
     check("closing chrome *while minimized* also releases its pill-stack "
-          "slot -- no stale entry left behind", at._MINIMIZED_STACK == ["ide", "notepad"])
+          "slot -- no stale entry left behind", at._MINIMIZED_STACK == ["ide", "scratchpad"])
 
-    at.restore_app("notepad")
-    check("restoring notepad promotes it and minimizes the IDE in turn",
-          at._maximized_panel_key == "notepad" and at._MINIMIZED_STACK == ["ide"])
-    at.minimize_app("notepad")
-    check("notepad minimized too -- nothing active, both in the stack",
-          at._maximized_panel_key is None and at._MINIMIZED_STACK == ["ide", "notepad"])
-    at.close_app("notepad")
-    check("closing notepad *while minimized* also releases its slot cleanly",
+    at.restore_app("scratchpad")
+    check("restoring scratchpad promotes it and minimizes the IDE in turn",
+          at._maximized_panel_key == "scratchpad" and at._MINIMIZED_STACK == ["ide"])
+    at.minimize_app("scratchpad")
+    check("scratchpad minimized too -- nothing active, both in the stack",
+          at._maximized_panel_key is None and at._MINIMIZED_STACK == ["ide", "scratchpad"])
+    at.close_app("scratchpad")
+    check("closing scratchpad *while minimized* also releases its slot cleanly",
           at._MINIMIZED_STACK == ["ide"])
 
     at.agent_mode_off()
@@ -578,7 +594,7 @@ def part_b():
           wait_for(lambda: at._MINIMIZED_STACK == ["ide", "chrome"]))
 
     at.close_app("all")
-    time.sleep(0.3)  # let the previous IDE/panel Tk threads fully tear down
+    wait_for(lambda: False, timeout=0.3)  # let the IDE window and panel threads tear down
 
     # ================================================================
     # Phase 4 -- maximize_app(): promotes the target straight to being
@@ -588,24 +604,24 @@ def part_b():
     # there's no side slot left for anything to swap into any more.
     # Still doesn't need the IDE to even be open to do this.
     # ================================================================
-    at.open_app("notepad")
+    at.open_app("scratchpad")
     at.open_app("calculator")
     check("Agent Mode is off for this check", not at.is_agent_mode_on())
-    msg = at.maximize_app("notepad")
+    msg = at.maximize_app("scratchpad")
     check("maximize_app works on an app panel with the IDE not open at all",
           "maximized" in msg.lower() or "active" in msg.lower())
     check("...and says calculator (the one that was active) was minimized to make room",
           "Calculator was minimized" in msg)
-    check("notepad is now the maximized/active panel", at._maximized_panel_key == "notepad")
-    check("notepad's real bounds now match the shared reference 'maximized' bounds",
-          wait_for(lambda: panel_bounds("notepad") == at._ide_reference_bounds(), timeout=8.0))
+    check("scratchpad is now the maximized/active panel", at._maximized_panel_key == "scratchpad")
+    check("scratchpad's real bounds now match the shared reference 'maximized' bounds",
+          wait_for(lambda: panel_bounds("scratchpad") == at._ide_reference_bounds(), timeout=8.0))
     at.close_app("all")
-    time.sleep(0.3)  # let the previous IDE/panel Tk threads fully tear down
+    wait_for(lambda: False, timeout=0.3)  # let the IDE window and panel threads tear down
 
     # Now the full promote-and-demote chain, with the IDE back in the mix.
     at.agent_mode_on()           # panel #1 -- active
-    at.open_app("notepad")       # panel #2 -- active, IDE minimized
-    at.open_app("calculator")    # panel #3 -- active, notepad minimized
+    at.open_app("scratchpad")       # panel #2 -- active, IDE minimized
+    at.open_app("calculator")    # panel #3 -- active, scratchpad minimized
 
     def check_promote(target):
         """maximize_app(target): verifies the promotion itself, and (if
@@ -625,29 +641,29 @@ def part_b():
             check(f"...and {prev} is genuinely minimized now", is_minimized(prev))
         return msg
 
-    check_promote("notepad")      # calculator was active -- plain promotion, demotes calculator
-    check_promote("calculator")   # demotes notepad
+    check_promote("scratchpad")      # calculator was active -- plain promotion, demotes calculator
+    check_promote("calculator")   # demotes scratchpad
     check_promote("ide")          # demotes calculator
 
     # ---- restoring a panel always promotes it straight back to active now ----
-    at.maximize_app("notepad")
-    check("notepad is maximized again for this check", at._maximized_panel_key == "notepad")
-    at.minimize_app("notepad")
+    at.maximize_app("scratchpad")
+    check("scratchpad is maximized again for this check", at._maximized_panel_key == "scratchpad")
+    at.minimize_app("scratchpad")
     check("minimizing the active panel clears the active-panel bookkeeping",
           at._maximized_panel_key is None)
-    at.restore_app("notepad")
+    at.restore_app("scratchpad")
     check("restoring it afterwards promotes it straight back to active/maximized -- "
           "restore and maximize are the same action now",
-          at._maximized_panel_key == "notepad")
+          at._maximized_panel_key == "scratchpad")
     check("...and it's genuinely flagged maximized, not some smaller in-between state",
-          at._panel_manager._panels["notepad"]["maximized"] is True)
+          at._panel_manager._panels["scratchpad"]["maximized"] is True)
 
     # ---- maximize_app refusal/ambiguity/already-maximized cases ----
     msg = at.maximize_app("nonexistent_panel_xyz")
     check("maximize_app on an unknown name says so plainly", "No open app panel matches" in msg)
 
-    at.maximize_app("notepad")
-    msg = at.maximize_app("notepad")
+    at.maximize_app("scratchpad")
+    msg = at.maximize_app("scratchpad")
     check("maximize_app on the panel that's already maximized says so instead of re-doing work",
           "already" in msg.lower())
 
@@ -662,10 +678,10 @@ def part_b():
     # opened afterwards to demote the IDE back to idle/non-active first,
     # for a meaningful "idle" border reading) ----
     at.agent_mode_on()
-    at.open_app("notepad")
+    at.open_app("scratchpad")
     wait_for(lambda: at._run_on_main(lambda: getattr(at._ide_app, "_pill", None) is not None))
-    ide_bg = at._run_on_main(lambda: at._ide_app.cget("bg"))
-    ide_hl = at._run_on_main(lambda: at._ide_app.cget("highlightbackground"))
+    ide_bg = at._run_on_main(lambda: at._ide_app.status_border_color())
+    ide_hl = at._run_on_main(lambda: at._ide_app.status_border_color())
     expected_border = at._run_on_main(lambda: at._ide_app._GLOW_IDLE)
     check("the IDE's own window background uses its theme border color",
           ide_bg.lower() == expected_border.lower())
@@ -697,7 +713,7 @@ def part_c():
         accent border animation for Friday's current active panel, shown
         on whichever single panel is Friday's one active panel right
         now, and nowhere else -- see ide.py's _ActiveGlowAnimator and
-        IDEApp/EmbeddedAppPanel/CustomNotepadPanel's own
+        IDEApp/EmbeddedAppPanel/the custom panels' own
         set_active_panel() methods, all coordinated centrally through
         agent_tools._apply_active_panel_flag every time
         _maximized_panel_key changes (every open/restore/maximize now,
@@ -717,19 +733,23 @@ def part_c():
 
     def is_active(key):
         if key == "ide":
-            return at._run_on_main(lambda: at._ide_app._is_active_panel)
+            return at._run_on_main(lambda: at._ide_app._st["activePanel"])
         frame = at._panel_manager._panels[key]["frame"]
         return at._panel_manager._bridge.call(lambda: frame._is_active_panel)
 
     def glow_running(key):
         if key == "ide":
-            return at._run_on_main(lambda: at._ide_app._active_glow.running)
+            # Main.qml's border pulse runs while the panel is active and
+            # Friday is idle (the QML equivalent of the Tk panels' animator)
+            return at._run_on_main(lambda: bool(
+                at._ide_app._st["activePanel"]
+                and at._ide_app._st["fridayState"] == "idle"))
         frame = at._panel_manager._panels[key]["frame"]
         return at._panel_manager._bridge.call(lambda: frame._active_glow.running)
 
     def border_bg(key):
         if key == "ide":
-            return at._run_on_main(lambda: at._ide_app.cget("bg"))
+            return at._run_on_main(lambda: at._ide_app.status_border_color())
         frame = at._panel_manager._panels[key]["frame"]
         return at._panel_manager._bridge.call(lambda: frame.cget("bg"))
 
@@ -741,61 +761,64 @@ def part_c():
     check("EmbeddedAppPanel's default size still matches the reference "
           "screenshot (258x124), down from 480x360",
           ap.EmbeddedAppPanel.DEFAULT_W == 258 and ap.EmbeddedAppPanel.DEFAULT_H == 124)
-    check("CustomNotepadPanel's default size follows the same shrink "
-          "(it reuses EmbeddedAppPanel's own constants)",
-          ap.CustomNotepadPanel.DEFAULT_W == 258 and ap.CustomNotepadPanel.DEFAULT_H == 124)
+    check("a custom Tk panel's default size follows the same shrink "
+          "(it reuses panel_ui's shared constants)",
+          _native_test_apps.ScratchPanel.DEFAULT_W == 258
+          and _native_test_apps.ScratchPanel.DEFAULT_H == 124)
 
     no_host_mgr = ap.AppPanelManager(
         launcher=FakeLauncher(),
         window_backend=FakeWindowBackend(embed_supported=True, embed_succeeds=True),
         agent_host=None)
-    no_host_mgr.open("notepad")
+    no_host_mgr.open("scratchpad")
 
-    def _standalone_notepad_size():
-        frame = no_host_mgr._panels["notepad"]["frame"]
+    def _standalone_scratchpad_size():
+        frame = no_host_mgr._panels["scratchpad"]["frame"]
         def _sz():
             frame.update_idletasks()
             return (frame.winfo_width(), frame.winfo_height())
         return no_host_mgr._bridge.call(_sz)
     check("with no agent_host wired up at all (the standalone fallback), "
           "a fresh panel still opens at the small 258x124 default size",
-          wait_for(lambda: _standalone_notepad_size() == (258, 124)))
+          wait_for(lambda: _standalone_scratchpad_size() == (258, 124)))
     no_host_mgr.close("all")
 
     # ---- issue #3: active-panel border, now driven by the single-
     # active-panel model instead of the old maximized/side-slot one ----
     at.agent_mode_on()
-    at.open_app("notepad")   # panel #2 -- becomes active, minimizes the IDE
-    check("notepad (the just-opened panel) is flagged active", wait_for(lambda: is_active("notepad")))
-    check("...with its pulse animation actually running", wait_for(lambda: glow_running("notepad")))
+    at.open_app("scratchpad")   # panel #2 -- becomes active, minimizes the IDE
+    check("scratchpad (the just-opened panel) is flagged active", wait_for(lambda: is_active("scratchpad")))
+    check("...with its pulse animation actually running", wait_for(lambda: glow_running("scratchpad")))
     check("the IDE (minimized to make room for it) is NOT flagged active",
           wait_for(lambda: not is_active("ide")))
     check("...and has no pulse animation running", not glow_running("ide"))
+    check("...and has collapsed into its pill once the hide animation ends",
+          wait_for(lambda: at.is_panel_minimized("ide")))
 
     drag_key = at.minimize_active_panel_for_circle_drag()
-    check("dragging the circle records and minimizes the active Notepad panel",
-          drag_key == "notepad"
-          and at._panel_manager._panels["notepad"].get("minimized"))
-    check("ending the circle drag restores Notepad as the active panel",
+    check("dragging the circle records and minimizes the active Scratchpad panel",
+          drag_key == "scratchpad"
+          and at._panel_manager._panels["scratchpad"].get("minimized"))
+    check("ending the circle drag restores Scratchpad as the active panel",
           at.restore_circle_drag_panel(drag_key)
-          and at._maximized_panel_key == "notepad"
-          and not at._panel_manager._panels["notepad"].get("minimized"))
+          and at._maximized_panel_key == "scratchpad"
+          and not at._panel_manager._panels["scratchpad"].get("minimized"))
 
     ide_app = at._ide_app
-    original_deiconify = ide_app.deiconify
+    original_reveal = ide_app.reveal_window
     restore_visibility = {}
 
     def _track_ide_reveal():
-        if not ide_app.winfo_viewable() and "previous_minimized" not in restore_visibility:
+        if not ide_app.is_window_visible() and "previous_minimized" not in restore_visibility:
             restore_visibility["previous_minimized"] = (
-                at._panel_manager._panels["notepad"].get("minimized"))
-        return original_deiconify()
+                at._panel_manager._panels["scratchpad"].get("minimized"))
+        return original_reveal()
 
-    ide_app.deiconify = _track_ide_reveal
+    ide_app.reveal_window = _track_ide_reveal
     try:
         msg = at.maximize_app("ide")
     finally:
-        ide_app.deiconify = original_deiconify
+        del ide_app.reveal_window
     check("maximize_app minimizes the current panel before revealing the minimized IDE",
           restore_visibility.get("previous_minimized") is True)
     check("maximize_app('ide') succeeds", "now the maximized" in msg)
@@ -808,36 +831,39 @@ def part_c():
           wait_for(lambda: at.restore_circle_drag_panel(drag_key), timeout=3.0)
           and at._maximized_panel_key == "ide"
           and not at.is_panel_minimized("ide"))
-    check("notepad is no longer flagged active (minimized in its place)",
-          wait_for(lambda: not is_active("notepad")))
-    check("...and its pulse animation stopped", not glow_running("notepad"))
-    check("notepad's border is back to the theme frame color now that it's not active",
-          wait_for(lambda: border_bg("notepad").lower() == ap.C["border_hi"]))
+    check("scratchpad is no longer flagged active (minimized in its place)",
+          wait_for(lambda: not is_active("scratchpad")))
+    check("...and its pulse animation stopped", not glow_running("scratchpad"))
+    check("scratchpad's border is back to the theme frame color now that it's not active",
+          wait_for(lambda: border_bg("scratchpad").lower() == ap.C["border_hi"]))
 
-    at.maximize_app("notepad")
-    check("swapping back: notepad is active again", wait_for(lambda: is_active("notepad")))
+    at.maximize_app("scratchpad")
+    check("swapping back: scratchpad is active again", wait_for(lambda: is_active("scratchpad")))
     check("...and the IDE is not", wait_for(lambda: not is_active("ide")))
     check("the IDE's pulse animation stopped and its border is back to the theme color",
           not glow_running("ide") and
-          at._run_on_main(lambda: at._ide_app.cget("bg")).lower() == ap.C["border_hi"])
+          at._run_on_main(lambda: at._ide_app.status_border_color()).lower() == ap.C["border_hi"])
 
-    at.minimize_app("notepad")
+    at.minimize_app("scratchpad")
     check("minimizing the active panel clears its active flag too",
-          wait_for(lambda: not is_active("notepad")))
-    check("...and stops its pulse animation", not glow_running("notepad"))
+          wait_for(lambda: not is_active("scratchpad")))
+    check("...and stops its pulse animation", not glow_running("scratchpad"))
 
     # Clicking the IDE's pill is a separate restore path from
     # restore_app("ide"). It must still promote the IDE through the
-    # shared one-active-panel placement policy, not simply deiconify it.
-    at.restore_app("notepad")
-    check("notepad is active before restoring the IDE from its pill",
-          wait_for(lambda: at._maximized_panel_key == "notepad"
-                   and not at._panel_manager._panels["notepad"].get("minimized")))
+    # shared one-active-panel placement policy, not simply show it again.
+    at.restore_app("scratchpad")
+    check("scratchpad is active before restoring the IDE from its pill",
+          wait_for(lambda: at._maximized_panel_key == "scratchpad"
+                   and not at._panel_manager._panels["scratchpad"].get("minimized")))
+    check("the IDE has finished collapsing into its pill (150 ms hide)",
+          wait_for(lambda: at._run_on_main(
+              lambda: getattr(at._ide_app, "_pill", None) is not None)))
     at._run_on_main(lambda: at._ide_app._pill._on_click())
     check("clicking the IDE pill promotes the IDE into the active slot",
           wait_for(lambda: at._maximized_panel_key == "ide"))
-    check("clicking the IDE pill minimizes the previously active Notepad panel",
-          wait_for(lambda: at._panel_manager._panels["notepad"].get("minimized")))
+    check("clicking the IDE pill minimizes the previously active Scratchpad panel",
+          wait_for(lambda: at._panel_manager._panels["scratchpad"].get("minimized")))
     check("the IDE pill is gone after restoring it",
           wait_for(lambda: at._run_on_main(
               lambda: getattr(at._ide_app, "_pill", None) is None)))

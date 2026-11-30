@@ -1,4 +1,4 @@
-"""Text-level tool calls -- the last-resort tier's action engine.
+"""Text-level tool calls -- now part of the production harness.
 
 Live-user origin: a fresh roster made of ONLY "+ Add Model" entries
 (generic chat-completions, no native function schemas) answered an IDE
@@ -8,10 +8,10 @@ the visible reply:
     Let me set that up now.<tool_call>ide_create_folder<arg_key>name
     </arg_key><arg_value>calculator</arg_value></tool_call>
 
-Nothing executed; the user saw the tag soup. The fix in
-agent_overlay.py (_parse_tool_call_body / _extract_text_tool_calls /
-_resolve_text_tool_name / _remap_tool_args / _coerce_tool_value /
-_run_text_tool_entry) parses those text-level calls, strips the markup
+Nothing executed; the user saw the tag soup. The parsers (now in
+harness/markup.py, re-exported by agent_overlay) and the harness loop
+(harness/loop.py, which replaced _run_text_tool_entry and every
+per-provider loop in Follow-up 33) parse those text-level calls, strip the markup
 from what the user sees, executes each call through the SAME
 agent_tools.call_tool desk the native loop uses (same ide whitelist),
 and feeds results back until a clean prose close-out. This battery
@@ -33,7 +33,57 @@ import agent_tools as at  # noqa: E402
 import act_script  # noqa: E402
 import agent_overlay as ao  # noqa: E402
 
+from unittest import mock  # noqa: E402
+
+import harness  # noqa: E402
+from harness import adapters as _hadapters  # noqa: E402
+
 CHECKS = []
+
+
+class _ScriptedAdapter(_hadapters.BaseAdapter):
+    """A text-only model for the harness: every model call is answered by
+    whatever act_script.call_model is patched to right now, given the
+    latest message (the request, a harness note, or the tool results)."""
+    dialect = "scripted"
+
+    def __init__(self, role, entry_id):
+        super().__init__({"id": entry_id, "model": "scripted"})
+        self.role, self.entry_id = role, entry_id
+
+    @property
+    def text_mode(self):
+        return True
+
+    def complete(self, system, history, specs, text_mode=False, stop_check=None,
+                 tools_off=False):
+        parts = []
+        for item in history.items:
+            if item.kind == "step":
+                if item.text:
+                    parts.append("(You said:) " + item.text)
+                if item.calls:
+                    parts.append(_hadapters._results_as_text(item))
+            else:
+                parts.append(str(item.content))
+        prompt = "\n\n".join(parts)
+        guide = _hadapters.tool_guide(specs) if specs and not tools_off else ""
+        res = act_script.call_model(self.role, self.entry_id, system + guide, prompt)
+        if not res.ok:
+            raise _hadapters.ProviderError("other", res.error)
+        return _hadapters.ModelReply(text=res.text)
+
+
+def _run_text_tool_entry(entry, role, system_prompt, user_prompt, ide_scoped):
+    """The old (ok, text, error) shape, driven through the real harness."""
+    adapter = _ScriptedAdapter(role, entry["id"])
+    with mock.patch.object(_hadapters, "for_entry", lambda *a, **k: adapter):
+        r = harness.run(harness.RunConfig(
+            system=system_prompt, prompt=user_prompt,
+            plan=[{"id": entry["id"], "name": "fake"}], ide_scoped=ide_scoped,
+            exclude_tools=(("generate_image",) if "[[generate_image:" in system_prompt
+                           else ())))
+    return r.ok, r.text, (None if r.ok else "; ".join(e for _l, e in r.errors))
 
 
 def check(label, cond):
@@ -179,7 +229,7 @@ def fake_call_model(role, provider_id, system_prompt, user_prompt):
 
 try:
     act_script.call_model = fake_call_model
-    ok, text, err = ao._run_text_tool_entry(
+    ok, text, err = _run_text_tool_entry(
         {"id": "fake-entry"}, "coding", "sys", "build a calculator",
         True)
     check("the full text-tool turn succeeds and reaches the model's "
@@ -209,7 +259,7 @@ def fake_repeat(role, provider_id, system_prompt, user_prompt):
 
 try:
     act_script.call_model = fake_repeat
-    ok, text, err = ao._run_text_tool_entry(
+    ok, text, err = _run_text_tool_entry(
         {"id": "fake-entry"}, "coding", "sys", "make a repeat_guard dir",
         True)
     outcome = os.path.isdir(os.path.join(ws_root, "repeat_guard"))
@@ -219,7 +269,7 @@ try:
           outcome)
     check("the loop stops and reports instead of looping the tool "
           "forever",
-          len(repeat_rounds) <= ao.TEXT_TOOL_CALL_ROUNDS_MAX + 1)
+          len(repeat_rounds) <= 6)
 finally:
     act_script.call_model = import_act_script_call_model
 
@@ -235,7 +285,7 @@ def fake_unknown(role, provider_id, system_prompt, user_prompt):
 
 try:
     act_script.call_model = fake_unknown
-    ok, text, err = ao._run_text_tool_entry(
+    ok, text, err = _run_text_tool_entry(
         {"id": "fake-entry"}, "coding", "sys", "nuke it", True)
     check("an unknown tool name is NOT executed and is honestly named "
           "as skipped", ok is True and "nuke_everything" in text
@@ -362,7 +412,7 @@ def fake_build13(role, provider_id, system_prompt, user_prompt):
 
 try:
     act_script.call_model = fake_build13
-    ok, text, err = ao._run_text_tool_entry(
+    ok, text, err = _run_text_tool_entry(
         {"id": "fake-entry"}, "coding", "sys",
         "build a web calculator in pipeapp/", True)
     check("F13: the full build loop succeeds and reaches the closing "
@@ -416,7 +466,7 @@ def fake_stall_then_act(role, provider_id, system_prompt, user_prompt):
 try:
     act_script.call_model = fake_stall_then_act
     root0 = at._ide_app.fs.root
-    ok, text, err = ao._run_text_tool_entry(
+    ok, text, err = _run_text_tool_entry(
         {"id": "fake-entry"}, "coding", "sys",
         "BUILD ME A WEB CALCULATOR", True)
     check("F14: the announced stall gets pushed and the turn completes",
@@ -447,7 +497,7 @@ def fake_stubborn(role, provider_id, system_prompt, user_prompt):
 
 try:
     act_script.call_model = fake_stubborn
-    ok, text, err = ao._run_text_tool_entry(
+    ok, text, err = _run_text_tool_entry(
         {"id": "fake-entry"}, "coding", "sys", "build something", True)
     check("F14: a stubborn talker gets exactly ONE push (2 calls, not "
           "a nagging loop)", len(stubborn_rounds) == 2)
@@ -474,12 +524,12 @@ def fake_nope(role, provider_id, system_prompt, user_prompt):
 
 try:
     act_script.call_model = fake_nope
-    ao._run_text_tool_entry({"id": "fake-entry"}, "coding", "sys",
+    _run_text_tool_entry({"id": "fake-entry"}, "coding", "sys",
                             "what does index.html do?", True)
     check("F14: a conversational question NEVER triggers the push",
           len(nope_rounds) == 1)
     nope_rounds.clear()
-    ao._run_text_tool_entry({"id": "fake-entry"}, "coding", "sys",
+    _run_text_tool_entry({"id": "fake-entry"}, "coding", "sys",
                             "build the thing", True)
     check("F14: an action prompt answered by NON-committal prose (no "
           "announced intent) never triggers the push either",
@@ -498,6 +548,137 @@ check("F14: pipe block with direct JSON body parses via the Hermes "
       "body-parser and leaves prose only",
       calls == [("ide_create_folder", {"path": "blkx"})]
       and visible == "note")
+
+# =========================================================================
+# Part H (follow-up 15): the live Chat reply to "sign into github and
+# create a repo named adams project" -- calls written as [[name(...)]]
+# (copied from the Chat's [[generate_image: ...]] line), shown raw,
+# NOTHING ran.
+# =========================================================================
+LIVE_REPLY = (
+    "I'll sign you into GitHub and set up the repository.\n\n"
+    "[[browser_login(site=\"github.com\")]]\n\n"
+    "I'm signing in with your saved GitHub credentials now. After login, "
+    "I'll navigate to the new repository page and create \"adams-project\".\n\n"
+    "[[open_app(\"browser\")]]\n\n"
+    "Bringing the Browser panel up now \u2014 you'll be able to watch the "
+    "GitHub sign-in and repository creation as they happen.")
+calls, visible = ao._extract_text_tool_calls(LIVE_REPLY)
+check("H1: the live [[...]] reply yields both real calls",
+      [c[0] for c in calls] == ["browser_login", "open_app"]
+      and calls[0][1] == {"site": "github.com"})
+check("H2: ...and no bracket markup is left for the user", "[[" not in visible
+      and "I'll sign you into GitHub" in visible)
+check("H3: a positional argument lands on the tool's real parameter",
+      ao._remap_tool_args("open_app", calls[1][1]) == {"name": "browser"})
+for label, text, want in (
+        ("H4: fenced tool_code (Gemini style, print(default_api...))",
+         '```tool_code\nprint(default_api.web_search(query="lagos weather"))\n```',
+         [("web_search", {"query": "lagos weather"})]),
+        ("H5: a line that is only a real tool call",
+         'Sure.\nbrowser_navigate(url="https://github.com/new")',
+         [("browser_navigate", {"url": "https://github.com/new"})]),
+        ("H6: <tool_call> with a Python-style call inside",
+         '<tool_call>open_app("browser", url="https://github.com/new")</tool_call>',
+         [("open_app", {"url": "https://github.com/new", "__positional__": ["browser"]})])):
+    check(label, ao._extract_text_tool_calls(text)[0] == want)
+for label, text in (
+        ("H7: [[Home]] / the Chat image line are NOT tool calls",
+         "See [[Home]] and [[generate_image: a fox | aspect=1:1]]"),
+        ("H8: a tool mentioned inside a sentence never runs",
+         'You can call `web_search("x")` any time.'),
+        ("H9: code inside a python fence never runs", '```python\nopen_app("browser")\n```'),
+        ("H10: an unknown name in brackets never runs", '[[delete_everything(now=True)]]')):
+    c, v = ao._extract_text_tool_calls(text)
+    check(label, c == [] and v == text)
+
+check("H10b: one misnamed argument lands on the one missing parameter",
+      ao._remap_tool_args("browser_fill", {"selector": "#n", "value": "adams-project"})
+      == {"selector": "#n", "text": "adams-project"})
+check("H10c: ...but nothing is guessed when it's ambiguous",
+      ao._remap_tool_args("browser_fill", {"css": "#n", "value": "x"}) == {"css": "#n", "value": "x"}
+      and ao._remap_tool_args("browser_select_option", {"selector": "#s", "value": "a"})
+      == {"selector": "#s", "value": "a"})
+guide = ao._text_tool_guide(False, chat_images=True)
+check("H11: the tool guide shows the exact <tool_call> JSON form",
+      '<tool_call>{"name": "web_search", "arguments": {"query": "top airing anime"}}</tool_call>' in guide)
+check("H12: ...lists the live tools with their parameters",
+      "- browser_login(site?, username?)" in guide and "- web_search(query)" in guide)
+check("H13: ...leaves generate_image to the Chat's own image line", "- generate_image(" not in guide)
+check("H14: IDE chat gets only IDE tools", "- browser_login(" not in ao._text_tool_guide(True)
+      and "- ide_create_file(" in ao._text_tool_guide(True))
+
+ran, sys_prompts, rounds = [], [], []
+real_call_tool = at.call_tool
+
+
+def fake_live(role, provider_id, system_prompt, user_prompt):
+    sys_prompts.append(system_prompt)
+    rounds.append(user_prompt)
+    if len(rounds) == 1:
+        return act_script.CallResult(ok=True, text=LIVE_REPLY, provider="fake")
+    return act_script.CallResult(ok=True, text="Signed in and the Browser is up.", provider="fake")
+
+
+try:
+    act_script.call_model = fake_live
+    at.call_tool = lambda name, args, ide_scoped=False: ran.append((name, args)) or f"OK {name}"
+    ok, text, err = _run_text_tool_entry(
+        {"id": "fake-entry"}, "voice", "sys [[generate_image: x]]",
+        "sign into github and create a repo named adams project", False)
+    check("H15: Chat end-to-end -- both calls really ran",
+          [n for n, _ in ran] == ["browser_login", "open_app"]
+          and '"name": "browser"' in ran[1][1])
+    check("H16: ...the results went back and the closing line is what the user sees",
+          ok and text == "Signed in and the Browser is up." and "OK browser_login" in rounds[1])
+    check("H17: ...and the model was told the call format", "## How to use your tools" in sys_prompts[0])
+
+    # the Chat stall push (was IDE-only): announced, no call
+    ran.clear(); rounds.clear()
+    stall = iter(["I'll sign you into GitHub now.",
+                  '<tool_call>{"name": "browser_login", "arguments": {"site": "github.com"}}</tool_call>',
+                  "Done -- you're signed in."])
+    act_script.call_model = lambda r, i, sp, up: rounds.append(up) or act_script.CallResult(
+        ok=True, text=next(stall), provider="fake")
+    ok, text, err = _run_text_tool_entry(
+        {"id": "fake-entry"}, "voice", "sys", "sign into github", False)
+    check("H18: Chat: an announced-but-missing call gets pushed, then runs",
+          "NO tool call" in rounds[1] and [n for n, _ in ran] == ["browser_login"]
+          and text == "Done -- you're signed in.")
+    rounds.clear()
+    act_script.call_model = lambda r, i, sp, up: rounds.append(up) or act_script.CallResult(
+        ok=True, text="Let me put it this way: roses are red.", provider="fake")
+    _run_text_tool_entry({"id": "fake-entry"}, "voice", "sys", "write me a short poem", False)
+    check("H19: Chat: a writing request never gets pushed", len(rounds) == 1)
+finally:
+    act_script.call_model = import_act_script_call_model
+    at.call_tool = real_call_tool
+
+# native-tool models that WROTE calls as text: the harness runs every
+# reply through the same parser, so this is no longer a separate rescue.
+try:
+    ran.clear(); rounds.clear()
+    at.call_tool = lambda name, args, ide_scoped=False: ran.append((name, args)) or f"OK {name}"
+    seq = iter([LIVE_REPLY, '[[browser_navigate(url="https://github.com/new")]]',
+                "Repository adams-project created."])
+    act_script.call_model = lambda r, i, sp, up: rounds.append(up) or act_script.CallResult(
+        ok=True, text=next(seq), provider="fake")
+    ok, out, err = _run_text_tool_entry(
+        {"id": "fake-entry"}, "voice", "sys",
+        "sign into github and create a repo named adams project", False)
+    check("H20: text-written calls run, follow-ups continue until prose",
+          [n for n, _ in ran] == ["browser_login", "open_app", "browser_navigate"]
+          and out == "Repository adams-project created.")
+    check("H21: ...each follow-up carried the real results",
+          "OK browser_login" in rounds[1] and "OK browser_navigate" in rounds[2])
+    rounds.clear()
+    act_script.call_model = lambda r, i, sp, up: rounds.append(up) or act_script.CallResult(
+        ok=True, text="Hello there.", provider="fake")
+    ok, out, err = _run_text_tool_entry({"id": "fake-entry"}, "voice", "sys", "hi", False)
+    check("H22: a plain reply passes straight through", out == "Hello there." and len(rounds) == 1)
+finally:
+    act_script.call_model = import_act_script_call_model
+    at.call_tool = real_call_tool
 
 # =========================================================================
 n_fail = sum(1 for _, ok in CHECKS if not ok)

@@ -153,7 +153,8 @@ def part_c_speech_worker_segments():
     with mock.patch.object(osp, "_get_piper_voice", lambda model_path: object()), \
          mock.patch.object(osp, "_speak_with_piper", fake_speak_with_piper), \
          mock.patch.object(osp, "_interruptible_sleep", fake_interruptible_sleep), \
-         mock.patch.object(osp, "USE_PIPER_VOICE", True):
+         mock.patch.object(osp, "USE_PIPER_VOICE", True), \
+         mock.patch.object(osp, "USE_KOKORO_VOICE", False):
         worker.run()  # calling run() directly -- no real QThread needed here
 
     check("the reply was split into the right number of spoken chunks "

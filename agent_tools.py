@@ -27,18 +27,18 @@ themselves.
 """
 
 import datetime
-import gc
 import hashlib
+import functools
 import inspect
 import json
 import os
 import socket
-import queue
 import re
 import sys
 import tempfile
 import threading
 import time
+import tkinter as tk
 
 
 # ---------------------------------------------------------------------------
@@ -155,20 +155,19 @@ def list_directory(path: str = ".") -> str:
 # write_file/edit_file above for everyday file tasks unrelated to a coding
 # session.
 #
-# This is one process, one codebase: the IDE is literally a second Tk
-# window built directly here, not a subprocess Friday happens to talk to over
-# a socket (see IDEApp(agent_host=...) in ide/ide.py). agent_overlay.py
-# pumps that window's Tk event loop from its own Qt main-thread timer, so
-# quitting Friday (however it quits) takes the IDE down with it automatically
-# — there is no second process left behind to orphan.
+# This is one process, one codebase: the IDE is a Qt Quick (QML) window
+# built directly here on Friday's own Qt GUI thread, not a subprocess Friday
+# happens to talk to over a socket (see IDEApp(agent_host=...) in
+# ide/friday_ide/app.py). Quitting Friday (however it quits) takes the IDE
+# down with it automatically -- there is no second process to orphan.
 #
-# Most of what's below calls straight into ide.py's WorkspaceFS (already
-# thread-safe to call from any thread — its own UI refreshes marshal
-# themselves onto Tk) with no extra plumbing. A handful of operations that
-# construct/destroy Tk widgets or start a managed run (building the IDE
-# itself, opening/closing it, run/build/stop) are routed through
-# _run_on_main so they always land on the one thread Tk owns, whether
-# they were called from Friday's own background tool-calling thread or not.
+# Most of what's below calls straight into the IDE's WorkspaceFS (already
+# thread-safe to call from any thread -- its own UI refreshes marshal
+# themselves onto the Qt GUI thread with app.run_later) with no extra
+# plumbing. A handful of operations that touch the window or start a
+# managed run (building the IDE itself, opening/closing it, run/build/stop)
+# are routed through _run_on_main so they always land on the GUI thread,
+# whether they were called from Friday's background tool-calling thread or not.
 #
 # Deleting individual files and whole folders inside the open workspace is
 # exposed — see ide_analyze_file_for_deletion/ide_delete_file and
@@ -190,82 +189,49 @@ import app_panels as _app_panels_module  # noqa: E402
 _IDE_HOME_DIR = os.path.join(os.path.expanduser("~"), "Friday-Agent-Workspace")
 
 _ide_app = None             # currently active IDEApp workspace window.
-_ide_apps = []              # at most two IDEApp roots on the one Tk worker thread.
+_ide_apps = []              # at most two IDEApp workspace windows (Qt GUI thread).
 _workspace_pill_owner = None  # root owning the shared workspace-group pill.
 _closing_ide_group = False   # suppress restore/maximize transitions on Friday shutdown.
-_ide_thread = None          # the one dedicated OS thread that ever runs a Tk
-                            # mainloop() for this process, for its whole
-                            # lifetime -- see _ensure_tk_worker()/
-                            # _tk_worker_loop(). Stays set (and the thread
-                            # stays alive, parked waiting for the next
-                            # session) across repeated agent_mode_on()/
-                            # agent_mode_off() cycles; only ever None before
-                            # the first agent_mode_on() call. Deliberately
-                            # NOT spawned fresh per session (as an earlier
-                            # version of this did): a brand new OS thread
-                            # building a brand new Tk() right after a
-                            # previous one had been built-and-destroyed on a
-                            # *different* thread reproduced a permanent
-                            # hang in testing (a known, long-standing
-                            # CPython/Tcl limitation -- see
-                            # https://bugs.python.org/issue33412 -- where a
-                            # cross-thread Tcl call can only be serviced by
-                            # an interpreter whose event loop is actively
-                            # running, and something about that hand-off
-                            # breaks down across repeated thread churn even
-                            # when each new mainloop() genuinely is up and
-                            # running by the time the call is made). A
-                            # single long-lived worker thread that just
-                            # builds/tears down a new IDEApp per session,
-                            # looping back to wait for the next one instead
-                            # of exiting, sidesteps that entirely.
-_tk_worker_queue = None      # queue.Queue() of (start_dir, ready_event, box)
-                            # session requests for the worker thread above;
-                            # created lazily by _ensure_tk_worker().
+_ide_thread = None          # the Qt GUI thread the IDE windows live on
+                            # (Friday's QApplication thread); set the
+                            # first time agent_mode_on() opens a window.
 _main_thread_bridge = None  # set once the IDE is open; see _run_on_main.
 _chat_handler = None        # set once by agent_overlay.py; see set_chat_handler
 _circle_rect_provider = None  # set once by agent_overlay.py; see
                             # set_circle_rect_provider
 _speak_label_handler = None  # set once by agent_overlay.py; see
                             # set_speak_label_handler
-_ide_chat_notify_handler = None  # set once by ide.py's ChatSidePanel; see
+_ide_chat_notify_handler = None  # set once by the IDE's chat (friday_ide/chat_ops.py); see
                             # set_ide_chat_notify_handler/notify_ide_chat
-_ide_build_status_handler = None  # set once by ide.py's ChatSidePanel; see
+_ide_build_status_handler = None  # set once by the IDE's chat (friday_ide/chat_ops.py); see
                             # set_ide_build_status_handler/report_ide_build_status
 
 
-class _TkThreadBridge:
-    """Marshals a call onto the dedicated thread running the IDE's Tk
-    mainloop() and blocks the caller for the result. Built on Tk's own
-    `.after(0, ...)` scheduling, which is safe to call from any thread —
-    the same thread-safe hand-off ide.py's own chat panel already relies
-    on (see ChatSidePanel._send's on_done) — so no extra locking of our
-    own is needed beyond a plain threading.Event per call.
+def _on_gui_thread():
+    try:
+        from PySide6.QtCore import QCoreApplication, QThread
+    except Exception:  # noqa: BLE001
+        return False
+    app = QCoreApplication.instance()
+    return app is not None and QThread.currentThread() == app.thread()
 
-    Why the IDE gets a real dedicated thread (running an uninterrupted
-    native Tk mainloop(), the same way any standalone Tkinter app runs)
-    rather than being ticked via periodic .update() calls from a Qt
-    timer on Friday's own main thread (the original Task 23 design): on
-    real Windows, re-entering Tcl's native event dispatch from *inside*
-    another toolkit's own already-running native event loop, on the
-    very same OS thread, turned out to fatally corrupt CPython's thread
-    state the moment any *other* Python thread was doing essentially
-    anything at all — observed both with pyttsx3's SAPI5 driver pumping
-    COM on its own thread, and completely independently with an AIWorker
-    thread simply blocked in a plain SSL socket read. Giving Tk a fully
-    separate thread, with its own native mainloop() as the only native
-    loop that thread ever runs, removes that nested-native-loop pattern
-    entirely -- the well-established, widely-used way Tkinter apps mix
-    with background worker threads elsewhere, which is exactly what
-    this now is: one GUI-owning thread per toolkit (Qt's main thread,
-    Tk's dedicated thread), with plain thread-safe hand-offs between
-    them instead of sharing one thread's native event dispatch.
-    """
+
+class _QtThreadBridge:
+    """Marshals a call onto the Qt GUI thread (where the QML IDE windows
+    live) and blocks the caller for the result. Built on
+    qt_panel_bridge.post(), the same queued-signal hand-off every QML
+    panel uses. A call made *on* the GUI thread just runs inline (blocking
+    there would deadlock the event loop that has to service it)."""
+
+    TIMEOUT_S = 120
 
     def __init__(self, root):
         self._root = root
 
     def call(self, fn):
+        if _on_gui_thread():
+            return fn()
+        import qt_panel_bridge
         box = {}
         done = threading.Event()
 
@@ -276,53 +242,33 @@ class _TkThreadBridge:
                 box["exc"] = exc
             finally:
                 done.set()
-
         try:
-            self._root.after(0, _run)
+            qt_panel_bridge.post(_run)
         except Exception as exc:  # noqa: BLE001
-            # The Tk root is already torn down/tearing down.
             raise RuntimeError("the IDE isn't reachable anymore") from exc
-        done.wait()
+        if not done.wait(self.TIMEOUT_S):
+            raise RuntimeError("the IDE didn't respond in time")
         if "exc" in box:
             raise box["exc"]
         return box.get("result")
 
     def post(self, fn):
-        """Fire-and-forget sibling of call(): schedules fn() to run on
-        the Tk thread and returns immediately, without waiting for it
-        and without holding any reference to this bridge (or the
-        IDEApp/root it wraps) beyond this one call.
-
-        Used specifically for the close()/destroy() request itself (see
-        agent_mode_off()), never for anything that needs a return
-        value. call()'s done.wait() necessarily keeps this bridge --
-        and so its self._root, the IDEApp instance -- referenced on the
-        *calling* thread for the whole round trip, including however
-        long destroy() itself takes to run on the Tk thread. In testing
-        that window was occasionally just long enough for the calling
-        thread to still be the one holding the last Python-level
-        reference once the Tk thread's own post-mainloop cleanup (see
-        _tk_main's finally block) had already freed everything else --
-        and the resulting final deallocation of the IDEApp's Tcl
-        interpreter happened on the wrong thread, which Tcl escalates
-        to an unrecoverable process abort, not a catchable exception.
-        Returning immediately here, instead of blocking, keeps that
-        window down to this single, synchronous .after() registration
-        call -- callers observe completion some other way instead (see
-        agent_mode_off()'s own polling loop).
-        """
-        root = self._root
+        """Fire-and-forget sibling of call()."""
+        if _on_gui_thread():
+            fn()
+            return
         try:
-            root.after(0, fn)
+            import qt_panel_bridge
+            qt_panel_bridge.post(fn)
         except Exception:  # noqa: BLE001
-            pass  # the Tk root is already torn down/tearing down
+            pass
+
+
 
 
 def _post_on_main(fn):
-    """Fire-and-forget sibling of _run_on_main(): see
-    _TkThreadBridge.post()'s docstring for why this exists separately
-    from _run_on_main instead of just not waiting for its result."""
-    if _ide_thread is not None and threading.current_thread() is _ide_thread:
+    """Fire-and-forget sibling of _run_on_main()."""
+    if _on_gui_thread():
         fn()
         return
     bridge = _main_thread_bridge
@@ -344,7 +290,7 @@ def set_chat_handler(handler):
 
 
 def set_ide_chat_notify_handler(handler):
-    """Called once by ide.py's ChatSidePanel, the opposite direction of
+    """Called once by the IDE's chat (friday_ide/chat_ops.py), the opposite direction of
     set_chat_handler above: `handler(text, options=None)` appends `text`
     as a new, unprompted "friday" bubble in the IDE's embedded chat
     panel -- for a message that isn't a reply to anything the user just
@@ -412,7 +358,7 @@ def _accepts_options_arg(fn):
 
 
 def set_ide_build_status_handler(handler):
-    """Called once by ide.py's ChatSidePanel, the build-status sibling of
+    """Called once by the IDE's chat (friday_ide/chat_ops.py), the build-status sibling of
     set_ide_chat_notify_handler above: `handler(phase, status, detail)`
     upserts one row of the chat panel's persistent build-status
     checklist (see ChatSidePanel.update_build_status) -- phase is
@@ -440,7 +386,7 @@ def report_ide_build_status(phase, status, detail=""):
 
 
 # ------------------------------------------------------------------ #
-#  Task steps (IDE chat panel's step-by-step task trace)              #
+#  IDE chat progress (step-by-step messages + the task's work log)    #
 # ------------------------------------------------------------------ #
 
 _ide_task_step_handler = None
@@ -448,111 +394,225 @@ _ide_step_seq = 0
 
 
 def set_ide_task_step_handler(handler):
-    """Called once by ide.py's ChatSidePanel, the step-trace sibling of
+    """Called once by the IDE's chat (friday_ide/chat_ops.py), the step-trace sibling of
     set_ide_build_status_handler above: `handler(kind, label, status,
-    detail, step_id)` upserts one row of the chat panel's task-steps
-    card as Friday works a chat-panel task end to end -- every real
+    detail, step_id)` posts one progress event into the IDE chat as
+    Friday works a chat-panel task end to end (kind "thought" = his
+    narration, which opens a new progress message; anything else = an
+    action line under it) -- every real
     action the agent takes (write/run/build/verify/delete/git/...),
     shown live with in_progress -> done/blocked transitions. `kind`
     groups the row ("tool"/"thought"/"phase"), `label` is the one-line
     human summary, `status` is "in_progress"/"done"/"blocked", `detail`
     a short note (e.g. "12/12 checks passed" or the failing line), and
-    `step_id` is stable across the start/finish pair so the row updates
+    `step_id` is stable across the start/finish pair so the line updates
     in place instead of duplicating. `handler` is responsible for its
-    own thread marshaling onto Tk's thread, same as the other two
+    own thread marshaling onto the GUI thread, same as the other two
     IDE-chat handlers."""
     global _ide_task_step_handler
     _ide_task_step_handler = handler
 
 
-_ide_task_step_counter = [0]
-_ide_task_step_ids = {}
+# The work log of the current IDE-chat task: every real action Friday
+# took, in order, with its honest outcome. The chat shows each action as
+# it happens (progress messages, see report_ide_task_step), and when the
+# task ends agent_overlay builds the closing summary -- the written
+# ledger and the short spoken version -- from these facts
+# (ide_turn_facts / compose_ide_work_summary / compose_ide_spoken_summary)
+# whenever the model's own reply doesn't already carry them.
+_ide_turn = {"actions": [], "notes": [], "started": None}
 
 
 def begin_ide_task_step_sequence():
-    """Reset live step numbering: called the moment a genuinely new user
-    task starts in the IDE chat -- from then on each action the agent
-    performs gets "Step N --" prefixed, so the running narration reads
-    like an ordered task log the user can follow end to end."""
-    _ide_task_step_counter[0] = 0
-    _ide_task_step_ids.clear()
+    """A genuinely new user task just started in the IDE chat: start a
+    fresh work log (auto-continue rounds of the same task keep theirs)."""
+    _ide_turn["actions"] = []
+    _ide_turn["notes"] = []
+    _ide_turn["started"] = time.time()
 
 
 def report_ide_task_step(kind, label, status="in_progress", detail="",
                          step_id=None):
-    """Best-effort: posts one task-step row to the IDE's embedded chat
-    panel's task-steps card, if a panel is open and has registered a
-    handler (see set_ide_task_step_handler). Silently does nothing if no
-    panel is listening right now. Never raises -- same
-    graceful-degradation spirit as report_ide_build_status."""
+    """Best-effort: posts one progress event to the IDE's embedded chat
+    panel, if a panel is open and has registered a handler (see
+    set_ide_task_step_handler). kind "thought" is Friday's own narration
+    (a new progress message: what he's doing, what he noticed, his
+    approach); every other kind is one action line under it, sent as
+    in_progress and then again (same step_id) as done/blocked. Silently
+    does nothing if no panel is listening. Never raises."""
+    if kind == "thought" and status != "in_progress":
+        text = str(label or "").strip()
+        if text:
+            _ide_turn["notes"].append(text)
     if _ide_task_step_handler is None:
         return
-    # Numbered action steps -- thoughts/reasoning notes stay unnumbered
-    # by design (they explain the steps, they aren't steps themselves).
-    # A completion row reuses the number its start row got (same
-    # step_id) so the live card reads "Step 3 -- Run tests" -> "Step 3
-    # -- Run tests (done)" instead of renumbering.
-    if kind not in ("thought",) and not label.startswith("Step "):
-        if step_id is not None and step_id in _ide_task_step_ids:
-            n = _ide_task_step_ids[step_id]
-        else:
-            _ide_task_step_counter[0] += 1
-            n = _ide_task_step_counter[0]
-            if step_id is not None:
-                _ide_task_step_ids[step_id] = n
-        label = f"Step {n} \u2014 {label}"
     try:
         _ide_task_step_handler(kind, label, status, detail, step_id)
     except Exception:  # noqa: BLE001
         pass
 
 
-# Per-tool (kind, label-template) table used to narrate ide_chat tool
-# calls live in the panel's task-steps card. Kind groups the visual
-# treatment ("run"/"delete" get their own glyph flavors); label uses the
-# call's most human-readable argument when there is one.
+# Per-tool kind, used to phrase and group each action in the chat's
+# progress messages: "read" actions are merged into one line ("Looked at
+# `a.js`, `b.css`"), "run" actions carry their real outcome, "silent"
+# ones never show as an action line at all.
 _TOOL_STEP_KINDS = {
     "run": {"ide_run_file", "ide_run_project", "ide_run_terminal_command",
             "ide_run_task", "ide_build_project", "ide_stop_task",
             "ide_clone_repository", "ide_open_in_browser"},
-    "verify": {"ide_get_terminal_output", "ide_list_tasks"},
-    "delete": {"ide_delete_file", "ide_delete_folder",
-               "ide_analyze_file_for_deletion",
-               "ide_analyze_folder_for_deletion"},
+    "read": {"ide_read_file", "ide_list_folder", "ide_workspace_tree",
+             "ide_exists", "ide_search_workspace", "ide_get_active_tab_content",
+             "ide_list_open_tabs", "ide_list_tasks", "ide_get_terminal_output",
+             "ide_git_status", "ide_get_frontend_skill",
+             "ide_get_frontend_design_research", "ide_get_backend_skill",
+             "ide_get_storage_skill", "ide_analyze_file_for_deletion",
+             "ide_list_frontend_skills", "ide_get_frontend_skill_doc",
+             "ide_frontend_deal", "ide_frontend_check_page",
+             "ide_analyze_folder_for_deletion"},
+    "write": {"ide_write_file", "ide_create_file", "ide_edit_file",
+              "ide_create_folder", "ide_rename", "ide_copy", "ide_move",
+              "ide_save_file", "ide_save_all", "ide_find_replace",
+              "ide_frontend_install_kit"},
+    "delete": {"ide_delete_file", "ide_delete_folder"},
     "undo": {"ide_undo", "ide_redo"},
-    "git": {"ide_git_init", "ide_git_status", "ide_git_add",
-            "ide_git_commit", "ide_git_push", "ide_git_pull",
-            "ide_git_branch", "ide_git_checkout"},
+    "git": {"ide_git_init", "ide_git_add", "ide_git_commit", "ide_git_push",
+            "ide_git_pull", "ide_git_branch", "ide_git_checkout"},
+    "silent": {"ide_progress_update", "ide_report_build_status"},
 }
 
 _STEP_LABEL_ARG_KEYS = ("path", "folder", "scope", "query", "command",
                         "label", "branch", "name", "destination_folder",
                         "which", "url", "action")
 
+# Installs: package managers and system installers. A command matching
+# this is reported as "Installed ..." and lands in the summary's
+# environment-changes line.
+_INSTALL_CMD_RE = re.compile(
+    r"\b(?:npm|pnpm|yarn|bun)\s+(?:i|install|add)\b|\bpip3?\s+install\b"
+    r"|\b-m\s+pip\s+install\b|\buv\s+(?:pip\s+install|add)\b"
+    r"|\bapt(?:-get)?\s+install\b|\bbrew\s+install\b|\bwinget\s+install\b"
+    r"|\bchoco\s+install\b|\bscoop\s+install\b|\bcargo\s+(?:add|install)\b"
+    r"|\bgo\s+(?:get|install)\b|\bgem\s+install\b|\bcomposer\s+(?:require|install)\b"
+    r"|\bdotnet\s+add\s+package\b|\bplaywright\s+install\b", re.I)
+_TEST_CMD_RE = re.compile(
+    r"\b(?:pytest|unittest|jest|vitest|mocha|phpunit|rspec|go\s+test|"
+    r"cargo\s+test|dotnet\s+test|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test)\b"
+    r"|\btests?[/_.]|\b--self-test\b", re.I)
+# "the machine doesn't have this program" in shell output
+_MISSING_CMD_RES = (
+    re.compile(r"(?m)^(?:\S*sh: )?(?:line \d+: )?([\w.+-]+): (?:command )?not found"),
+    re.compile(r"'([\w.+-]+)' is not recognized as an internal or external command", re.I),
+    re.compile(r"The term '([\w.+-]+)' is not recognized", re.I),
+)
 
-def _step_label_for_tool(name, args):
-    """One-line human summary of a tool call for the task-steps card,
-    e.g. ide_write_file(path=src/app.py) -> 'Write src/app.py'."""
+
+def _code(text, limit=60):
+    text = " ".join(str(text or "").split())
+    if len(text) > limit:
+        text = text[:limit - 1].rstrip() + "…"
+    return f"`{text}`" if text else ""
+
+
+def _step_label_for_tool(name, args, status="in_progress"):
+    """The plain-English line for one action in the chat's progress
+    messages: "Writing `src/app.py`" while it runs, "Wrote `src/app.py`"
+    once it's done (the outcome detail is added separately)."""
+    args = args or {}
+    if status == "blocked":
+        # A failed action reads as an attempt, never as a success:
+        # "Tried installing with `npm i`", "Tried writing `app.js`".
+        doing = _step_label_for_tool(name, args, "in_progress")
+        first, _sp, rest = doing.partition(" ")
+        if first.endswith("ing") and first[:1].isupper():
+            return "Tried " + first.lower() + (" " + rest if rest else "")
+        return doing
+    done = status != "in_progress"
+    path = _code(args.get("path") or args.get("folder") or args.get("name"))
+
+    def pick(doing, did):
+        return did if done else doing
+
+    if name == "ide_run_terminal_command":
+        cmd = str(args.get("command", "")).strip()
+        if not cmd:
+            return pick("Running a terminal command", "Ran a terminal command")
+        if _INSTALL_CMD_RE.search(cmd):
+            return pick("Installing with ", "Installed with ") + _code(cmd)
+        if _TEST_CMD_RE.search(cmd):
+            return pick("Testing with ", "Tested with ") + _code(cmd)
+        return pick("Running ", "Ran ") + _code(cmd)
+    if name == "ide_run_act_script":
+        desc = str(args.get("task_description", "")).strip()
+        return "Deep build mode" + (f": {desc[:60]}" if desc else " (multi-model)")
+    phrases = {
+        "ide_write_file": ("Writing ", "Wrote "),
+        "ide_create_file": ("Creating ", "Created "),
+        "ide_edit_file": ("Editing ", "Edited "),
+        "ide_create_folder": ("Creating folder ", "Created folder "),
+        "ide_read_file": ("Reading ", "Read "),
+        "ide_delete_file": ("Deleting ", "Deleted "),
+        "ide_delete_folder": ("Deleting folder ", "Deleted folder "),
+        "ide_analyze_file_for_deletion": ("Checking what still uses ", "Checked what still uses "),
+        "ide_analyze_folder_for_deletion": ("Checking what still uses ", "Checked what still uses "),
+        "ide_open_file": ("Opening ", "Opened "),
+        "ide_rename": ("Renaming ", "Renamed "),
+        "ide_copy": ("Copying ", "Copied "),
+        "ide_move": ("Moving ", "Moved "),
+        "ide_list_folder": ("Looking inside ", "Looked inside "),
+    }
+    if name in phrases and path:
+        doing, did = phrases[name]
+        return pick(doing, did) + path
+    fixed = {
+        "ide_workspace_tree": ("Looking over the workspace", "Looked over the workspace"),
+        "ide_list_open_tabs": ("Checking the open tabs", "Checked the open tabs"),
+        "ide_get_active_tab_content": ("Reading the open tab", "Read the open tab"),
+        "ide_get_terminal_output": ("Reading the terminal output", "Read the terminal output"),
+        "ide_list_tasks": ("Looking up the project's tasks", "Looked up the project's tasks"),
+        "ide_run_file": ("Running the current file", "Ran the current file"),
+        "ide_run_project": ("Starting the project", "Started the project"),
+        "ide_build_project": ("Building the project", "Built the project"),
+        "ide_stop_task": ("Stopping the running task", "Stopped the running task"),
+        "ide_open_in_browser": ("Opening it in the browser", "Opened it in the browser"),
+        "ide_save_file": ("Saving the current file", "Saved the current file"),
+        "ide_save_all": ("Saving all files", "Saved all files"),
+        "ide_git_init": ("Setting up git", "Set up git"),
+        "ide_git_status": ("Checking git status", "Checked git status"),
+        "ide_git_add": ("Staging changes", "Staged changes"),
+        "ide_git_commit": ("Committing", "Committed"),
+        "ide_git_push": ("Pushing to the remote", "Pushed to the remote"),
+        "ide_git_pull": ("Pulling from the remote", "Pulled from the remote"),
+        "ide_get_frontend_skill": ("Loading the frontend standard", "Loaded the frontend standard"),
+        "ide_get_frontend_design_research": ("Loading the design research", "Loaded the design research"),
+        "ide_list_frontend_skills": ("Reading the frontend skills index", "Read the frontend skills index"),
+        "ide_frontend_deal": ("Dealing the palette, type and hero", "Dealt the palette, type and hero"),
+        "ide_frontend_install_kit": ("Installing the frontend kit", "Installed the frontend kit"),
+        "ide_get_backend_skill": ("Loading the backend standard", "Loaded the backend standard"),
+        "ide_get_storage_skill": ("Loading the storage standard", "Loaded the storage standard"),
+        "ide_undo": ("Undoing the last edit", "Undid the last edit"),
+        "ide_redo": ("Redoing the last edit", "Redid the last edit"),
+    }
+    if name in fixed:
+        return pick(*fixed[name])
+    if name == "ide_run_task":
+        return pick("Running task ", "Ran task ") + (_code(args.get("label")) or "")
+    if name == "ide_search_workspace":
+        return pick("Searching for ", "Searched for ") + _code(args.get("query"))
+    if name == "ide_git_commit":
+        return pick("Committing", "Committed")
+    if name == "ide_clone_repository":
+        return pick("Cloning ", "Cloned ") + _code(args.get("url"))
+    if name == "ide_get_frontend_skill_doc":
+        return pick("Loading the frontend skill ", "Loaded the frontend skill ") + _code(args.get("name"))
+    if name == "ide_frontend_check_page":
+        return pick("Checking ", "Checked ") + (_code(args.get("path")) or "the page") + " against the frontend skills"
     base = name[len("ide_"):] if name.startswith("ide_") else name
     words = base.replace("_", " ")
     label = words[:1].upper() + words[1:]
-    if name == "ide_run_terminal_command":
-        cmd = str((args or {}).get("command", "")).strip()
-        return f"Run: {cmd[:72]}" if cmd else "Run terminal command"
-    if name == "ide_run_act_script":
-        desc = str((args or {}).get("task_description", "")).strip()
-        return (f"Deep build mode: {desc[:60]}"
-                if desc else "Deep build mode (multi-model)")
-    if name == "ide_search_workspace":
-        return f"Search workspace for '{(args or {}).get('query', '')}'"
-    if name == "ide_write_file":
-        return f"Write {(args or {}).get('path', '')}"
-    if name == "ide_edit_file":
-        return f"Edit {(args or {}).get('path', '')}"
     for key in _STEP_LABEL_ARG_KEYS:
-        value = (args or {}).get(key)
+        value = args.get(key)
         if value:
-            return f"{label}: {value}"
+            return f"{label}: {_code(value)}"
     return label
 
 
@@ -567,62 +627,312 @@ _VERIFY_PATTERNS = (
     re.compile(r"\b\d+\s*/\s*\d+\s+checks?\s+passed\b", re.I),
     re.compile(r"\b\d+\s+passed\b", re.I),
     re.compile(r"\bPASS\s+\d+", re.I),
+    re.compile(r"\bRan \d+ tests?\b.*?\bOK\b", re.I | re.S),
     re.compile(r"\bOK\b"),
 )
 
 # Failure fingerprints in command/run output: pytest-style tallies,
-# Python exception lines anywhere in the text, and the classic traceback
-# banner. Any one of them means the run red-lit, even when the first
-# line of output looks benign (e.g. the echoed command itself).
+# Python exception lines anywhere in the text, the classic traceback
+# banner, and the IDE terminal's own "(exit code N)" for a non-zero exit.
+# Any one of them means the run red-lit, even when the first line of
+# output looks benign (e.g. the echoed command itself).
 _FAIL_PATTERNS = (
-    re.compile(r"\b\d+\s+failed\b", re.I),
+    re.compile(r"\b[1-9]\d*\s+failed\b", re.I),
     re.compile(r"(?m)^Traceback \(most recent call last\)"),
     re.compile(r"(?m)^\s*(?:[A-Za-z_][\w.]*?(?:Error|Exception)|AssertionError)\b[::]"),
     re.compile(r"(?m)^(FAIL|FAILED|ERROR)\b"),
+    re.compile(r"\(exit code [1-9]\d*\)"),
 )
 
 
-def _step_finish_from_result(name, result):
-    """(status, detail) for a finished tool step, mined from its real
-    result string: 'blocked' on genuine errors (with the failing line as
-    detail), a test summary like '12/12 checks passed' when present, a
-    compact first-line hint for run-kind tools, otherwise none."""
+def _missing_program(text):
+    for pat in _MISSING_CMD_RES:
+        m = pat.search(text or "")
+        if m:
+            return m.group(1)
+    return ""
+
+
+def _step_finish_from_result(name, result, args=None):
+    """(status, detail) for a finished action, mined from its real result
+    string: 'blocked' on genuine errors (with the failing line, or "`node`
+    isn't installed on this machine", as detail), a test tally like
+    '12 passed' when present, a size note for writes, a compact first-line
+    hint for runs, otherwise none."""
     text = str(result or "")
+    args = args or {}
     lines = [l.strip() for l in text.strip().splitlines() if l.strip()]
+    missing = _missing_program(text)
     blocked = bool(lines) and (
         lines[0].startswith("Error")
         or lines[0].lower().startswith("error calling")
+        or lines[0].startswith("Agent Mode / the IDE isn't open")
         or "isn't available from the IDE" in lines[0]
+        or bool(missing)
         or any(pat.search(text) for pat in _FAIL_PATTERNS)
     )
     if blocked:
+        if missing:
+            return "blocked", f"{_code(missing)} isn't installed on this machine"
         # Surface the substantive failing line, not banner noise.
         detail = ""
         for line in reversed(lines):
-            if line.startswith(("File \"", "  ")):
+            if line.startswith(("File \"", "  ")) or re.match(r"\(exit code \d+\)$", line):
                 continue
-            detail = line[:88]
+            detail = line[:110]
             break
-        return "blocked", detail or lines[-1][:88]
+        return "blocked", detail or lines[-1][:110]
+    if name in ("ide_write_file", "ide_create_file"):
+        content = str(args.get("content") or "")
+        n = content.count("\n") + (1 if content and not content.endswith("\n") else 0)
+        return "done", f"{n} line{'s' if n != 1 else ''}" if content else ""
+    if name == "ide_edit_file":
+        return "done", ""
     kind = _step_kind_for_tool(name)
-    if kind in ("run", "verify"):
+    if kind == "run":
         for pat in _VERIFY_PATTERNS:
             m = pat.search(text)
             if m:
-                return "done", m.group(0)[:88]
+                return "done", " ".join(m.group(0).split())[:90]
+        if lines and name == "ide_run_terminal_command":
+            return "done", "finished without errors" if lines[0] == "(no output)" \
+                else lines[-1][:90]
         if lines:
-            return "done", lines[0][:88]
+            return "done", lines[0][:90]
     return "done", ""
+
+
+def _record_ide_action(name, args, status, detail, existed=None):
+    """One finished action into the current task's work log."""
+    args = args or {}
+    _ide_turn["actions"].append({
+        "name": name, "kind": _step_kind_for_tool(name),
+        "label": _step_label_for_tool(name, args, status),
+        "status": status, "detail": detail or "",
+        "path": str(args.get("path") or args.get("folder") or ""),
+        "command": str(args.get("command") or args.get("label") or ""),
+        "existed": existed, "at": time.time(),
+    })
+
+
+def ide_turn_facts():
+    """What the current IDE-chat task actually did, from the work log:
+    files created/changed/deleted, commands and their outcomes, installs,
+    missing programs, errors that later passed (fixed) or still fail,
+    whether it was opened in the browser. Plain data, no Qt."""
+    acts = list(_ide_turn["actions"])
+    created, changed, deleted = [], [], []
+    installs, missing, opened = [], [], False
+    runs = []                      # (key, label, status, detail, is_test)
+    for a in acts:
+        name, ok = a["name"], a["status"] == "done"
+        path = a["path"]
+        if ok and name in ("ide_create_file", "ide_create_folder") \
+                or ok and name == "ide_write_file" and a.get("existed") is False:
+            created.append(path)
+        elif ok and name in ("ide_write_file", "ide_edit_file", "ide_find_replace",
+                             "ide_rename", "ide_move", "ide_copy", "ide_save_file"):
+            changed.append(path or "the open file")
+        elif ok and name in ("ide_delete_file", "ide_delete_folder"):
+            deleted.append(path)
+        if name == "ide_open_in_browser" and ok:
+            opened = True
+        if a["kind"] == "run" and name not in ("ide_stop_task", "ide_open_in_browser"):
+            cmd = a["command"]
+            if name == "ide_run_terminal_command" and _INSTALL_CMD_RE.search(cmd):
+                if ok:
+                    installs.append(cmd)
+                elif "isn't installed" not in a["detail"]:
+                    runs.append((cmd, a["label"], a["status"], a["detail"], False))
+            else:
+                runs.append((cmd or name, a["label"], a["status"], a["detail"],
+                             bool(_TEST_CMD_RE.search(cmd))))
+        if a["status"] == "blocked" and "isn't installed on this machine" in a["detail"]:
+            prog = a["detail"].split("`")[1] if "`" in a["detail"] else ""
+            if prog and prog not in missing:
+                missing.append(prog)
+    # fixed: a failed run of a command that later ran clean;
+    # still failing: commands whose LAST run failed
+    fixed = []
+    for i, (key, label, status, detail, _t) in enumerate(runs):
+        if status != "blocked" or "isn't installed" in detail:
+            continue
+        if any(k == key and st == "done" for k, _l, st, _d, _x in runs[i + 1:]):
+            fixed.append((label, detail, key))
+    # a missing program counts as sorted out once a later command that
+    # starts with it ran clean (e.g. `node app.js` after installing Node)
+    pkgs = [p for c in installs for p in _install_targets(c)]
+    missing_resolved = [m for m in missing if any(
+        st == "done" and _command_program(k) == m for k, _l, st, _d, _x in runs)
+        or any(p.lower() in (m.lower(), m.lower() + "js", m.lower() + "3") for p in pkgs)]
+    last = {}
+    for key, label, status, detail, _t in runs:
+        last[key] = (label, status, detail)
+    still_failing = [(l, d) for (l, s, d) in last.values() if s == "blocked"
+                     and "isn't installed" not in d]
+    tests = [(label, status, detail) for key, label, status, detail, t in runs if t]
+    passed_runs = [r for r in runs if r[2] == "done"]
+    uniq = lambda xs: list(dict.fromkeys(x for x in xs if x))   # noqa: E731
+    return {
+        "created": uniq(created), "changed": [c for c in uniq(changed) if c not in created],
+        "deleted": uniq(deleted), "installs": uniq(installs), "missing": missing,
+        "missing_resolved": missing_resolved,
+        "installed_packages": uniq(pkgs),
+        "runs": runs, "tests": tests, "fixed": fixed, "still_failing": still_failing,
+        "ran_ok": bool(passed_runs), "opened_in_browser": opened,
+        "notes": list(_ide_turn["notes"]),
+        "did_work": bool(created or changed or deleted or installs or runs),
+        "seconds": (time.time() - _ide_turn["started"]) if _ide_turn["started"] else 0.0,
+    }
+
+
+def _command_program(cmd):
+    """First program word of a shell command (`node app.js` -> node)."""
+    for tok in str(cmd or "").replace("&&", " ").split():
+        if "=" in tok and not tok.startswith(("-", "/", ".")):
+            continue                       # FOO=1 node app.js
+        if tok in ("sudo", "npx", "env", "time"):
+            continue
+        return os.path.basename(tok)
+    return ""
+
+
+_INSTALL_VERB_RE = re.compile(r"\b(?:install|add|i)\b")
+
+
+def _install_targets(cmd):
+    """Package names an install command names (`pip install flask
+    requests` -> ['flask', 'requests']; bare `npm install` -> [])."""
+    out = []
+    for part in re.split(r"&&|;|\|\|", str(cmd or "")):
+        if not _INSTALL_CMD_RE.search(part):
+            continue
+        m = None
+        for m in _INSTALL_VERB_RE.finditer(part):
+            pass
+        if m is None:
+            continue
+        for tok in part[m.end():].split():
+            if tok.startswith("-") or tok in (".", "..") or "/" in tok and not tok.startswith("@"):
+                continue
+            if tok.startswith("-r") or tok.endswith((".txt", ".toml", ".json")):
+                continue
+            out.append(re.split(r"[=<>~!]=?|@(?=\d)", tok)[0] if not tok.startswith("@") else tok)
+    return [t for t in out if t]
+
+
+def _join_words(items, limit=4):
+    items = [str(i) for i in items if i]
+    if len(items) > limit:
+        items = items[:limit] + [f"{len(items) - limit} more"]
+    if len(items) <= 1:
+        return "".join(items)
+    return ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def compose_ide_work_summary(facts):
+    """The written ledger (Markdown) of what the task really did -- used
+    when the model's closing reply doesn't already carry a Summary."""
+    if not facts.get("did_work"):
+        return ""
+    out = ["### Summary of work"]
+    if facts["created"]:
+        out.append("- **Created:** " + ", ".join(_code(p, 80) for p in facts["created"]))
+    if facts["changed"]:
+        out.append("- **Changed:** " + ", ".join(_code(p, 80) for p in facts["changed"]))
+    if facts["deleted"]:
+        out.append("- **Removed:** " + ", ".join(_code(p, 80) for p in facts["deleted"]))
+    if facts["missing"] or facts["installs"]:
+        bits = []
+        resolved = facts.get("missing_resolved") or []
+        if [m for m in facts["missing"] if m in resolved]:
+            bits.append("not installed at first: " + ", ".join(
+                _code(m) for m in facts["missing"] if m in resolved))
+        if [m for m in facts["missing"] if m not in resolved]:
+            bits.append("**still missing:** " + ", ".join(
+                _code(m) for m in facts["missing"] if m not in resolved))
+        if facts["installs"]:
+            bits.append("installed with " + ", ".join(_code(c) for c in facts["installs"]))
+        out.append("- **Environment:** " + "; ".join(bits))
+    checks = []
+    for key, label, status, detail, _t in facts["runs"]:
+        mark = "✓" if status == "done" else "✗"
+        checks.append(f"{mark} {label}" + (f" — {detail}" if detail else ""))
+    if facts["opened_in_browser"]:
+        checks.append("✓ Opened it in the browser")
+    if checks:
+        out.append("- **Checks run:**")
+        out.extend(f"  - {c}" for c in checks[-8:])
+    if facts["fixed"]:
+        out.append("- **Problems found and fixed:** " + "; ".join(
+            f"{_code(k)} was failing" + (f" ({d})" if d else "") + " and now passes"
+            for l, d, k in facts["fixed"][:5]))
+    if facts["still_failing"]:
+        out.append("- **Still failing:** " + "; ".join(
+            f"{l} — {d}" if d else l for l, d in facts["still_failing"][:3]))
+    if not facts["runs"] and not facts["opened_in_browser"]:
+        out.append("- **Not run yet:** nothing was executed, so this is untested.")
+    return "\n".join(out)
+
+
+def compose_ide_spoken_summary(facts):
+    """A short, natural first-person version of the outcome for Friday to
+    say out loud -- used when the model's reply has no {{SPOKEN: ...}}."""
+    if not facts.get("did_work"):
+        return ""
+    parts = []
+    made = len(facts["created"]) + len(facts["changed"])
+    if facts["created"] and not facts["changed"]:
+        what = f"I've built it — {len(facts['created'])} new file{'s' if len(facts['created']) != 1 else ''}"
+    elif made:
+        what = f"I've made the changes — {made} file{'s' if made != 1 else ''} touched"
+    elif facts["deleted"]:
+        what = "I've cleaned up the files"
+    else:
+        what = "I've finished the task"
+    checked = []
+    if facts["tests"] and all(s == "done" for _l, s, _d in facts["tests"][-1:]):
+        checked.append("the tests pass")
+    elif facts["ran_ok"] and not facts["still_failing"]:
+        checked.append("it runs")
+    if facts["opened_in_browser"]:
+        checked.append("it opens in the browser")
+    if checked:
+        what += ", and I checked that " + _join_words(checked)
+    parts.append(what + ".")
+    resolved = facts.get("missing_resolved") or []
+    unresolved = [m for m in facts["missing"] if m not in resolved]
+    pkgs = facts.get("installed_packages") or []
+    if resolved:
+        parts.append(f"{_join_words(resolved)} wasn't installed on your machine, "
+                     "so I installed it.")
+        extra = [p for p in pkgs if not any(p.lower().startswith(m.lower()) for m in resolved)]
+        if extra:
+            parts.append(f"I also installed {_join_words(extra)}.")
+    if facts["installs"] and not resolved:
+        parts.append(f"I installed {_join_words(pkgs)}, which the project needed."
+                     if pkgs else "I installed the project's dependencies.")
+    if unresolved:
+        parts.append(f"{_join_words(unresolved)} isn't installed on your machine, "
+                     "so I couldn't run everything — you'll need to install it.")
+    if facts["fixed"]:
+        n = len(facts["fixed"])
+        parts.append(f"I found {'an error' if n == 1 else f'{n} errors'} along the way "
+                     f"and fixed {'it' if n == 1 else 'them'}.")
+    if facts["still_failing"]:
+        parts.append("One check still fails — the details are in the chat.")
+    elif not facts["runs"] and not facts["opened_in_browser"]:
+        parts.append("I haven't run it yet.")
+    parts.append("Tell me if you'd like any changes.")
+    return " ".join(p[:1].upper() + p[1:] for p in parts)
 
 
 def set_circle_rect_provider(fn):
     """Called once by agent_overlay.py: `fn()` returns the floating
     circle's current on-screen (center_x, center_y, diameter), in
-    physical screen pixels, or None. Lets the IDE's open/close "pop"
-    animation (ide.py's _play_open_animation/_play_close_animation) know
-    where to visually grow out of / shrink back into, without the IDE
-    needing to import agent_overlay.py (which would be a circular
-    import) or know anything about Qt."""
+    physical screen pixels, or None. The IDE uses it to know where its
+    minimize pill sits (under the circle), without importing
+    agent_overlay.py (which would be a circular import)."""
     global _circle_rect_provider
     _circle_rect_provider = fn
 
@@ -640,22 +950,27 @@ def set_speak_label_handler(fn):
 
 
 def _run_on_main(fn):
-    """Run fn() on the thread that owns the IDE's Tk root and block for
-    the result. A plain direct call when already on that thread, or
-    when no IDE thread has been started yet and we're on the process's
-    own main thread (true for simple scripts/tests that construct an
-    IDEApp directly without going through agent_mode_on() at all, e.g.
-    ide/tests/*); otherwise marshaled through the per-session
-    _TkThreadBridge agent_mode_on() set up."""
-    if _ide_thread is not None and threading.current_thread() is _ide_thread:
+    """Run fn() on the Qt GUI thread that owns the IDE windows and block
+    for the result. A plain direct call when already on that thread, or
+    when no Qt app/IDE exists yet and we're on the process's main thread
+    (simple scripts/tests); otherwise marshaled through _QtThreadBridge."""
+    if _on_gui_thread():
         return fn()
-    if _main_thread_bridge is None:
+    bridge = _main_thread_bridge
+    if bridge is None:
+        try:
+            import qt_panel_bridge
+            if qt_panel_bridge.qt_app_running():
+                bridge = _QtThreadBridge(None)
+        except Exception:  # noqa: BLE001
+            bridge = None
+    if bridge is None:
         if threading.current_thread() is threading.main_thread():
             return fn()
         raise RuntimeError(
-            "the IDE can't be reached from this thread yet — no IDE "
-            "thread has been registered")
-    return _main_thread_bridge.call(fn)
+            "the IDE can't be reached from this thread yet — Friday's Qt "
+            "app isn't running")
+    return bridge.call(fn)
 
 
 
@@ -768,7 +1083,7 @@ class _AgentHost:
             pass
 
     def register_ide_chat_notify(self, handler):
-        """Called once by ide.py's ChatSidePanel (the IDE never imports
+        """Called once by the IDE's chat (friday_ide/chat_ops.py) (the IDE never imports
         agent_tools directly -- everything it needs from "Friday at
         large" goes through this host object, same as every other
         method here). Forwards straight to
@@ -777,14 +1092,14 @@ class _AgentHost:
         set_ide_chat_notify_handler(handler)
 
     def register_ide_build_status(self, handler):
-        """Called once by ide.py's ChatSidePanel, the build-status
+        """Called once by the IDE's chat (friday_ide/chat_ops.py), the build-status
         sibling of register_ide_chat_notify above. Forwards straight to
         agent_tools.set_ide_build_status_handler -- see that function's
         docstring for what `handler` is used for."""
         set_ide_build_status_handler(handler)
 
     def register_ide_task_steps(self, handler):
-        """Called once by ide.py's ChatSidePanel, the task-steps sibling
+        """Called once by the IDE's chat (friday_ide/chat_ops.py), the task-steps sibling
         of register_ide_build_status above: the panel's live
         step-by-step trace of what Friday is doing about the user's
         coding task right now. Forwards straight to
@@ -793,7 +1108,7 @@ class _AgentHost:
         set_ide_task_step_handler(handler)
 
     # ---- unified minimized-pill stacking, shared by the IDE (ide.py)
-    # and every app_panels.py panel (Chrome/Notepad/Calculator/Settings) ----
+    # and every app_panels.py panel (Browser/To-do/Settings/...) ----
     # Both subsystems get this exact same _AgentHost instance already
     # (see _panel_manager/IDEApp construction below), so it's the one
     # place both sides can coordinate a single shared vertical stack of
@@ -884,12 +1199,7 @@ def _activate_workspace(app):
     if app not in _ide_apps:
         return
     _ide_app = app
-    _main_thread_bridge = _TkThreadBridge(app)
-    try:
-        import tkinter as tk
-        tk._default_root = app
-    except Exception:
-        pass
+    _main_thread_bridge = _QtThreadBridge(app)
     try:
         app._register_chat()
     except Exception:
@@ -897,7 +1207,7 @@ def _activate_workspace(app):
 
 
 def _open_workspace_window(parent_app):
-    """Create the second managed Tk root on Friday's existing Tk thread."""
+    """Create the second managed IDE workspace window on the Qt GUI thread."""
     global _ide_app, _main_thread_bridge
     if len(_ide_apps) >= 2:
         try:
@@ -927,7 +1237,7 @@ def _open_workspace_window(parent_app):
     _ide_apps.append(app)
     try:
         app._agent_restore_notify = lambda: notify_panel_restored("ide")
-        app.bind("<FocusIn>", lambda _e, w=app: _activate_workspace(w), add="+")
+        app.on_focus(_activate_workspace)
         app._refresh_title()
         app.set_active_panel(True)
     except Exception:
@@ -937,8 +1247,7 @@ def _open_workspace_window(parent_app):
         _register_workspace_pill(_workspace_pill_owner,
                                   _workspace_pill_owner._pill)
     try:
-        app.lift()
-        app.focus_force()
+        app.raise_window()
     except Exception:
         pass
     return True
@@ -1037,7 +1346,7 @@ def _restore_workspace_group(selected=None):
         bounds = _ide_reference_bounds()
         try:
             selected.resize_to_bounds(*bounds)
-            selected.focus_force()
+            selected.raise_window()
         except Exception:
             pass
         _activate_workspace(selected)
@@ -1072,14 +1381,14 @@ def _restore_workspace_group(selected=None):
             pass
     _activate_workspace(apps[-1])
     try:
-        apps[-1].focus_force()
+        apps[-1].raise_window()
     except Exception:
         pass
     notify_panel_restored("ide")
 
-# Friday's tracked real-app panels (Chrome/Notepad/Calculator/Settings, so far) —
+# Friday's tracked app panels (Browser/To-do/Settings/Chat/..., so far) —
 # see app_panels.py's module docstring for why this deliberately runs on
-# its own dedicated Tk thread instead of reusing the coding IDE's one.
+# its own dedicated Tk thread, separate from the coding IDE (which is QML).
 # Reuses the exact same _AGENT_HOST the IDE's own pill already does for
 # the circle's position and hover-to-speak, since neither of those is
 # actually IDE-specific.
@@ -1110,7 +1419,7 @@ _panel_manager = _app_panels_module.AppPanelManager(agent_host=_AGENT_HOST)
 #     restore_app are deliberately two names for the same single
 #     underlying action now, kept as separate tools only because
 #     they're both already part of Friday's existing conversational
-#     vocabulary ("restore notepad" / "maximize notepad" should both
+#     vocabulary ("restore todo" / "maximize todo" should both
 #     just work).
 #
 # All of this lives here, rather than inside ide.py or app_panels.py
@@ -1122,6 +1431,10 @@ _maximized_panel_key = None  # "ide", an app_panels.py key, or None -- the one
                               # single panel currently visible on screen, if any
 _friday_status = ("idle", False)
 _MINIMIZED_STACK = []        # ordered keys, closest-to-circle (earliest minimized) first
+_ACTIVE_FOREIGN_PANEL_KEY = None
+_ACTIVE_FOREIGN_PANEL_HANDLE = None
+_ACTIVE_FOREIGN_PANEL_WINDOW = None
+_ACTIVE_FOREIGN_PANEL_FRAME = None
 
 
 # ---------------------------------------------------------------------------
@@ -1168,6 +1481,128 @@ def notify_panel_restored(key):
             fn(key)
         except Exception:  # noqa: BLE001
             pass
+
+
+_panel_arriving = None   # (key, deadline): a panel Friday is opening/restoring
+
+
+def _mark_panel_arriving(key):
+    global _panel_arriving
+    _panel_arriving = (key, time.time() + 4.0)
+
+
+def panels_on_screen():
+    """True while any panel is on screen -- or one is on its way: Friday
+    swapping panels minimizes the old one a moment before the new one
+    shows, and the panel clock must not blink in between. Any other
+    moment with nothing visible is False at once."""
+    global _panel_arriving
+    keys = visible_panel_keys()
+    arriving = _panel_arriving
+    if arriving is not None:
+        key, deadline = arriving
+        if key in keys or time.time() >= deadline:
+            _panel_arriving = None          # arrived (or gave up)
+        else:
+            return True
+    return bool(keys)
+
+
+def visible_panel_keys():
+    """Keys of the panels actually on screen right now ("ide" and/or
+    app_panels.py keys): open and neither minimized to a pill nor hidden.
+    Empty when every panel is closed or minimized. Read-only and never
+    blocks (it is polled from the Qt GUI thread by the panel clock,
+    friday_overlay/clock.py), never raises."""
+    keys = []
+    try:
+        for app in list(_ide_apps):
+            if (getattr(app, "_alive", True)
+                    and not getattr(app, "_workspace_hidden", False)
+                    and getattr(app, "_pill", None) is None
+                    and not getattr(app, "_workspace_minimizing", False)
+                    and not getattr(app, "_taskbar_minimized", False)
+                    and getattr(app, "_anim", None) not in ("close", "hide")
+                    and app.is_window_visible()):
+                keys.append("ide")
+                break
+    except Exception:  # noqa: BLE001
+        pass
+    mgr = _panel_manager
+    try:
+        records = list(getattr(mgr, "_panels", {}).items())  # snapshot, no lock
+    except Exception:  # noqa: BLE001  -- changed size mid-copy: next poll
+        records = []
+    for key, rec in records:
+        try:
+            if rec.get("minimized"):
+                continue
+            proc = rec.get("proc")
+            if proc is not None and proc.poll() is not None:
+                continue                      # the app exited on its own
+            keys.append(key)
+        except Exception:  # noqa: BLE001
+            continue
+    return keys
+
+
+def active_panel_window():
+    """Return the active panel's QWindow for use as a transient parent.
+
+    Called on Qt's GUI thread by the panel clock. QML panels already own a
+    QWindow; Tk and native-app panels are wrapped from their native handle.
+    """
+    global _ACTIVE_FOREIGN_PANEL_KEY, _ACTIVE_FOREIGN_PANEL_HANDLE
+    global _ACTIVE_FOREIGN_PANEL_WINDOW, _ACTIVE_FOREIGN_PANEL_FRAME
+
+    key = _maximized_panel_key
+    if key is None:
+        _ACTIVE_FOREIGN_PANEL_KEY = None
+        _ACTIVE_FOREIGN_PANEL_HANDLE = None
+        _ACTIVE_FOREIGN_PANEL_WINDOW = None
+        _ACTIVE_FOREIGN_PANEL_FRAME = None
+        return None
+    if key == "ide":
+        return getattr(_ide_app, "_win", None)
+
+    mgr = _panel_manager
+    rec = getattr(mgr, "_panels", {}).get(key)
+    if rec is None:
+        return None
+    frame = rec.get("frame")
+    window = getattr(frame, "_window", None)
+    if window is not None:
+        return window
+
+    if frame is not None and callable(getattr(frame, "winfo_id", None)):
+        if (_ACTIVE_FOREIGN_PANEL_KEY == key
+                and _ACTIVE_FOREIGN_PANEL_FRAME is frame):
+            return _ACTIVE_FOREIGN_PANEL_WINDOW
+        bridge = getattr(mgr, "_bridge", None)
+        if bridge is None:
+            return None
+        try:
+            handle = int(bridge.call(frame.winfo_id))
+        except (AttributeError, RuntimeError, tk.TclError) as exc:
+            print(f"[Friday] couldn't get the active panel window handle: {exc}",
+                  file=sys.stderr)
+            return None
+    else:
+        handle = rec.get("hwnd")
+        if handle is None:
+            return None
+        handle = int(handle)
+
+    if (_ACTIVE_FOREIGN_PANEL_KEY, _ACTIVE_FOREIGN_PANEL_HANDLE) != (key, handle):
+        from PySide6.QtGui import QWindow
+        window = QWindow.fromWinId(handle)
+        if window is None:
+            return None
+        _ACTIVE_FOREIGN_PANEL_WINDOW = window
+        _ACTIVE_FOREIGN_PANEL_KEY = key
+        _ACTIVE_FOREIGN_PANEL_HANDLE = handle
+        _ACTIVE_FOREIGN_PANEL_FRAME = frame
+    return _ACTIVE_FOREIGN_PANEL_WINDOW
 
 
 def is_panel_minimized(key):
@@ -1236,7 +1671,7 @@ def report_panel_status(key, status):
     "ide" is handled directly against the live IDEApp instance, the same
     dispatch pattern _AgentHost.reposition_pill already uses; anything
     else is routed through the shared AppPanelManager (no app_panels.py-
-    managed panel actually drives this yet -- Notepad/Calculator/Chrome
+    managed panel actually drives this yet -- To-do/Settings/Browser
     have no "paused/working/erroring" concept of their own today -- but
     the plumbing is generic and ready for a future one, e.g. a
     long-running video-generation panel, built the same way the IDE's
@@ -1355,6 +1790,7 @@ def _place_new_or_restored_panel(key):
     global _maximized_panel_key
     prev = _maximized_panel_key
     note = ""
+    _mark_panel_arriving(key)
     if prev is not None and prev != key:
         note = f" ({_label_for(prev)} was minimized to make room for it.)"
         _minimize_key_to_pill(prev)
@@ -1362,26 +1798,10 @@ def _place_new_or_restored_panel(key):
     _apply_active_panel_flag(key, True)
     if key == "ide" and _ide_app is None:
         # The IDE doesn't exist yet (a fresh open, not a restore of an
-        # already-running one) -- deliberately skip calling
-        # _ide_reference_bounds() here. That call goes through
-        # _panel_manager.screen_size(), which lazily spins up the panel
-        # manager's own hidden background Tk host the very first time
-        # anything needs it -- and whichever Tk root gets created
-        # *first* in the whole process silently claims tkinter's global
-        # default-root slot. ide.py's own icon-drawing helpers
-        # (build_icon/build_badge_icon) are called with the bare
-        # tkinter module rather than an explicit master, so they
-        # implicitly rely on that slot pointing at *this* IDE's own
-        # interpreter once it exists. If the panel manager's host won
-        # that race instead -- which it would, racing against the IDE's
-        # own not-yet-created Tk root -- every icon the IDE ever drew
-        # would silently get built in the wrong interpreter, surfacing
-        # later as a confusing `image "pyimageN" doesn't exist` TclError
-        # the moment one was actually used (e.g. the first time the
-        # Explorer tree populates). Returning None instead costs
-        # nothing: ide.py computes this exact same formula itself,
-        # just safely after its own Tk root already exists and has
-        # already claimed the default-root slot for real.
+        # already-running one): return None and let IDEApp compute the
+        # same reference bounds itself once its window exists (that
+        # avoids spinning up the panel manager's background host just to
+        # measure the screen).
         return None, True, note
     return _ide_reference_bounds(), True, note
 
@@ -1392,8 +1812,8 @@ def _apply_active_panel_flag(key, active):
     active/maximized panel right now -- the one in the unified
     placement system's one center/maximized slot -- so it can show
     (active) or stop showing (not active) the pulsing accent
-    active-panel border (see ide.py's _ActiveGlowAnimator, and
-    IDEApp/EmbeddedAppPanel/CustomNotepadPanel's own set_active_panel
+    active-panel border (see panel_glow.ActiveGlowAnimator, and
+    IDEApp/EmbeddedAppPanel/QmlPanelAdapter's own set_active_panel
     methods). Purely cosmetic, never raises. A no-op if `key` is None
     or isn't actually open right now (e.g. it was just closed outright
     rather than minimized)."""
@@ -1426,7 +1846,9 @@ def _release_panel_slot(key):
     once vacated, is simply left empty -- nothing auto-promotes into
     it; that only ever happens via an explicit later open()/restore()/
     maximize_app() call."""
-    global _maximized_panel_key
+    global _maximized_panel_key, _panel_arriving
+    if _panel_arriving is not None and _panel_arriving[0] == key:
+        _panel_arriving = None              # it's leaving, not arriving
     if _maximized_panel_key == key:
         _maximized_panel_key = None
         _apply_active_panel_flag(key, False)
@@ -1515,114 +1937,51 @@ def _resolve_folder_hint(hint: str) -> str:
         f"the full path instead.")
 
 
-def _tk_worker_loop():
-    """Runs for the rest of the process's life on its own dedicated OS
-    thread (see the long comment on _ide_thread above for why this is
-    one persistent thread rather than a fresh one per session): waits
-    for the next (start_dir, ready, box) session request, builds an
-    IDEApp and runs its mainloop() to completion, cleans up, then loops
-    back to wait for the next one.
-    """
-    global _ide_app, _main_thread_bridge, _ide_apps, _workspace_pill_owner, _closing_ide_group
-    while True:
-        start_dir, initial_bounds, ready, box = _tk_worker_queue.get()
+def _create_ide_session(start_dir, initial_bounds):
+    """Build the first workspace window. Runs ON the Qt GUI thread (the
+    IDE is a QML window of Friday's own Qt app -- no separate GUI thread
+    or mainloop any more); the window reports its own close through
+    _AgentHost.on_ide_closed."""
+    global _ide_app, _main_thread_bridge, _ide_apps, _workspace_pill_owner
+    global _closing_ide_group, _ide_thread
+    _ide_thread = threading.current_thread()
+    app = IDEApp(start_dir, agent_controlled=True, agent_host=_AGENT_HOST,
+                 initial_bounds=initial_bounds)
+    _ide_apps = [app]
+    _workspace_pill_owner = None
+    _closing_ide_group = False
+    app._workspace_hidden = False
+    app.on_focus(_activate_workspace)
+    _ide_app = app
+    _main_thread_bridge = _QtThreadBridge(app)
+    try:
+        app._agent_restore_notify = lambda: notify_panel_restored("ide")
+    except Exception:  # noqa: BLE001
+        pass
+    if _maximized_panel_key == "ide":
         try:
-            app = IDEApp(start_dir, agent_controlled=True, agent_host=_AGENT_HOST,
-                          initial_bounds=initial_bounds)
-        except Exception as exc:  # noqa: BLE001
-            box["exc"] = exc
-            ready.set()
-            continue
-        _ide_apps = [app]
-        _workspace_pill_owner = None
-        _closing_ide_group = False
-        app._workspace_hidden = False
-        app.bind("<FocusIn>", lambda _e, w=app: _activate_workspace(w), add="+")
-        _ide_app = app
-        _main_thread_bridge = _TkThreadBridge(app)
-        # ide.py is agent-independent: the circle's report-on-restore hook
-        # reaches in from here as an optional attribute callback. When the
-        # IDE runs standalone (no Friday) the attribute simply doesn't
-        # exist and restore_from_pill skips it silently.
-        try:
-            app._agent_restore_notify = (
-                lambda: notify_panel_restored("ide"))
+            app.set_active_panel(True)
         except Exception:  # noqa: BLE001
             pass
-        # _place_new_or_restored_panel("ide") (called by agent_mode_on()
-        # a moment ago, back on the *caller's* thread) already decided
-        # whether this IDE session is the one Friday's active/maximized
-        # panel right now (_maximized_panel_key) and tried to flag it
-        # as such then and there -- but `app` (and so _ide_app) didn't
-        # exist yet at that exact moment, so that attempt was
-        # necessarily a no-op. This is the first point `app` actually
-        # exists, already on its own Tk thread, so apply it now instead.
-        if _maximized_panel_key == "ide":
-            try:
-                app.set_active_panel(True)
-            except Exception:  # noqa: BLE001
-                pass
-        # Signal "ready" from *inside* the event loop itself (via
-        # .after(0, ...), fired on mainloop()'s very first pass) rather
-        # than right before calling mainloop() below -- so whichever
-        # thread called agent_mode_on() can't possibly race ahead and
-        # try to post a cross-thread call (e.g. an immediate
-        # agent_mode_off()) at a moment when this thread has a live Tk
-        # interpreter but isn't actually pumping its event queue yet.
-        app.after(0, ready.set)
-        try:
-            app.mainloop()
-        finally:
-            # mainloop() only returns once the root's been destroyed
-            # (agent_mode_off(), the window's own close button, or Friday
-            # force-closing it on its way out). _AgentHost.on_ide_closed()
-            # normally already cleared _ide_app by then; this is just a
-            # belt-and-braces backstop, same spirit as the old code's.
-            if _ide_app is app:
-                _ide_app = None
-            if not _ide_apps:
-                _workspace_pill_owner = None
-                _main_thread_bridge = None
-
-            # A destroyed Tkinter widget tree is riddled with reference
-            # cycles (parent<->child back-references, bound methods
-            # stashed as menu/button commands, etc) that plain
-            # refcounting can never free on its own -- only a cyclic gc
-            # pass can. If one of those PhotoImage/widget objects is
-            # instead left to whenever Python's cyclic collector
-            # *happens* to run next (e.g. during full interpreter
-            # shutdown, triggered from Friday's own main thread), its
-            # finalizer tries to call back into Tcl from the wrong
-            # thread -- which doesn't raise a catchable Python
-            # exception, it's a hard Tcl-level panic that aborts the
-            # whole process. Dropping our own last reference and
-            # sweeping for cycles right here, still on this thread,
-            # while it's still around to safely finalize anything Tcl-
-            # owned, avoids that entirely. (IDEApp.destroy() itself
-            # also explicitly empties its own PhotoImage caches before
-            # any of this, for the same reason -- see ide.py's
-            # _drop_image_caches(); this is the backstop for anything
-            # not covered by that.)
-            del app
-            gc.collect()
+    return app
 
 
-_tk_worker_start_lock = threading.Lock()
-
-
-def _ensure_tk_worker():
-    """Starts the one persistent Tk worker thread, the first time it's
-    needed. Safe to call on every agent_mode_on() -- a no-op once it's
-    already running."""
-    global _ide_thread, _tk_worker_queue
-    with _tk_worker_start_lock:
-        if _ide_thread is not None:
-            return
-        _tk_worker_queue = queue.Queue()
-        thread = threading.Thread(
-            target=_tk_worker_loop, name="Friday-IDE-Tk", daemon=True)
-        thread.start()
-        _ide_thread = thread
+def _open_ide_session(start_dir, initial_bounds):
+    """agent_mode_on()'s hand-off onto the GUI thread. Returns an error
+    string, or None on success."""
+    try:
+        import qt_panel_bridge
+        if not _on_gui_thread() and not qt_panel_bridge.qt_app_running():
+            if threading.current_thread() is not threading.main_thread():
+                return "Friday's Qt app isn't running"
+            # plain script/test on the main thread: IDEApp makes the
+            # QApplication itself and this thread becomes the GUI thread
+            _create_ide_session(start_dir, initial_bounds)
+            return None
+        _QtThreadBridge(None).call(lambda: _create_ide_session(start_dir, initial_bounds))
+    except Exception as exc:  # noqa: BLE001
+        return str(exc)
+    return None
 
 
 def handoff_chat_to_ide(prompt: str) -> str:
@@ -1649,7 +2008,7 @@ def handoff_chat_to_ide(prompt: str) -> str:
             if app in _ide_apps:
                 _activate_workspace(app)
                 try:
-                    app.focus_force()
+                    app.raise_window()
                 except Exception:  # noqa: BLE001
                     pass
             else:
@@ -1700,14 +2059,9 @@ def agent_mode_on(folder: str = "") -> str:
     # _place_new_or_restored_panel's own docstring.
     initial_bounds, _is_maximized, cap_note = _place_new_or_restored_panel("ide")
 
-    _ensure_tk_worker()
-    ready = threading.Event()
-    box = {}
-    _tk_worker_queue.put((start_dir, initial_bounds, ready, box))
-    ready.wait()
-
-    if "exc" in box:
-        return f"Couldn't turn on Agent Mode: {box['exc']}"
+    error = _open_ide_session(start_dir, initial_bounds)
+    if error:
+        return f"Couldn't turn on Agent Mode: {error}"
 
     global _ide_opened_at
     _ide_opened_at = time.time()
@@ -1733,7 +2087,7 @@ def _minimize_ide_panel(wait_for_pill=True):
         pass
     target = _ide_app
     _run_on_main(lambda: target.minimize_to_pill())
-    if wait_for_pill:
+    if wait_for_pill and not _on_gui_thread():
         deadline = time.time() + 1.0
         while time.time() < deadline:
             if is_panel_minimized("ide"):
@@ -1757,30 +2111,42 @@ def _restore_ide_panel(assign_slot=True):
     return "Restored the IDE workspace group."
 
 
+def open_in_friday_browser(url: str) -> str:
+    """Open `url` (a web address, file:// page or local dev server) in a
+    new tab of Friday's own Browser panel, opening the panel first if
+    needed. The one entry point every non-tool "open this web page" path
+    uses -- the IDE's Run > Open in Browser and dev-server auto-open, and
+    links clicked in Friday's chat -- so web content always lands in his
+    browser rather than an external one. Call from any thread except the
+    Qt GUI thread (it may wait for the panel to open)."""
+    url = str(url or "").strip()
+    if not url:
+        return "Couldn't open an empty address."
+    if _panel_manager is None:
+        return "Couldn't open the Browser: Friday's panels aren't running."
+    return _panel_manager.open("browser", url=url)
+
+
 def open_app(name: str, url: str = "", content: str = "") -> str:
-    """Opens a real native desktop application — Chrome, Notepad,
-    Calculator, or Settings so far — as one of Friday's own tracked
+    """Opens one of Friday's own panels — Browser, To-do, Settings,
+    Chat, Image Generation or Video Generation — as one of his tracked
     panels, exactly the way opening the IDE already is: Friday launches
     it and remembers it as his (ide_list_open_tabs/ide_close_tab are a
     different, narrower thing — those are for tabs *inside* the IDE's
     own code editor, not top-level apps like this).
 
-    Notepad is Friday's own fully built-in text editor — not a real
-    notepad.exe at all. After the old approach (reparenting the real
-    Windows Notepad's own window into a Friday panel via SetParent)
-    turned out to be fragile across several real-Windows bugs, it was
-    replaced outright with a small native editor Friday draws himself:
-    tabs, a Bold/Italic/heading/bullet-list formatting toolbar (plain
-    Markdown syntax, so it always saves as an ordinary portable .txt
-    file), and a status bar. It opens instantly (no external process to
-    launch or wait on), full screen, as Friday's single active panel
-    (see below). New content isn't auto-saved — say where to save it afterwards
-    (e.g. "save that as notes.txt on my Desktop" → save_app_file), or
-    the user can use File > Save in the panel themselves. type_in_app
-    and save_app_file both work directly against this same panel.
+    To-do is Friday's own to-do list panel (Qt Quick, like Settings and
+    Chat): named lists (Personal, Work, ...), smart views (Today,
+    Planned, All, Completed), subtasks, priorities, due dates and
+    reminders that ring through the panel clock. It shows the same tasks
+    the task tools (add_task, list_tasks, complete_task, update_task,
+    delete_task, manage_task_lists) change, live -- you don't need to open
+    it to manage tasks; open it when the user wants to see the list.
+    "open notepad"/"open my notes" also open it (the old Notepad was
+    replaced by this panel).
 
     Settings is also Friday's own fully built-in panel (same mechanism
-    as Notepad, no real OS process at all) — it lists every AI model/API
+    as To-do, no real OS process at all) — it lists every AI model/API
     key Friday knows about, grouped by faculty (Thinking, Review,
     Coding, Image Generation, Audio Generation, Video Generation,
     Research, Embedding, Text Generation, Transcription), with keys
@@ -1792,32 +2158,18 @@ def open_app(name: str, url: str = "", content: str = "") -> str:
     configure about this one beyond opening it; it has its own in-panel
     Add/Edit/Remove/Check controls once it's open.
 
-    Calculator is actually embedded inside a small, Friday-drawn panel
-    frame — the real app's window gets reparented into it (Windows
-    only), so it visually lives inside Friday's own panel rather than
-    floating around as an independent window. Minimizing an embedded
-    panel hides that whole frame (and the app inside it) and shows the
-    usual pill under the circle. Finding the just-launched app's real window is robust
-    against modern Windows launching Calculator through a stub/App-
-    Execution-Alias whose own process id doesn't match the real
-    window's (a documented Windows 11 quirk) — it's found by comparing
-    against a before-launch window snapshot and matching by title
-    instead of assuming the pid lines up. If embedding still isn't
-    possible for some reason (not on Windows, the window can't be found
-    at all, or the embed call itself fails — the newer UWP-hosted
-    Calculator on some Windows 10/11 builds is a known case that can
-    refuse classic reparenting), it quietly falls back to treating that
-    app like a normal separate window instead, same as Chrome — and
-    list_open_apps says plainly why, instead of failing silently.
-
-    Chrome is deliberately never embedded, by design — real window
-    reparenting is a well-known rough edge for apps doing their own
-    GPU-accelerated compositing, so it opens as its own real, separate
-    window instead, still trackable/minimizable/closeable (hybrid real
-    OS-minimize + custom pill), just not drawn inside a Friday panel.
+    Browser is Friday's own built-in web browser panel (tabs, history,
+    DuckDuckGo search) that the user and Friday share -- "open the
+    browser", "open a browser" and "open chrome" all mean this one (the
+    Chrome panel was removed). Pass `url` to open a page in it (or in a new
+    tab when it's already open). ALL of Friday's web work happens here:
+    web_search and the browser_* tools run in this same window, and the
+    IDE's "Open in Browser" opens here too. There is no Calculator panel
+    any more -- do arithmetic yourself, or build/run a calculator in the IDE
+    if the user asks for one.
 
     Chat, Profile, Image Generation, and Video Generation are four more
-    fully built-in panels (same no-real-process mechanism as Notepad/
+    fully built-in panels (same no-real-process mechanism as To-do/
     Settings). Chat hosts the complete CustomTkinter Quiet Chat local-UI
     surface. Image Generation hosts the complete CustomTkinter Quiet
     Image surface, which can genuinely produce deterministic PNG/JPEG/
@@ -1830,11 +2182,10 @@ def open_app(name: str, url: str = "", content: str = "") -> str:
     draft and explains that no backend is connected — don't claim to
     have replied with anything through it.
 
-    Call this for "open chrome"/"open notepad"/"open the calculator"/
+    Call this for "open the browser"/"open chrome"/"open my to-do list"/
     "open settings"/"open chat"/"open my profile"/"open image
     generation"/"open video generation" — this really opens the real
-    thing (or, for Notepad/Settings/Chat/Profile/Image Generation/Video
-    Generation, Friday's own real built-in panel), it does not simulate
+    panel, it does not simulate
     it inside the IDE. Use ide_open_folder/ide_create_file etc. instead
     for anything that's actually about writing/running code in the IDE.
 
@@ -1849,12 +2200,12 @@ def open_app(name: str, url: str = "", content: str = "") -> str:
     opening a second copy.)
 
     Args:
-        name: which app to open — "chrome", "notepad", "calculator", or
-            "settings".
-        url: Chrome only. A URL to open — a new tab of the same Chrome
-            window if Chrome is already open, a fresh window otherwise.
-        content: Optional draft text. Notepad pre-fills a new tab (or adds
-            one if already open); Chat, Image Generation, and Video
+        name: which app to open — "browser", "todo", "settings",
+            "chat", "image generation" or "video generation".
+        url: Browser only. A web address (or search words) to open — a new
+            tab if the Browser is already open.
+        content: Optional text. To-do adds each line as a new task in its
+            first list (prefer add_task for real tasks); Chat, Image Generation, and Video
             Generation put it into their respective prompt/composer as an
             editable, unsent draft. Leave blank for a blank/default draft.
     """
@@ -1883,19 +2234,14 @@ def open_app(name: str, url: str = "", content: str = "") -> str:
 
 def list_open_apps() -> str:
     """Lists every top-level panel Friday currently has open — the IDE
-    (if it's open) plus any native apps he's launched on command
-    (Chrome, Notepad, Calculator, Settings, ...) — and whether each is minimized.
+    (if it's open) plus any panels he's opened on command (Browser,
+    To-do, Settings, Chat, ...) — and whether each is minimized.
 
     Call this before acting on an ambiguous "minimize that"/"close that
     tab"/"what do you have open" so you check what's actually open
     instead of guessing which one the user means. (For tabs *inside*
     the IDE's own code editor specifically, use ide_list_open_tabs
-    instead — that's a different, narrower listing.) If Notepad or
-    Calculator was supposed to be embedded inside its own panel but
-    couldn't be (window never found, embedding failed, not on
-    Windows, ...), this says so plainly right next to that app instead
-    of leaving you to guess why it's just a plain window — read that
-    note back to the user if they ask why something didn't embed.
+    instead — that's a different, narrower listing.)
     """
     lines = []
     if is_agent_mode_on():
@@ -1974,7 +2320,7 @@ def get_environment_snapshot() -> str:
             suffix = f" — {', '.join(detail)}" if detail else ""
             lines.append(f"- The IDE is open and active{suffix}.")
 
-    # Native app panels (Notepad, Calculator, embedded browser, ...) --
+    # App panels (Browser, To-do, Settings, ...) --
     # _live_panels() is a plain lock-protected dict read, no Tk-thread
     # marshaling needed, same as list_panels()/list_open_apps() above.
     try:
@@ -2002,18 +2348,9 @@ def get_environment_snapshot() -> str:
 
 def minimize_app(which: str) -> str:
     """Minimizes one of Friday's open top-level panels — the IDE, or a
-    native app he opened (Chrome, Notepad, Calculator, Settings) — down into a
+    panel he opened (Browser, To-do, Settings, Chat, ...) — down into a
     small pill tucked under his floating circle. Pass "all" to minimize
     everything currently open at once.
-
-    For a panel that's actually embedded (Notepad/Calculator, when
-    embedding succeeded — see open_app), this hides Friday's own panel
-    frame that the real app is living inside, rather than minimizing
-    the real app's window directly (it's a child window now, it has no
-    independent taskbar presence of its own to minimize). For anything
-    not embedded — Chrome always, or an embeddable app that happened to
-    fall back to a plain window — this does a real OS-level minimize to
-    the taskbar, same as before, with the pill as a visible handle on it.
 
     If the name is ambiguous (matches more than one open panel) or
     matches none, this says so instead of guessing — call
@@ -2155,7 +2492,7 @@ def maximize_app(which: str) -> str:
             minimized = False
         if minimized:
             restored = _restore_ide_panel()
-            if not restored.startswith("Restored the IDE."):
+            if not restored.startswith("Restored the IDE"):
                 return restored
             note = (f" ({_label_for(prev)} was minimized to make room for it.)"
                     if prev is not None and prev != target_key else "")
@@ -2173,8 +2510,8 @@ def maximize_app(which: str) -> str:
     if target_key == "ide":
         try:
             _run_on_main(lambda: (_ide_app.resize_to_bounds(*bounds),
-                                   _ide_app.deiconify(), _ide_app.lift(),
-                                   _ide_app.focus_force()))
+                                   _ide_app.is_window_visible() or _ide_app.reveal_window(),
+                                   _ide_app.raise_window()))
         except Exception:  # noqa: BLE001
             pass
     else:
@@ -2210,8 +2547,8 @@ def maximize_app(which: str) -> str:
 
 def close_app(which: str) -> str:
     """Closes one of Friday's open top-level panels — the IDE (same as
-    agent_mode_off) or a native app he opened (Chrome, Notepad,
-    Calculator, Settings). Pass "all" to close everything currently open.
+    agent_mode_off) or a panel he opened (Browser, To-do, Settings,
+    Chat, ...). Pass "all" to close everything currently open.
 
     Same ambiguity rule as minimize_app/restore_app: if the name
     matches more than one open panel (or none), this says so instead
@@ -2232,57 +2569,15 @@ def close_app(which: str) -> str:
     return _panel_manager.close(which)
 
 
-def type_in_app(which: str, text: str) -> str:
-    """Types `text` into the active tab of an already-open Notepad
-    panel Friday opened earlier, right at the current cursor position
-    — direct and fully reliable, since Notepad is Friday's own built-in
-    editor widget now, not a foreign window that needs driving (no
-    optional dependency needed for this any more).
-
-    Args:
-        which: which open panel to type into (currently only Notepad
-            supports this).
-        text: the text to type.
-    """
-    return _panel_manager.type_text(which, text)
-
-
-def save_app_file(which: str, path: str = "") -> str:
-    """Saves an open Notepad panel's real, current content to a real
-    file on the user's PC — currently the only way any panel's content
-    gets written to disk, since Notepad is Friday's own built-in editor
-    (not a real notepad.exe with its own Save dialog Friday could drive
-    instead).
-
-    Call this whenever the user asks to save/export what's in Notepad,
-    e.g. "save that to my Desktop as notes.txt" or just "save that".
-
-    Args:
-        which: which open panel to save (currently only "notepad"
-            supports this).
-        path: where to save it, e.g. "notes.txt", "Desktop/notes.txt",
-            or a full path. A relative path is resolved against the
-            user's own home directory, not wherever Friday's process
-            happens to be running from. ".txt" is added automatically
-            if you don't give an extension. Leave this blank to just
-            reuse whatever path this tab was already saved to before
-            (a plain re-save), or — if it's never been saved at all —
-            Friday picks a sensible default location/filename on his
-            own (under "Documents/Friday Notes") rather than failing;
-            prefer giving an explicit path whenever the user mentions
-            one, so it ends up exactly where they expect.
-    """
-    return _panel_manager.save_file(which, path or None)
-
-
 def _close_workspace_group():
-    """Close every managed workspace on the Tk owner thread, retaining
-    each window's own unsaved-save prompt."""
+    """Close every managed workspace on the Qt GUI thread, retaining
+    each window's own unsaved-save prompt (no fade-out: this must be
+    synchronous so the loop can tell a closed window from a Cancel)."""
     global _closing_ide_group
     _closing_ide_group = True
     for app in list(_ide_apps):
         try:
-            app.close_window()
+            app.close_window(animate=False)
         except Exception:
             try:
                 app.destroy()
@@ -2305,14 +2600,25 @@ def agent_mode_off() -> str:
     except Exception:  # noqa: BLE001
         pass
 
+    if _on_gui_thread():
+        # Called from the Qt thread itself: waiting here would freeze the
+        # very event loop that must show/answer the save prompt.
+        return ("Agent Mode is off. The IDE workspace windows are closed."
+                if not _ide_apps else
+                "Agent Mode close requested; answer the save prompt to finish.")
     deadline = time.time() + 5.0
-    while time.time() < deadline and _ide_apps:
+    while _ide_apps and (time.time() < deadline or (
+            time.time() < deadline + 300
+            and any(getattr(a, "_close_prompt_open", False) for a in _ide_apps))):
+        # the QML save prompt is non-blocking: give the user time to answer
         time.sleep(0.1)
     if _ide_apps:
         def force_close():
             global _closing_ide_group
             _closing_ide_group = True
             for app in list(_ide_apps):
+                if getattr(app, "_close_prompt_open", False):
+                    continue  # never discard edits the user is deciding on
                 try:
                     app.destroy()
                 except Exception:
@@ -3135,10 +3441,11 @@ def ide_get_terminal_output() -> str:
 def ide_run_terminal_command(command: str, timeout_seconds: float = 60.0) -> str:
     """Run a shell command in the IDE's own integrated terminal, visibly, and wait for it to finish (Agent Mode must be on). Use this for installs, test runs, git commands, or anything else you'd normally type into a terminal.
 
-    Do NOT use this to launch a native desktop application like Chrome,
-    Notepad, or the Calculator just because the user asked you to "open"
-    something -- use the open_app tool for that instead. open_app
-    launches the real application too, but tracks it as one of your own
+    Do NOT use this to launch a browser (Chrome, Firefox, xdg-open/start
+    on a URL) or an app like To-do just because the user asked you to
+    "open" something -- web pages open in your own Browser panel
+    (open_app("browser", url=...) / ide_open_in_browser / browser_navigate),
+    apps through open_app, which tracks it as one of your own
     panels (list_open_apps/minimize_app/restore_app/close_app), the same
     way the IDE itself already is -- a plain terminal launch wouldn't be
     tracked that way, and background-launching a GUI app from a terminal
@@ -3283,9 +3590,7 @@ def ide_show_sidebar(view: str) -> str:
                 "or 'extensions'.")
     try:
         def _do():
-            if not _ide_app.sidebar_visible:
-                _ide_app.toggle_sidebar()
-            _ide_app.sidebar.show(view)
+            _ide_app.show_sidebar_mode(view)
         _run_on_main(_do)
         return f"Side bar is now showing {view}."
     except Exception as exc:  # noqa: BLE001
@@ -3293,7 +3598,7 @@ def ide_show_sidebar(view: str) -> str:
 
 
 def ide_open_in_browser() -> str:
-    """Open the current HTML file, or the IDE's currently running dev server, in the system's default web browser -- same as Run > Open in Browser (Agent Mode must be on)."""
+    """Open the current HTML file, or the IDE's currently running dev server, in Friday's own Browser panel (a new tab there) -- same as Run > Open in Browser (Agent Mode must be on). To inspect or test the page afterwards, use the browser_* tools: they work in that same Browser window."""
     if not is_agent_mode_on():
         return "Agent Mode / the IDE isn't open right now."
     try:
@@ -3307,8 +3612,12 @@ def ide_open_in_browser() -> str:
         if not server_url and not html_path:
             return ("Nothing to open -- there's no running dev server and "
                     "the active tab isn't an HTML/SVG file.")
-        _run_on_main(_ide_app.open_in_browser)
-        return f"Opened {server_url or html_path} in the browser."
+        target = server_url or ("file://" + os.path.abspath(html_path))
+        msg = open_in_friday_browser(target)
+        if msg.startswith("Couldn't"):
+            return msg
+        return (f"Opened {server_url or html_path} in Friday's Browser panel. "
+                "Use the browser_* tools to read or test it there.")
     except Exception as exc:  # noqa: BLE001
         return f"Error opening the browser: {exc}"
 
@@ -3318,7 +3627,7 @@ def ide_clear_terminal() -> str:
     if not is_agent_mode_on():
         return "Agent Mode / the IDE isn't open right now."
     try:
-        _run_on_main(_ide_app.panel.clear)
+        _run_on_main(lambda: _ide_app.clear_panel("terminal"))
         return "Cleared the terminal."
     except Exception as exc:  # noqa: BLE001
         return f"Error clearing the terminal: {exc}"
@@ -3481,11 +3790,11 @@ def ide_editor_action(action: str) -> str:
     action = action.strip().lower()
     try:
         if action == "cut":
-            _run_on_main(lambda: _ide_app.editor.text.event_generate("<<Cut>>"))
+            _run_on_main(_ide_app.editor_cut)
         elif action == "copy":
-            _run_on_main(lambda: _ide_app.editor.text.event_generate("<<Copy>>"))
+            _run_on_main(_ide_app.editor_copy)
         elif action == "paste":
-            _run_on_main(lambda: _ide_app.editor.text.event_generate("<<Paste>>"))
+            _run_on_main(_ide_app.editor_paste)
         elif action == "select_all":
             _run_on_main(_ide_app._select_all)
         elif action == "duplicate_line":
@@ -3536,18 +3845,11 @@ def ide_find_replace(find_text: str, replace_text: str = "",
         buf = _ide_app.current_buffer()
         if not buf or buf.get("kind") != "file":
             return "no_file"
-        ed = _ide_app.editor
-        ed.show_find(replace=bool(replace_text) or replace_all)
-        ed.fe.delete(0, "end")
-        ed.fe.insert(0, find_text)
-        if ed.re is not None:
-            ed.re.delete(0, "end")
-            ed.re.insert(0, replace_text)
-        ed.do_find()
-        count = len(getattr(ed, "_matches", []) or [])
+        app = _ide_app
+        app.show_find(replace=bool(replace_text) or replace_all)
+        count = app.find_update(find_text)
         if replace_all and find_text:
-            ed.replace_all()
-            ed._after_edit()
+            app.replace_all_in_editor(replace_text)
         return count
 
     try:
@@ -3663,8 +3965,8 @@ def ide_get_active_tab_content() -> str:
         buf = _ide_app.current_buffer()
         if not buf:
             return None
-        if buf.get("kind") == "file" and _ide_app.editor.text.winfo_ismapped():
-            content = _ide_app.editor.text.get("1.0", "end-1c")
+        if buf.get("kind") == "file":
+            content = _ide_app.editor_text()
         else:
             content = buf.get("content", "")
         return {
@@ -3817,7 +4119,20 @@ def ide_get_frontend_skill() -> str:
     """
     if not is_agent_mode_on():
         return "Agent Mode / the IDE isn't open right now."
-    return _read_own_skill_file("FRONTEND_SKILL.md", "Friday's frontend skill")
+    standard = _read_own_skill_file("FRONTEND_SKILL.md", "Friday's frontend skill")
+    index = _frontend_skills_index()
+    if not index:
+        return standard
+    selector = _frontend_project_type_text()
+    return (standard + "\n\n---\n\n"
+            "# Frontend skills folder (frontend_skill/: appearance, interface, workflow)\n\n"
+            "The engineering standard above is paired with Friday's frontend skill "
+            "folder. Its INDEX (the compulsory step-by-step sequence) and PROJECT_TYPE "
+            "selector follow. Step 1 is always the project type. Then load one skill at a "
+            "time with ide_get_frontend_skill_doc(name) when you reach its step; deal the "
+            "palette and type with ide_frontend_deal(..., project_type=...); check the "
+            "built page with ide_frontend_check_page(..., project_type=...).\n\n" + index
+            + ("\n\n---\n\n" + selector if selector else ""))
 
 
 def ide_get_backend_skill() -> str:
@@ -3892,8 +4207,236 @@ def ide_get_frontend_design_research() -> str:
         "UI_UX_FRONTEND_DESIGN_RESEARCH.md", "Friday's frontend design research")
 
 
+def _frontend_kit():
+    """frontend_kit.py (repo root, stdlib only) -- imported lazily so a
+    missing or broken copy never stops agent_tools from loading."""
+    import importlib
+    base = os.path.dirname(os.path.abspath(__file__))
+    if base not in sys.path:
+        sys.path.insert(0, base)
+    return importlib.import_module("frontend_kit")
+
+
+def _frontend_skills_index():
+    try:
+        return _frontend_kit().index_text()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _frontend_project_type_text():
+    try:
+        return _frontend_kit().project_type_text()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _frontend_workspace_path(rel):
+    """Workspace-confined absolute path for a project-relative ``rel``."""
+    return _ide_app.fs.resolve(rel or ".")
+
+
+def _frontend_sync_tree():
+    sync = getattr(getattr(_ide_app, "fs", None), "_sync", None)
+    if callable(sync):
+        try:
+            sync()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def ide_list_frontend_skills(include_source: bool = False) -> str:
+    """List Friday's frontend skill folder (frontend_skill/): the INDEX
+    (the compulsory step-by-step sequence across appearance/, interface/
+    and workflow/, and the tools) followed by every skill file in step
+    order (Agent Mode must be on).
+
+    Call it at the start of a frontend design task if you haven't already
+    seen the index through ide_get_frontend_skill(), or when you need the
+    exact name of a skill to load with ide_get_frontend_skill_doc().
+
+    Args:
+        include_source: Also list the upstream taste-skill originals
+            (references, libraries, hero demos), loadable as "source/<name>".
+    """
+    if not is_agent_mode_on():
+        return "Agent Mode / the IDE isn't open right now."
+    try:
+        fk = _frontend_kit()
+        rows = fk.list_skills(include_source=bool(include_source))
+    except Exception as exc:  # noqa: BLE001
+        return f"Error reading the frontend skills folder: {exc}"
+    if not rows:
+        return "The frontend_skill/ folder isn't present in this install."
+    lines = [fk.index_text(), "", "## Files", ""]
+    lines += [f"- {rel}: {title}" for rel, title in rows if rel != fk.INDEX_FILE]
+    if include_source:
+        lines.append("- (libraries) palettes.json, type.json, heroes.json, moments.json")
+    return "\n".join(lines)
+
+
+def ide_get_frontend_skill_doc(name: str) -> str:
+    """Load ONE file from Friday's frontend skill folder (Agent Mode must
+    be on). Load skills one at a time, when you reach their step -- not
+    the whole folder up front.
+
+    Args:
+        name: "PROJECT_TYPE" (step 1, the selector), a path
+            ("appearance/02_layout_geometry/02_heroes",
+            "interface/01_component_states/02_state_matrix"), a short name
+            ("heroes", "state matrix", "feedback", "forms", "controls",
+            "routing", "project setup", "build sequence", "finish gate"),
+            a pillar ("appearance", "interface", "workflow"), a classic
+            style ("brutalist", "minimalist"), an upstream original
+            ("source/motion", "source/sections-library", "source/hero-split"),
+            or a library file ("palettes.json", "type.json", "heroes.json").
+    """
+    if not is_agent_mode_on():
+        return "Agent Mode / the IDE isn't open right now."
+    try:
+        rel, content = _frontend_kit().read_skill(str(name or ""))
+    except Exception as exc:  # noqa: BLE001
+        return f"Error reading that frontend skill: {exc}"
+    if rel is None:
+        return content
+    return f"[frontend_skill/{rel}]\n\n{content}"
+
+
+def ide_frontend_deal(kind: str, trade: str = "", has: str = "",
+                      long_page: bool = False, dark: bool = False,
+                      record: bool = True, project_type: str = "") -> str:
+    """Deal the design system for a website from Friday's curated library
+    (Agent Mode must be on): three palettes made for the trade, three type
+    pairings, the hero, the section parts (nav, footer, close, rhythm,
+    buttons, mark), the radius and the motion moment(s), away from what
+    this workspace was dealt before (.friday/design-history.json). Returns
+    the ready <head> block (Google Fonts link + :root tokens). Take the
+    FIRST palette and pairing; never pick colours or fonts by taste.
+
+    Args:
+        kind: software | gaming | tech (hardware) | product | service | place
+            (aliases such as saas, ai, cafe, clinic, shop, agency work).
+        trade: What the business is, in plain words ("bakery", "law firm",
+            "bike shop", "developer tools") -- picks trade-fit palettes.
+        has: Comma-separated material the brief really has: photo, ui,
+            film, object, setting (a game without art files). Decides the hero.
+        long_page: True for 8+ sections (deals two moments instead of one).
+        dark: Ask for a dark page (tech kinds only).
+        record: Save this deal to the workspace history (default True).
+        project_type: landing | marketing | spa | web app (PROJECT_TYPE.md).
+            SPA and web app get the palette, type, radius and button look
+            only -- no hero, moments or section parts.
+    """
+    if not is_agent_mode_on():
+        return "Agent Mode / the IDE isn't open right now."
+    try:
+        fk = _frontend_kit()
+        has_list = [h.strip().lower() for h in str(has or "").replace(";", ",").split(",")
+                    if h.strip()]
+        history = _frontend_workspace_path(fk.HISTORY_REL)
+        d = fk.deal(kind, trade=trade, has=has_list or None, history_path=history,
+                    record=bool(record), dark=(True if dark else None),
+                    long_page=bool(long_page), project_type=str(project_type or ""))
+        out = fk.format_deal(d)
+    except Exception as exc:  # noqa: BLE001
+        return f"Error dealing the design system: {exc}"
+    if record:
+        _frontend_sync_tree()
+    return out
+
+
+def ide_frontend_install_kit(folder: str = "assets", overwrite: bool = False,
+                             include_effects: bool = False) -> str:
+    """Copy the frontend CSS/JS system (taste-skill's kit) into the open
+    workspace (Agent Mode must be on), so the classes the frontend skills
+    use exist: system.css/system.js, starter.html (the page skeleton), ui
+    cards and fragments, motion, layout, icons, backgrounds, moments and
+    diagrams. Never edit the copied kit files; write page CSS after them.
+
+    Args:
+        folder: Workspace-relative folder to copy into (default "assets").
+        overwrite: Replace files that already exist (default False: keep them).
+        include_effects: Also copy effects/ (fx.js + shader grounds),
+            components/ (fx-* parts) and scenes/ -- for software, gaming and
+            tech pages ONLY; leave False for product, service and place.
+    """
+    if not is_agent_mode_on():
+        return "Agent Mode / the IDE isn't open right now."
+    try:
+        fk = _frontend_kit()
+        dest_root = _frontend_workspace_path(".")
+        rel = str(folder or "assets").strip().strip("/\\") or "assets"
+        _frontend_workspace_path(rel)   # workspace-confinement check
+        copied, skipped = fk.install_kit(dest_root, subdir=rel, overwrite=bool(overwrite),
+                                         include_effects=bool(include_effects))
+    except Exception as exc:  # noqa: BLE001
+        return f"Error installing the frontend kit: {exc}"
+    _frontend_sync_tree()
+    tops = sorted({c[len(rel) + 1:].split("/")[0] for c in copied})
+    msg = [f"Installed {len(copied)} kit file(s) into {rel}/"
+           + (f" ({len(skipped)} already there, kept)" if skipped else "") + "."]
+    if tops:
+        msg.append("Folders/files: " + ", ".join(tops[:30]))
+    msg.append(f"Start from {rel}/starter.html. Link order: system.css, ui/cards.css, "
+               "motion/motion.css (then layout/backgrounds/icons as needed), your page CSS last; "
+               "system.js and motion/motion.js as modules.")
+    return "\n".join(msg)
+
+
+def ide_frontend_check_page(path: str = "index.html", kind: str = "",
+                            project_type: str = "") -> str:
+    """Statically check a built page against the frontend skills (Agent
+    Mode must be on): head tags, lang, alt text, field labels, heading
+    order, tabindex, link targets, copy slop and stock phrases, banned
+    fonts, violet, effects/gradients on non-tech kinds, scroll reveals,
+    carousels, image width/height/lazy and weight. Returns "CHECK: PASS" or
+    every FAIL/WARN with its fix, plus what still needs your eyes (section
+    heights, edges, hover, the read-aloud). Fix every FAIL, then re-run.
+
+    Args:
+        path: Workspace-relative path of the page (default "index.html").
+        kind: The business kind (software, gaming, tech, product, service,
+            place) or "app"/"dashboard" for an application.
+        project_type: landing | marketing | spa | web app. SPA and web app
+            skip the website-only rules (hero entrance, moments, share tags,
+            form endpoint, effect-kind).
+    """
+    if not is_agent_mode_on():
+        return "Agent Mode / the IDE isn't open right now."
+    try:
+        fk = _frontend_kit()
+        full = _frontend_workspace_path(path or "index.html")
+        if not os.path.isfile(full):
+            return f"Error: {path} doesn't exist in the workspace."
+        result = fk.check_page(path=full, kind=kind, project_type=project_type)
+        return fk.format_check(result, os.path.relpath(full, _ide_app.fs.root))
+    except Exception as exc:  # noqa: BLE001
+        return f"Error checking the page: {exc}"
+
+
 _BUILD_STATUS_PHASES = ("frontend", "backend", "storage")
 _BUILD_STATUS_STATES = ("in_progress", "done", "blocked")
+
+
+def ide_progress_update(message: str) -> str:
+    """Tell the user, in the IDE chat, what you're doing right now (Agent
+    Mode must be on). One to three plain sentences, first person: what
+    you're about to do and why, what you noticed in the last results (an
+    error, a missing tool, something surprising), and how you'll check
+    it. Call it in the SAME turn as the action calls it describes, never
+    on a turn of its own. Don't paste code or list every file -- each
+    action already shows up under your message by itself.
+
+    Args:
+        message: The update, e.g. "The page loads but the = button does
+            nothing -- app.js runs before the buttons exist. I'll defer
+            the script and test the maths again."
+    """
+    message = str(message or "").strip()
+    if not message:
+        return "Error: message is empty -- nothing was shown."
+    report_ide_task_step("thought", message[:1200], "done")
+    return "Shown to the user in the IDE chat. Carry on with the work."
 
 
 def ide_report_build_status(phase: str, status: str, detail: str = "") -> str:
@@ -4170,10 +4713,10 @@ def ide_run_act_script(task_description: str, mode: str = "auto") -> str:
     debugging hypotheses that benefit from several independent takes
     merged into one (routes to Fan-Out); or whole-artifact writing
     (reports, strategy docs) that benefits from drafting, cold critique,
-    and revision before it ships (routes to Debate). It rotates Friday's
-    real providers (Gemini/Groq/Mistral) against each other so whichever
-    model reviews/critiques/judges a piece of work always differs from
-    whichever model produced it. This can take a while -- several real
+    and revision before it ships (routes to Debate). It routes each step
+    to the best-fitting model in Settings -> Keys & Connect, so whichever
+    model reviews/critiques/judges a piece of work differs from whichever
+    model produced it whenever more than one model is set up. This can take a while -- several real
     model calls happen underneath -- so only reach for it when a task
     actually warrants that, not for simple questions or one-line edits.
 
@@ -4204,14 +4747,15 @@ def get_current_datetime() -> str:
 
 
 # ---------------------------------------------------------------------------
-# Web search (Tavily — search API built for AI agents)
+# Web search -- in Friday's own Browser panel first (DuckDuckGo, visible to
+# the user); Tavily (a search API) is only the backup.
 # ---------------------------------------------------------------------------
 
 def _settings_tavily_key():
     """The Tavily key the user actually has configured right now, read
     fresh from the Settings panel's Research faculty (so an in-app edit
     takes effect on the very next search, no restart). "" means none
-    configured there -- callers fall back to the .env default."""
+    configured there -- there is no other key source (no .env)."""
     try:
         import settings_store
         for e in settings_store.load().get("Research", []):
@@ -4222,26 +4766,33 @@ def _settings_tavily_key():
     return ""
 
 
-def web_search(query: str) -> str:
-    """Search the web for current information and return results with source links.
+def _format_background_results(query, data):
+    lines = [f"DuckDuckGo results for {query!r} (searched in the background -- "
+             "read one with read_webpage):"]
+    for i, r in enumerate((data.get("results") or [])[:8], 1):
+        snippet = (r.get("snippet") or "").strip()
+        if len(snippet) > 280:
+            snippet = snippet[:280].rstrip() + "..."
+        lines.append(f"{i}. {r.get('title', '').strip()} -- {r.get('url', '')}"
+                     + (f"\n   {snippet}" if snippet else ""))
+    return "\n".join(lines)
 
-    Use this for anything time-sensitive, recent, or outside your training
-    data — news, current events, prices, current versions of software,
-    or any fact you're not confident is still accurate.
 
-    Args:
-        query: The search query.
-    """
-    # The Settings panel is the source of truth for keys the user enters
-    # in-app -- the .env constant is only the out-of-the-box fallback.
-    api_key = _settings_tavily_key() or os.environ.get("TAVILY_API_KEY", "")
-    if not api_key:
-        return (
-            "Web search is unavailable: no Tavily key configured. Let the "
-            "user know they can add one under Settings -> Research "
-            "(https://app.tavily.com) or as TAVILY_API_KEY in the .env file."
-        )
+def _background_search(query):
+    """(result text or "", note on why it failed)."""
+    try:
+        from friday_browser import background
+        data = background.search_web(query)
+    except Exception as exc:  # noqa: BLE001
+        return "", f"the background search failed ({exc})"
+    if data.get("results"):
+        return _format_background_results(query, data), ""
+    if data.get("blocked"):
+        return "", "DuckDuckGo asked for a human check"
+    return "", "DuckDuckGo found nothing"
 
+
+def _tavily_search(query, api_key):
     try:
         from tavily import TavilyClient
     except Exception as exc:  # noqa: BLE001
@@ -4271,17 +4822,80 @@ def web_search(query: str) -> str:
     return "\n".join(lines)
 
 
+def web_search(query: str) -> str:
+    """Search the web for current information and return results with source links.
+
+    Use this for anything time-sensitive, recent, or outside your training
+    data — news, current events, prices, current versions of software,
+    or any fact you're not confident is still accurate. It runs in a
+    hidden background browser (DuckDuckGo) -- nothing opens on the user's
+    screen -- so just answer with what you find. Read a result in full
+    with read_webpage.
+
+    Args:
+        query: The search query.
+    """
+    result, note = _background_search(query)
+    if result:
+        return result
+    # Backup: Tavily. The key comes ONLY from Settings -> Keys & Connect
+    # (Research) -- no .env, no environment variable.
+    api_key = _settings_tavily_key()
+    if api_key:
+        result = _tavily_search(query, api_key)
+        return (f"(The background search didn't work this time -- {note} -- so these "
+                "come from Tavily.)\n" + result)
+    return (f"Web search came up empty: {note}, and there's no Tavily key for the "
+            "backup search (Settings -> Keys & Connect -> Research, https://app.tavily.com).")
+
+
+def read_webpage(url: str, max_chars: int = 8000) -> str:
+    """Read a web page's text in the hidden background browser (nothing
+    opens on screen). Use it for research: open the results web_search
+    found, documentation, articles. JavaScript-heavy pages work.
+
+    Args:
+        url: The page address.
+        max_chars: How much text to return (default 8000).
+    """
+    try:
+        from friday_browser import background
+        page = background.read_page(url)
+    except Exception as exc:  # noqa: BLE001
+        return f"Error reading {url}: {exc}"
+    text = (page.get("text") or "").strip()
+    try:
+        limit = max(500, min(int(max_chars or 8000), 30000))
+    except (TypeError, ValueError):
+        limit = 8000
+    more = ""
+    if len(text) > limit:
+        more = f"\n...[truncated, {len(text) - limit} more characters]"
+        text = text[:limit]
+    head = f"{page.get('title') or '(untitled)'} -- {page.get('url') or url}"
+    if page.get("blocked"):
+        head += ("\n(The site showed a human check -- if you need it, open it in the "
+                 "Browser with browser_navigate and let the user help.)")
+    links = page.get("links") or []
+    tail = ""
+    if links:
+        tail = "\n\nLinks on the page:\n" + "\n".join(
+            f"- {l['text']}: {l['href']}" for l in links[:15])
+    return head + "\n\n" + (text or "(no readable text)") + more + tail
+
+
 # ---------------------------------------------------------------------------
-# Real browser automation (Playwright) -- navigate, click, fill forms,
-# read rendered content/console output. See browser_tools.py's own module
-# docstring for the full design (especially the dedicated-thread Playwright
-# bridge, same shape as _TkThreadBridge above). General-purpose, not
+# Real browser automation in Friday's own Browser panel (friday_browser) --
+# navigate, click, fill forms, read rendered content/console output, in a
+# window the user watches. See browser_tools.py / friday_browser/control.py
+# for the design (tool calls marshal onto the Qt GUI thread). General-purpose, not
 # ide_* scoped -- registered the same unrestricted way web_search already
 # is, available from both the floating circle and the IDE's embedded chat
 # panel.
 # ---------------------------------------------------------------------------
 from browser_tools import (  # noqa: E402
     browser_navigate,
+    browser_search,
     browser_click,
     browser_fill,
     browser_select_option,
@@ -4296,6 +4910,27 @@ from browser_tools import (  # noqa: E402
     browser_go_back,
     browser_current_state,
     browser_close,
+    browser_login,
+    list_saved_logins,
+    browser_run_task,
+)
+
+# Friday's reach into his own panels (Profile, his email, Keys & Connect,
+# Image/Video generation, theme) -- everything but Permissions.
+from friday_access_tools import (  # noqa: E402
+    get_profile,
+    update_profile,
+    check_email,
+    read_email,
+    send_email,
+    create_web_account,
+    list_ai_models,
+    check_ai_models,
+    add_ai_model,
+    remove_ai_model,
+    generate_image,
+    generate_video,
+    set_app_theme,
 )
 
 
@@ -4535,87 +5170,284 @@ def forget(which: str) -> str:
     return f"Deleted: {matches[0]['text']}"
 
 
-def add_task(text: str, due: str = "") -> str:
-    """Adds a task/reminder for the user to Friday's task list.
+# ---------------------------------------------------------------------------
+# To-do list (todo_data.py; the To-do panel shows the same tasks live)
+# ---------------------------------------------------------------------------
+import todo_data as _todo  # noqa: E402
+
+
+def _long_due(task):
+    """'Monday 24 November 2026, 5:00 PM' (or the raw text for old tasks)."""
+    if not task.get("due_date"):
+        return ""
+    if not _todo.has_date(task):
+        return task["due_date"]
+    day = datetime.date.fromisoformat(task["due_date"])
+    text = f"{day.strftime('%A')} {day.day} {day.strftime('%B %Y')}"
+    if task.get("due_time"):
+        text += ", " + _todo.fmt_time(task["due_time"])
+    return text
+
+
+def _pick_task(which, status, verb):
+    """(task, None) or (None, message) for a number or words from a title."""
+    which = (which or "").strip()
+    if not which:
+        return None, f"Say which task to {verb} (its number or words from it)."
+    matches = _todo.find(which, status=status)
+    scope = "pending " if status == "pending" else ""
+    if not matches:
+        if which.lstrip("#").isdigit():
+            return None, f"No {scope}task #{which.lstrip('#')} found."
+        return None, f"No {scope}task matching '{which}' found."
+    if len(matches) > 1:
+        lines = [f"#{m['id']}: {m['text']} ({_todo.list_name(m['list_id'])})" for m in matches[:12]]
+        return None, (f"More than one {scope}task matches — tell me the exact number:\n"
+                      + "\n".join(lines))
+    return matches[0], None
+
+
+def add_task(text: str, due: str = "", list_name: str = "", priority: str = "",
+             notes: str = "", subtask_of: str = "") -> str:
+    """Adds a task to the user's to-do list (the same list the To-do panel
+    shows, updated live). Call it whenever the user mentions something they
+    need to do, a reminder or a deadline.
 
     Args:
-        text: what the task is.
-        due: an optional due date/time, in whatever form the user gave
-            it (e.g. "tomorrow", "Oct 10", "2026-10-10") — stored as
-            plain text, not parsed into a strict date.
+        text: what the task is, short ("Buy milk", "Send the invoice").
+        due: optional due date/time in the user's words or ISO — "today",
+            "tomorrow 5pm", "friday", "in 2 hours", "24 Nov 9:30",
+            "2026-11-30 17:00". A task with a time rings a reminder then.
+        list_name: which list, e.g. "Work" or "Personal" (default: the
+            first list). A list that doesn't exist yet is created.
+        priority: "high", "medium", "low" or "" (none).
+        notes: optional details.
+        subtask_of: make this a subtask of that task (its number or words
+            from its title).
     """
+    parent_id = None
+    if (subtask_of or "").strip():
+        parent, err = _pick_task(subtask_of, "all", "add a subtask to")
+        if err:
+            return err
+        parent_id = parent["id"]
+    made_list = None
+    list_name = (list_name or "").strip()
     try:
-        task_id = _memory.add_task(text, due_date=due)
+        if list_name and parent_id is None and _todo.find_list(list_name) is None:
+            # "add milk to my shopping list": find or make "Shopping"
+            bare = re.sub(r"\s+list$", "", list_name, flags=re.I).strip() or list_name
+            if _todo.find_list(bare) is None:
+                made_list = _todo.add_list(bare[:1].upper() + bare[1:])
+            list_name = bare
+        task = _todo.add(text, list_id=list_name or None, due=due, priority=priority,
+                         notes=notes, parent_id=parent_id)
     except ValueError as exc:
         return f"Couldn't add that task: {exc}"
-    due_note = f" (due {due})" if due else ""
-    return f"Added task #{task_id}: {text}{due_note}"
+    where = (f"as a subtask of #{parent_id}" if parent_id
+             else f"to {_todo.list_name(task['list_id'])}")
+    msg = f"Added task #{task['id']} {where}: {task['text']}"
+    if due:
+        long_due = _long_due(task)
+        msg += f" — due {due}" + (f" ({long_due})" if long_due and long_due != due else "")
+        if not _todo.has_date(task):
+            msg += " (kept as written; not a date I could read, so no reminder)"
+        elif task["due_time"]:
+            msg += "; I'll remind you then"
+    if task["priority"]:
+        msg += f"; {task['priority']} priority"
+    if made_list:
+        msg += f" (I made a new list called {made_list['name']} for it)"
+    return msg + "."
 
 
-def list_tasks(status: str = "pending") -> str:
-    """Lists the user's tasks.
+def list_tasks(status: str = "pending", list_name: str = "", view: str = "") -> str:
+    """Lists the user's to-do tasks, grouped, with numbers, lists, due
+    dates, priorities and subtask progress.
 
     Args:
-        status: "pending" (default, not yet done), "done", or "all".
+        status: "pending" (default: to do + in progress), "in progress"
+            (only the ones the user has started), "done", or "all".
+        list_name: only this list (e.g. "Work").
+        view: "today" (overdue + due today), "planned" (everything with a
+            date, by when), or "" for the normal listing.
     """
-    tasks = _memory.list_tasks(status=status)
-    if not tasks:
-        label = "pending " if status == "pending" else ("done " if status == "done" else "")
-        return f"No {label}tasks."
+    status = re.sub(r"[\s_\-]+", " ", (status or "pending").strip().lower())
+    doing_only = status in ("in progress", "doing", "started", "progress")
+    if doing_only:
+        status = "pending"
+    if status not in ("pending", "done", "all"):
+        status = "pending"
+    show = {"pending": "active", "done": "done", "all": "all"}[status]
+    tasks = _todo.all_tasks()
+    if (view or "").strip().lower() in ("today", "planned"):
+        name = view.strip().lower()
+    elif (list_name or "").strip():
+        found = _todo.find_list(list_name)
+        if found is None:
+            names = ", ".join(i["name"] for i in _todo.lists())
+            return f"No list called {list_name}. The lists are: {names}."
+        name = "list:" + found["id"]
+    elif status == "done":
+        name = "completed"
+    else:
+        name = "all"
+    sections = _todo.view(name, show=show, tasks=tasks)
+    if doing_only:
+        sections = [(title, [t for t in items if _todo.column(t) == "doing"])
+                    for title, items in sections]
+        sections = [(title, items) for title, items in sections if items]
+        if not sections:
+            return "Nothing is in progress right now."
+    if not sections:
+        label = {"pending": "pending ", "done": "done "}.get(status, "")
+        where = f" in {_todo.find_list(list_name)['name']}" if name.startswith("list:") else ""
+        return f"No {label}tasks{where}." if name not in ("today", "planned") \
+            else f"Nothing {'due today or overdue' if name == 'today' else 'with a due date'}."
     lines = []
-    for t in tasks:
-        due_note = f" (due {t['due_date']})" if t["due_date"] else ""
-        mark = "✓ " if t["status"] == "done" else ""
-        lines.append(f"{mark}#{t['id']}: {t['text']}{due_note}")
+    for title, items in sections:
+        if title:
+            lines.append(f"{title}:")
+        for t in items:
+            lines.append(("  " if title else "") + _todo.describe(
+                t, with_list=not name.startswith("list:") and title not in
+                {i["name"] for i in _todo.lists()}, tasks=tasks))
+            for sub in _todo.subtasks(t["id"], tasks):
+                if show == "active" and sub["status"] == "done":
+                    continue
+                mark = "✓" if sub["status"] == "done" else "-"
+                lines.append(("    " if title else "  ") + f"{mark} #{sub['id']}: {sub['text']}")
     return "\n".join(lines)
 
 
-def complete_task(which: str) -> str:
-    """Marks a task done. Pass either the exact task number, or a
-    word/phrase from its text — if that matches more than one pending
-    task, this lists them and asks which one instead of guessing.
+def complete_task(which: str, undo: bool = False) -> str:
+    """Ticks a task off (its subtasks too). Pass the task number or words
+    from its title — if that matches more than one, this lists them and
+    asks which instead of guessing.
 
     Args:
-        which: a task id (as a number or numeric string), or text to
-            search for among pending tasks.
+        which: a task number ("12" or "#12") or words from its title.
+        undo: True puts a done task back on the list instead.
     """
-    which = (which or "").strip()
-    if which.isdigit():
-        return (f"Marked task #{which} done." if _memory.complete_task(int(which))
-                else f"No pending task #{which} found.")
-    matches = _memory.find_tasks(which, status="pending")
-    if not matches:
-        return f"No pending task matching '{which}' found."
-    if len(matches) > 1:
-        lines = [f"#{m['id']}: {m['text']}" for m in matches]
-        return ("More than one pending task matches — tell me the exact number:\n"
-                 + "\n".join(lines))
-    _memory.complete_task(matches[0]["id"])
-    return f"Marked task #{matches[0]['id']} done: {matches[0]['text']}"
+    task, err = _pick_task(which, "done" if undo else "pending",
+                           "reopen" if undo else "tick off")
+    if err:
+        return err
+    _todo.set_done(task["id"], not undo)
+    if undo:
+        return f"Put task #{task['id']} back on the list: {task['text']}"
+    return f"Marked task #{task['id']} done: {task['text']}"
 
 
 def delete_task(which: str) -> str:
-    """Deletes a task outright (as opposed to marking it done). Pass
-    either the exact task number, or a word/phrase from its text — same
+    """Deletes a task outright (with its subtasks), as opposed to ticking
+    it off. Pass the task number or words from its title — same
     ambiguity rule as complete_task().
 
     Args:
-        which: a task id (as a number or numeric string), or text to
-            search for among all tasks (pending or done).
+        which: a task number or words from its title (pending or done).
     """
-    which = (which or "").strip()
-    if which.isdigit():
-        return (f"Deleted task #{which}." if _memory.delete_task(int(which))
-                else f"No task #{which} found.")
-    matches = _memory.find_tasks(which, status="all")
-    if not matches:
-        return f"No task matching '{which}' found."
-    if len(matches) > 1:
-        lines = [f"#{m['id']}: {m['text']}" for m in matches]
-        return ("More than one task matches — tell me the exact number:\n"
-                 + "\n".join(lines))
-    _memory.delete_task(matches[0]["id"])
-    return f"Deleted task #{matches[0]['id']}: {matches[0]['text']}"
+    task, err = _pick_task(which, "all", "delete")
+    if err:
+        return err
+    n = _todo.delete(task["id"])
+    extra = f" and its {n - 1} subtask{'s' if n > 2 else ''}" if n > 1 else ""
+    return f"Deleted task #{task['id']}{extra}: {task['text']}"
+
+
+def update_task(which: str, text: str = "", due: str = "", list_name: str = "",
+                priority: str = "", notes: str = "", remind: str = "",
+                status: str = "") -> str:
+    """Changes a task: rename it, move it between the To-do board's columns
+    (to do / in progress / done), move or clear its due date, move it to
+    another list, set its priority, notes or reminder. Only the fields you
+    pass change.
+
+    Args:
+        which: the task number or words from its title.
+        text: a new title.
+        due: a new due date/time ("tomorrow 9am", "friday", ...), or
+            "none" to clear it.
+        list_name: move it to this list.
+        priority: "high", "medium", "low" or "none".
+        notes: new notes ("none" clears them).
+        remind: "on" or "off" — ring at the due time or not.
+        status: "to do", "in progress" (the user has started it) or
+            "done" — which board column it sits in.
+    """
+    task, err = _pick_task(which, "all", "change")
+    if err:
+        return err
+    fields = {}
+    if (text or "").strip():
+        fields["text"] = text
+    if (due or "").strip():
+        fields["due"] = "" if due.strip().lower() in ("none", "no", "clear", "remove") else due
+    if (list_name or "").strip():
+        fields["list_id"] = list_name
+    if (priority or "").strip():
+        fields["priority"] = priority
+    if (notes or "").strip():
+        fields["notes"] = "" if notes.strip().lower() in ("none", "clear") else notes
+    if (remind or "").strip():
+        fields["remind"] = remind.strip().lower() in ("on", "yes", "true", "1")
+    if (status or "").strip():
+        try:
+            fields["column"] = _todo.normalize_column(status)
+        except ValueError as exc:
+            return f"Couldn't change task #{task['id']}: {exc}."
+    if not fields:
+        return "Tell me what to change (title, status, due, list, priority, notes or reminder)."
+    try:
+        updated = _todo.update(task["id"], **fields)
+    except ValueError as exc:
+        return f"Couldn't change task #{task['id']}: {exc}"
+    msg = f"Updated task #{updated['id']}: {_todo.describe(updated)}"
+    if "column" in fields:
+        msg += f" — now in {_todo.COLUMN_TITLES[_todo.column(updated)]}"
+    if fields.get("due") and not _todo.has_date(updated):
+        msg += " (the due text was kept as written; it isn't a date I could read)"
+    return msg
+
+
+def manage_task_lists(action: str = "show", name: str = "", new_name: str = "") -> str:
+    """Shows or manages the to-do lists (e.g. Personal, Work, Groceries).
+
+    Args:
+        action: "show" (every list with its open-task count), "add",
+            "rename", "delete" (deletes the list AND its tasks — confirm
+            with the user first), or "clear_completed" (deletes the done
+            tasks in `name`, or in every list when name is empty).
+        name: the list to act on (or the new list's name for "add").
+        new_name: the new name, for "rename".
+    """
+    action = (action or "show").strip().lower().replace(" ", "_")
+    try:
+        if action in ("show", "list", ""):
+            counts = _todo.counts()["lists"]
+            return "Lists: " + ", ".join(
+                f"{i['name']} ({counts.get(i['id'], 0)} open)" for i in _todo.lists())
+        if action in ("add", "create", "new"):
+            made = _todo.add_list(name)
+            return f"Created the list {made['name']}."
+        if action == "clear_completed" and not (name or "").strip():
+            return f"Cleared {_todo.clear_completed()} completed task(s) from every list."
+        found = _todo.find_list(name)
+        if found is None:
+            names = ", ".join(i["name"] for i in _todo.lists())
+            return f"No list called {name!r}. The lists are: {names}."
+        if action == "rename":
+            _todo.rename_list(found["id"], new_name)
+            return f"Renamed {found['name']} to {new_name.strip()}."
+        if action in ("delete", "remove"):
+            n = _todo.delete_list(found["id"])
+            return f"Deleted the list {found['name']} and its {n} task(s)."
+        if action == "clear_completed":
+            n = _todo.clear_completed(found["id"])
+            return f"Cleared {n} completed task(s) from {found['name']}."
+    except ValueError as exc:
+        return f"Couldn't do that: {exc}"
+    return "Unknown action — use show, add, rename, delete or clear_completed."
 
 
 # ---------------------------------------------------------------------------
@@ -4639,6 +5471,24 @@ GEMINI_TOOLS = [
     browser_go_back,
     browser_current_state,
     browser_close,
+    browser_search,
+    browser_login,
+    list_saved_logins,
+    browser_run_task,
+    read_webpage,
+    get_profile,
+    update_profile,
+    check_email,
+    read_email,
+    send_email,
+    create_web_account,
+    list_ai_models,
+    check_ai_models,
+    add_ai_model,
+    remove_ai_model,
+    generate_image,
+    generate_video,
+    set_app_theme,
     get_current_datetime,
     read_file,
     write_file,
@@ -4653,6 +5503,8 @@ GEMINI_TOOLS = [
     list_tasks,
     complete_task,
     delete_task,
+    update_task,
+    manage_task_lists,
     agent_mode_on,
     open_app,
     list_open_apps,
@@ -4660,8 +5512,6 @@ GEMINI_TOOLS = [
     restore_app,
     maximize_app,
     close_app,
-    type_in_app,
-    save_app_file,
     agent_mode_off,
     ide_open_folder,
     ide_create_file,
@@ -4711,8 +5561,14 @@ GEMINI_TOOLS = [
     ide_list_open_tabs,
     ide_get_frontend_skill,
     ide_get_frontend_design_research,
+    ide_list_frontend_skills,
+    ide_get_frontend_skill_doc,
+    ide_frontend_deal,
+    ide_frontend_install_kit,
+    ide_frontend_check_page,
     ide_get_backend_skill,
     ide_get_storage_skill,
+    ide_progress_update,
     ide_report_build_status,
     ide_close_tab,
     ide_reveal_in_file_manager,
@@ -4759,6 +5615,24 @@ TOOL_FUNCTIONS = {
     "browser_go_back": browser_go_back,
     "browser_current_state": browser_current_state,
     "browser_close": browser_close,
+    "browser_search": browser_search,
+    "browser_login": browser_login,
+    "list_saved_logins": list_saved_logins,
+    "browser_run_task": browser_run_task,
+    "read_webpage": read_webpage,
+    "get_profile": get_profile,
+    "update_profile": update_profile,
+    "check_email": check_email,
+    "read_email": read_email,
+    "send_email": send_email,
+    "create_web_account": create_web_account,
+    "list_ai_models": list_ai_models,
+    "check_ai_models": check_ai_models,
+    "add_ai_model": add_ai_model,
+    "remove_ai_model": remove_ai_model,
+    "generate_image": generate_image,
+    "generate_video": generate_video,
+    "set_app_theme": set_app_theme,
     "get_current_datetime": get_current_datetime,
     "read_file": read_file,
     "write_file": write_file,
@@ -4773,6 +5647,8 @@ TOOL_FUNCTIONS = {
     "list_tasks": list_tasks,
     "complete_task": complete_task,
     "delete_task": delete_task,
+    "update_task": update_task,
+    "manage_task_lists": manage_task_lists,
     "agent_mode_on": agent_mode_on,
     "open_app": open_app,
     "list_open_apps": list_open_apps,
@@ -4780,8 +5656,6 @@ TOOL_FUNCTIONS = {
     "restore_app": restore_app,
     "maximize_app": maximize_app,
     "close_app": close_app,
-    "type_in_app": type_in_app,
-    "save_app_file": save_app_file,
     "agent_mode_off": agent_mode_off,
     "ide_open_folder": ide_open_folder,
     "ide_create_file": ide_create_file,
@@ -4831,8 +5705,14 @@ TOOL_FUNCTIONS = {
     "ide_list_open_tabs": ide_list_open_tabs,
     "ide_get_frontend_skill": ide_get_frontend_skill,
     "ide_get_frontend_design_research": ide_get_frontend_design_research,
+    "ide_list_frontend_skills": ide_list_frontend_skills,
+    "ide_get_frontend_skill_doc": ide_get_frontend_skill_doc,
+    "ide_frontend_deal": ide_frontend_deal,
+    "ide_frontend_install_kit": ide_frontend_install_kit,
+    "ide_frontend_check_page": ide_frontend_check_page,
     "ide_get_backend_skill": ide_get_backend_skill,
     "ide_get_storage_skill": ide_get_storage_skill,
+    "ide_progress_update": ide_progress_update,
     "ide_report_build_status": ide_report_build_status,
     "ide_close_tab": ide_close_tab,
     "ide_reveal_in_file_manager": ide_reveal_in_file_manager,
@@ -4906,8 +5786,14 @@ _AGENT_MODE_ONLY_TOOLS = {
     "ide_list_open_tabs",
     "ide_get_frontend_skill",
     "ide_get_frontend_design_research",
+    "ide_list_frontend_skills",
+    "ide_get_frontend_skill_doc",
+    "ide_frontend_deal",
+    "ide_frontend_install_kit",
+    "ide_frontend_check_page",
     "ide_get_backend_skill",
     "ide_get_storage_skill",
+    "ide_progress_update",
     "ide_report_build_status",
     "ide_close_tab",
     "ide_reveal_in_file_manager",
@@ -4925,21 +5811,36 @@ _AGENT_MODE_ONLY_TOOLS = {
 }
 
 
+# Settings -> Permissions: a tool whose permission the user switched off
+# is never even offered to a model (and call_tool() refuses it anyway).
+import permissions as _permissions  # noqa: E402
+
+
+def _permitted_functions(funcs):
+    return [f for f in funcs if _permissions.tool_allowed(f.__name__)]
+
+
+def _permitted_schemas(schemas):
+    return [s for s in schemas if _permissions.tool_allowed(s["function"]["name"])]
+
+
 def get_active_gemini_tools():
     """GEMINI_TOOLS, trimmed to exclude the ide_*/agent_mode_off tools
-    unless Agent Mode is currently on."""
+    unless Agent Mode is currently on, and anything the user's
+    Permissions switched off."""
     if is_agent_mode_on():
-        return GEMINI_TOOLS
-    return [f for f in GEMINI_TOOLS if f.__name__ not in _AGENT_MODE_ONLY_TOOLS]
+        return _permitted_functions(GEMINI_TOOLS)
+    return _permitted_functions(
+        [f for f in GEMINI_TOOLS if f.__name__ not in _AGENT_MODE_ONLY_TOOLS])
 
 
 def get_active_tool_schemas():
-    """TOOL_SCHEMAS, trimmed the same way, for the Groq/Mistral manual
-    tool-calling loop."""
+    """TOOL_SCHEMAS, trimmed the same way -- the tool set the harness
+    (harness/registry.py) offers every model."""
     if is_agent_mode_on():
-        return TOOL_SCHEMAS
-    return [s for s in TOOL_SCHEMAS
-            if s["function"]["name"] not in _AGENT_MODE_ONLY_TOOLS]
+        return _permitted_schemas(TOOL_SCHEMAS)
+    return _permitted_schemas(
+        [s for s in TOOL_SCHEMAS if s["function"]["name"] not in _AGENT_MODE_ONLY_TOOLS])
 
 
 # Just the ide_* tools -- code writing/editing/running/git/layout work
@@ -4966,25 +5867,47 @@ def get_ide_chat_gemini_tools():
     way get_active_gemini_tools() is -- the embedded panel only exists
     at all while Agent Mode (and so the IDE) is already on, by
     construction."""
-    return [f for f in GEMINI_TOOLS if f.__name__ in IDE_CHAT_TOOL_NAMES]
+    return [_ide_chat_narrated(f) for f in _permitted_functions(
+        [f for f in GEMINI_TOOLS if f.__name__ in IDE_CHAT_TOOL_NAMES])]
+
+
+_IDE_CHAT_WRAPPERS = {}
+
+
+def _ide_chat_narrated(func):
+    """Gemini's automatic function calling invokes the Python function it
+    was handed directly, which would skip call_tool() -- and with it the
+    IDE chat's live progress messages, the work log the closing summary
+    is built from, and the scope/permission backstops. This wrapper keeps
+    the original name, docstring and signature (so the SDK builds the very
+    same declaration) and routes the call through call_tool(ide_scoped=True)."""
+    name = func.__name__
+    wrapper = _IDE_CHAT_WRAPPERS.get(name)
+    if wrapper is None or wrapper.__wrapped__ is not func:
+        @functools.wraps(func)
+        def wrapper(**kwargs):
+            return call_tool(name, kwargs, ide_scoped=True)
+        _IDE_CHAT_WRAPPERS[name] = wrapper
+    return wrapper
 
 
 def get_ide_chat_tool_schemas():
     """TOOL_SCHEMAS equivalent of get_ide_chat_gemini_tools(), for the
-    Groq/Mistral manual tool-calling loop."""
-    return [s for s in TOOL_SCHEMAS if s["function"]["name"] in IDE_CHAT_TOOL_NAMES]
+    harness's IDE-chat runs."""
+    return _permitted_schemas(
+        [s for s in TOOL_SCHEMAS if s["function"]["name"] in IDE_CHAT_TOOL_NAMES])
 
 
 def call_tool(name, arguments, ide_scoped=False):
-    """Dispatches a (name, arguments) tool call from Groq/Mistral's manual
-    tool-calling loop to the matching local function above. `arguments`
+    """Dispatches a (name, arguments) tool call from the harness
+    (harness/registry.run_tool) to the matching local function above. `arguments`
     may be a JSON string (as providers send it) or an already-parsed dict.
     Always returns a string, even on error, so it can be fed straight
     back to the model as a tool result message.
 
     `ide_scoped=True` is a defense-in-depth backstop for the IDE's
     embedded chat panel restriction described in
-    get_ide_chat_gemini_tools() above: Groq/Mistral are only ever handed
+    get_ide_chat_gemini_tools() above: models are only ever handed
     IDE_CHAT_TOOL_NAMES' schemas for that panel's calls, so a model
     playing by the rules can't even see a non-ide_* tool to request one
     -- but a model can still hallucinate a tool name that was never
@@ -5014,16 +5937,41 @@ def call_tool(name, arguments, ide_scoped=False):
     if func is None:
         return f"Error: unknown tool '{name}'."
 
-    # Live step trace for the IDE chat panel: only turns that came from
-    # that panel (ide_scoped=True) narrate -- the floating circle's own
+    # Settings -> Permissions backstop (the schema lists already leave
+    # switched-off tools out; a model can still name one it remembers).
+    if not _permissions.tool_allowed(name):
+        return _permissions.denied_message(name)
+    # Settings -> Permissions is the user's alone: no tool may touch its files.
+    if _permissions.touches_protected(arguments):
+        return _permissions.PROTECTED_MESSAGE
+    try:
+        _permissions.record_use(name)       # "Used 3 times - 2 min ago" in Settings
+    except Exception:  # noqa: BLE001
+        pass
+
+    # Live progress in the IDE chat panel: only turns that came from that
+    # panel (ide_scoped=True) narrate -- the floating circle's own
     # voice/typed turns have their own surface and stay quiet here.
+    if ide_scoped and name == "ide_progress_update":
+        message = str(arguments.get("message") or "").strip()
+        if not message:
+            return "Error: message is empty -- nothing was shown."
+        report_ide_task_step("thought", message[:1200], "done")
+        return "Shown to the user in the IDE chat. Carry on with the work."
+    kind = _step_kind_for_tool(name)
     step_id = None
-    if ide_scoped:
+    existed = None
+    if ide_scoped and kind != "silent":
         global _ide_step_seq
         _ide_step_seq += 1
         step_id = f"{name}#{_ide_step_seq}"
+        if name == "ide_write_file":
+            try:
+                existed = bool(_ide_app.fs.exists(str(arguments.get("path") or "")))
+            except Exception:  # noqa: BLE001
+                existed = None
         report_ide_task_step(
-            _step_kind_for_tool(name), _step_label_for_tool(name, arguments),
+            kind, _step_label_for_tool(name, arguments, "in_progress"),
             "in_progress", "", step_id)
 
     try:
@@ -5034,8 +5982,9 @@ def call_tool(name, arguments, ide_scoped=False):
         result = f"Error calling {name}: {exc}"
 
     if step_id is not None:
-        status, detail = _step_finish_from_result(name, result)
+        status, detail = _step_finish_from_result(name, result, arguments)
+        _record_ide_action(name, arguments, status, detail, existed)
         report_ide_task_step(
-            _step_kind_for_tool(name), _step_label_for_tool(name, arguments),
+            kind, _step_label_for_tool(name, arguments, status),
             status, detail, step_id)
     return result

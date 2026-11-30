@@ -81,25 +81,25 @@ def part_a_snapshot():
 
     # ---- one native app panel, open, not active ----
     _reset_agent_tools_state()
-    at._panel_manager._panels["notepad"] = {
-        "label": "Notepad", "proc": None, "minimized": False, "maximized": False,
+    at._panel_manager._panels["todo"] = {
+        "label": "To-do", "proc": None, "minimized": False, "maximized": False,
     }
     snap = at.get_environment_snapshot()
     check("lists an open, non-maximized panel as plain 'open', with no "
           "active/focused marker",
-          "- Notepad (open)" in snap and "active" not in snap)
+          "- To-do (open)" in snap and "active" not in snap)
 
     # ---- one minimized, one maximized (= active) ----
     _reset_agent_tools_state()
-    at._panel_manager._panels["notepad"] = {
-        "label": "Notepad", "proc": None, "minimized": False, "maximized": True,
+    at._panel_manager._panels["todo"] = {
+        "label": "To-do", "proc": None, "minimized": False, "maximized": True,
     }
     at._panel_manager._panels["calculator"] = {
         "label": "Calculator", "proc": None, "minimized": True, "maximized": False,
     }
     snap = at.get_environment_snapshot()
     check("the maximized panel is marked as currently active/focused",
-          "Notepad (open, currently active/focused)" in snap)
+          "To-do (open, currently active/focused)" in snap)
     check("the minimized one is listed separately as minimized, not active",
           "Calculator (minimized)" in snap
           and "Calculator (minimized, currently active/focused)" not in snap)
@@ -186,15 +186,15 @@ def part_b_wiring():
           "prompt",
           "What's currently on screen" in w._system_prompt())
 
-    at._panel_manager._panels["notepad"] = {
-        "label": "Notepad", "proc": None, "minimized": False, "maximized": True,
+    at._panel_manager._panels["todo"] = {
+        "label": "To-do", "proc": None, "minimized": False, "maximized": True,
     }
     w2 = ov.AIWorker("what's open right now?", parent=None)
     w2._load_environment_context()
     check("a real open panel shows up in AIWorker's environment context",
-          "Notepad" in w2._environment_context)
+          "To-do" in w2._environment_context)
     check("...and in the effective system prompt too",
-          "Notepad" in w2._system_prompt())
+          "To-do" in w2._system_prompt())
     _reset_agent_tools_state()
 
     # summarize_only calls still get environment context (unlike memory

@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__))), "ide"))
 
-from quiet import chat_voice
+from friday_ide.services import chat_voice
 
 
 class _FakeRec:

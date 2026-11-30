@@ -1,11 +1,19 @@
-"""Friday's own tracked "real app" panels: native desktop applications
-(Chrome, Notepad, Calculator, ...) that Friday opens on command and now
+"""Friday's own tracked app panels -- the Browser, To-do, Settings,
+Chat, Image/Video Generation -- that Friday opens on command and
 considers one of *his* panels, the same way the coding IDE already is
-(see ide.py's MinimizedPill / IDEApp.minimize_to_pill).
+(see friday_overlay/pills.py's MinimizedPill / IDEApp.minimize_to_pill).
+
+Chrome and Calculator were removed as apps (user decision): every web
+task now runs in Friday's own Browser panel (friday_browser), and "open
+chrome" opens that. The real-OS-window machinery described below (launch
+a native process, find/embed/minimize its window) stays as generic,
+currently-unused plumbing -- no entry in KNOWN_APPS launches a native
+process today -- and is still exercised by the dev tests, which register
+stand-in native apps of their own.
 
 Two different "owned panel" treatments live here, chosen per app:
 
-  - Embeddable apps (Notepad, Calculator) open **inside** a small
+  - Embeddable apps (none today; formerly Notepad and Calculator) open **inside** a small
     Friday-drawn frame (EmbeddedAppPanel below) at a default size in a
     corner of the screen: the real app's own window is reparented into
     that frame (Windows' SetParent, no pywin32 dependency needed), with
@@ -24,10 +32,9 @@ Two different "owned panel" treatments live here, chosen per app:
     triggers a real OS-level minimize (to the taskbar) plus the same
     kind of pill as a visible handle on it.
 
-Deliberately decoupled from agent_tools.py/ide.py's own Tk-threading
-machinery for the coding IDE itself (see agent_tools.py's long comments
-on _tk_worker_loop/_TkThreadBridge for just how much hard-won care that
-needs) — opening Chrome or Notepad has nothing to do with coding, so
+Deliberately decoupled from the coding IDE (a QML window on Friday's Qt
+GUI thread, see agent_tools._QtThreadBridge) — opening the Browser or To-do
+has nothing to do with coding, so
 this module runs its own small dedicated Tk thread purely to host pill
 and panel-frame widgets, started lazily the first time it's actually
 needed, entirely independent of whether Agent Mode (the code IDE) is on
@@ -35,7 +42,7 @@ at all. Treating the IDE itself as one more of these same top-level
 "panels" (so "minimize all" covers it too) is agent_tools.py's job, not
 this module's — it composes this manager with the IDE's own existing
 minimize_to_pill()/restore_from_pill(), since those already work and
-this module has no business reaching into the IDE's Tk thread itself.
+this module has no business reaching into the IDE's window itself.
 
 The real OS process launch and the win32 window-handle work (find /
 embed / minimize / restore / close a foreign window) are all behind
@@ -43,16 +50,12 @@ small pluggable backends so this whole thing is testable without a real
 Windows desktop or a real Chrome/Calculator to launch — see
 dev_tests/test_app_panels.py's Fake* classes.
 
-Notepad is a deliberate third category, as of this project's Task 44
-follow-up: not a real OS process at all. After the SetParent-based real-
-Notepad embedding path broke on a real Windows PC three separate times
-(see IDE_CAPABILITY_AUDIT.md Parts 7/8/10 for the whole saga, each one
-root-causing and fixing a *different* real bug in that path), it was
-retired outright in favor of CustomNotepadPanel below: a small, fully
-Friday-native Markdown-ish text editor with no foreign window in it at
-all. There is nothing left for a ctypes/SetParent bug to ever corrupt
-for Notepad again, by construction, since there's no real notepad.exe
-involved anywhere in the picture any more.
+Every app in KNOWN_APPS today is the third category, CUSTOM_PANEL_APPS:
+entirely Friday's own UI (QML windows on qt_panel_bridge, or Tk), no
+foreign process at all. Notepad was the first of these (after real
+notepad.exe embedding broke three times); it has since been replaced by
+the To-do panel (todo_panel/, tasks in todo_data.py) -- "open notepad"
+opens To-do.
 """
 import atexit
 import os
@@ -62,11 +65,11 @@ import time
 import tkinter as tk
 
 
-# ide.py's MinimizedPill is already a fully generic small pill-shaped
-# Toplevel (master, label, agent_host, circle_bottom, on_restore) with no
-# IDE-specific assumptions baked in anywhere -- reused as-is here instead
-# of duplicating the same canvas-drawing code a second time. Its color
-# palette (C) is reused for EmbeddedAppPanel below too, so a panel looks
+# ide.py's MinimizedPill (master, label, agent_host, circle_bottom,
+# on_restore, slot) -- a thread-safe handle onto the QML pill stack under
+# Friday's circle (friday_overlay/pills.py) -- is fully generic, so it's
+# reused as-is here; calling it from this module's own Tk thread is fine.
+# ide.py's color palette (C) is reused for EmbeddedAppPanel below too, so a panel looks
 # visually consistent with the rest of Friday's own UI.
 _IDE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ide")
 if _IDE_DIR not in sys.path:
@@ -75,14 +78,14 @@ import ide as _ide_module  # noqa: E402
 MinimizedPill = _ide_module.MinimizedPill
 C = _ide_module.C
 import panel_ui
-# Same spirit as MinimizedPill above -- ide.py's _ActiveGlowAnimator is
+# Same spirit as MinimizedPill above -- panel_glow.ActiveGlowAnimator is
 # already a fully generic pulsing-border-animation driver with no
 # IDE-specific assumptions baked in (it just needs a widget with
 # .after()/.winfo_exists() and a set_color(hex) callback), reused as-is
-# by both EmbeddedAppPanel and CustomNotepadPanel below for their own
+# by EmbeddedAppPanel below (and the Tk panels) for their own
 # "I'm Friday's current active/maximized panel" border pulse.
-_ActiveGlowAnimator = _ide_module._ActiveGlowAnimator
-_update_active_panel_glow = _ide_module._update_active_panel_glow
+from panel_glow import ActiveGlowAnimator as _ActiveGlowAnimator  # noqa: E402
+from panel_glow import update_active_panel_glow as _update_active_panel_glow  # noqa: E402
 
 
 KNOWN_APPS = {
@@ -101,30 +104,28 @@ KNOWN_APPS = {
         # Deliberately tight aliases: plain "code"/"coding" stay with the
         # model ("open code" usually means VS Code, which we don't
         # manage); Friday's own IDE answers to the names below.
-        # "editor" alone is deliberately NOT an alias here -- Notepad
-        # owns "editor"/"text editor" (its entry below).
+        # "editor" alone is deliberately NOT an alias here.
         "aliases": ("ide", "the ide", "friday ide", "fridays ide",
                     "code editor", "the code editor"),
     },
-    "chrome": {
-        "label": "Chrome",
-        "aliases": ("chrome", "google chrome", "browser", "web browser"),
-        # Used as a last-resort title-match fallback when a launched
-        # app's real window isn't owned by the process we actually
-        # spawned -- see the long comment on find_hwnd_for_launch below
-        # for why that happens on modern Windows for Calculator
-        # specifically. Chrome's own window process is reliable, so this
-        # mostly never gets used for it, but it's harmless to have.
-        "title_hint": "chrome",
+    "browser": {
+        "label": "Browser",
+        # Friday's own browser panel (friday_browser, QML + Qt WebEngine) --
+        # the one he researches in while the user watches, and where every
+        # web task runs. The Chrome panel was removed: "chrome" opens this.
+        "aliases": ("browser", "web browser", "the browser", "friday browser",
+                    "fridays browser", "friday's browser", "browser panel",
+                    "internet", "the internet", "web",
+                    "chrome", "google chrome", "chrome browser"),
     },
-    "notepad": {
-        "label": "Notepad",
-        "aliases": ("notepad", "note pad", "text editor", "notes"),
-    },
-    "calculator": {
-        "label": "Calculator",
-        "aliases": ("calculator", "calc"),
-        "title_hint": "calculator",
+    "todo": {
+        "label": "To-do",
+        # Friday's To-do panel (todo_panel, QML). It replaced Notepad, so
+        # "open notepad" / "my notes" land here too.
+        "aliases": ("todo", "to-do", "to do", "todo list", "to-do list", "to do list",
+                    "todos", "to-dos", "tasks", "my tasks", "task list", "tasks panel",
+                    "checklist", "reminders list",
+                    "notepad", "note pad", "notes", "my notes"),
     },
     "settings": {
         "label": "Settings",
@@ -153,29 +154,27 @@ KNOWN_APPS = {
 
 # Apps Friday actually embeds a *real OS window* for, inside his own
 # small panel frame (SetParent-based reparenting; see RealWindowBackend
-# below). Chrome is excluded by explicit user decision -- see this
-# module's docstring. Notepad is excluded too, as of Task 44's follow-up
-# -- it's CUSTOM_PANEL_APPS instead (see below), not a real window at
-# all any more.
-EMBEDDABLE_APPS = {"calculator"}
+# below). Empty since Calculator (its last member) was removed. The embedding path stays for any
+# future native app (the dev tests register a stand-in).
+EMBEDDABLE_APPS = set()
 
 # Apps that are entirely Friday's own native UI -- no real OS process,
 # no window handle, no SetParent reparenting, nothing for a win32/ctypes
-# bug to ever touch. See CustomNotepadPanel's own docstring for why
-# Notepad specifically moved here, and SettingsPanel's own (in
-# settings_panel.py) for why Settings is built the same way.
-CUSTOM_PANEL_APPS = {"notepad", "settings", "chat", "profile", "image_gen", "video_gen"}
+# bug to ever touch (see SettingsPanel's docstring for why).
+CUSTOM_PANEL_APPS = {"todo", "settings", "chat", "profile", "image_gen", "video_gen",
+                     "browser"}
 
 # Which fully-native panel class CUSTOM_PANEL_APPS maps each key to --
 # see _open_custom_panel below, which constructs whichever one `key`
 # resolves to with an identical call signature for all of them.
 _CUSTOM_PANEL_CLASSES = {
-    "notepad": None,    # filled in below, once CustomNotepadPanel is importable
+    "todo": None,       # filled in below, once TodoPanel is importable
     "settings": None,   # filled in below, once SettingsPanel is importable
     "chat": None,        # filled in below, once ChatPanel is importable
     "profile": None,     # filled in below, once ProfilePanel is importable
     "image_gen": None,   # filled in below, once ImageGenPanel is importable
     "video_gen": None,   # filled in below, once VideoGenPanel is importable
+    "browser": None,     # filled in below, once BrowserPanel is importable
 }
 
 
@@ -274,7 +273,7 @@ class EmbeddedAppPanel(tk.Toplevel):
             self, C, label, on_minimize, on_close, self.TITLEBAR_H, bp)
 
         # Pulsing "this is Friday's current active panel" border --
-        # see ide.py's _ActiveGlowAnimator docstring. Starts/stops from
+        # see panel_glow.ActiveGlowAnimator docstring. Starts/stops from
         # maximize_to()/move_to_slot() below (maximize_to() is the only
         # one of the two actually driven by agent_tools.py's unified
         # placement system now -- move_to_slot()/restore_default() are
@@ -361,7 +360,7 @@ class EmbeddedAppPanel(tk.Toplevel):
         """Tells this panel whether it's currently Friday's single
         active/maximized panel right now, so it can show (active) or
         stop showing (not active) the pulsing accent active-panel
-        border -- see ide.py's _ActiveGlowAnimator. Called from
+        border -- see panel_glow.ActiveGlowAnimator. Called from
         maximize_to()/move_to_slot()/restore_default() above (the
         places this panel becomes/stops being the maximized one), and
         from AppPanelManager when this panel is minimized or closed
@@ -427,20 +426,25 @@ class EmbeddedAppPanel(tk.Toplevel):
 
 # Custom panel implementations live in focused modules and are
 # re-exported here to preserve the public app_panels API.
-from notepad_panel import CustomNotepadPanel  # noqa: E402
+from todo_panel import TodoPanel  # noqa: E402  -- QML, on qt_panel_bridge
 
 from settings_panel import SettingsPanel  # noqa: E402
 
+from friday_chat import ChatPanel  # noqa: E402  -- QML, on qt_panel_bridge
+
+from friday_browser import BrowserPanel  # noqa: E402  -- QML + Qt WebEngine
+
 from conversation_panels import (  # noqa: E402
-    ChatPanel, ProfilePanel, ImageGenPanel, VideoGenPanel,
+    ProfilePanel, ImageGenPanel, VideoGenPanel,
 )
 
-_CUSTOM_PANEL_CLASSES["notepad"] = CustomNotepadPanel
+_CUSTOM_PANEL_CLASSES["todo"] = TodoPanel
 _CUSTOM_PANEL_CLASSES["settings"] = SettingsPanel
 _CUSTOM_PANEL_CLASSES["chat"] = ChatPanel
 _CUSTOM_PANEL_CLASSES["profile"] = ProfilePanel
 _CUSTOM_PANEL_CLASSES["image_gen"] = ImageGenPanel
 _CUSTOM_PANEL_CLASSES["video_gen"] = VideoGenPanel
+_CUSTOM_PANEL_CLASSES["browser"] = BrowserPanel
 
 
 class AppPanelManager:
@@ -462,23 +466,62 @@ class AppPanelManager:
         self._agent_host = agent_host
         self._panels = {}
         self._lock = threading.RLock()
+        # the theme the open Tk panels are painted in (see apply_theme)
+        self._theme_name = getattr(_ide_module, "active_theme", lambda: "grey")()
         self._root = None
         self._bridge = None
         self._thread = None
         # Registered once per instance so this manager's own background
         # Tk host thread (if _ensure_host() ever actually spins one up
-        # for a Calculator/Notepad panel) always gets a clean chance to
+        # for a Tk panel) always gets a clean chance to
         # stop before the process truly exits -- see shutdown()'s
         # docstring for exactly why this matters and can't just be left
         # to the daemon=True flag alone.
         atexit.register(self.shutdown)
 
     # ---------------------------------------------------------------
+    # Theme (Friday's circle -> Theme: grey / black / white)
+    # ---------------------------------------------------------------
+    def apply_theme(self, name):
+        """Restyle every open panel to `name`. QML panels (Settings, Chat)
+        re-read their palette (To-do too); Tk panels (Image/Video Generation,
+        embedded apps) are recoloured in place on the host thread, keeping
+        their text, cursor and size. ide.C is already switched by
+        friday_theme.set_theme, so panels opened later build in `name`.
+        Returns how many panels were restyled."""
+        import friday_theme
+        name = friday_theme.normalize(name)
+        old_name = getattr(self, "_theme_name", None) or friday_theme.DEFAULT
+        self._theme_name = name
+        themes = getattr(_ide_module, "THEMES", {})
+        old, new = themes.get(old_name, {}), themes.get(name, {})
+        with self._lock:
+            frames = [rec.get("frame") for rec in self._panels.values()
+                      if rec.get("frame") is not None]
+        count = 0
+        for frame in frames:
+            if callable(getattr(frame, "apply_theme", None)):
+                try:
+                    frame.apply_theme(name)          # QML: posts to Qt itself
+                    count += 1
+                except Exception:  # noqa: BLE001
+                    pass
+            elif self._bridge is not None and old and new and old_name != name:
+                def _retheme(frame=frame):
+                    friday_theme.retheme_tk(frame, old, new)
+                try:
+                    self._bridge.post(_retheme)
+                    count += 1
+                except Exception:  # noqa: BLE001
+                    pass
+        return count
+
+    # ---------------------------------------------------------------
     # Tk pill/panel-host lifecycle
     # ---------------------------------------------------------------
     def shutdown(self):
         """Stops this manager's own background Tk host thread, if one
-        was ever actually created (by opening Calculator/Notepad --
+        was ever actually created (by opening a Tk panel --
         see _ensure_host()). Harmless, idempotent no-op otherwise, and
         safe to call more than once.
 
@@ -493,7 +536,7 @@ class AppPanelManager:
         real entry point in agent_overlay.py quits) from hanging while
         it tries to finalize a thread that's still mid-call inside a C
         extension's event loop. Observed directly in testing: a plain
-        script that opened a Notepad panel and returned normally hung
+        script that opened a Tk panel and returned normally hung
         forever instead of exiting, until this method started being
         called. Telling the Tcl side itself to stop (root.quit(), which
         makes mainloop() return and lets the thread fall off the end of
@@ -653,7 +696,8 @@ class AppPanelManager:
         cx, bottom_y = origin
         offset = slot_index * MinimizedPill.STACK_STEP
         try:
-            self._bridge.call(lambda: pill.reposition((cx, bottom_y + offset)))
+            self._bridge.call(lambda: pill.reposition((cx, bottom_y + offset),
+                                                      slot=slot_index))
         except Exception:  # noqa: BLE001
             pass
 
@@ -668,7 +712,7 @@ class AppPanelManager:
         right color immediately rather than starting blank (see the
         pill-creation site in minimize() that applies rec["status"] to
         a freshly-built pill). No app_panels.py-managed panel
-        (Chrome/Notepad/Calculator) actually drives this today -- none
+        (Browser/To-do/Settings) actually drives this today -- none
         of them have a "paused/working/erroring" concept of their own
         yet -- this exists so a future one can use the same mechanism
         the IDE's own chat-driven tasks already do. Best-effort, never
@@ -742,9 +786,9 @@ class AppPanelManager:
         flagged "maximized" afterward (handled by the two callers, not
         here). Returns (True, None) on success or (False,
         reason) on failure. Dispatches to the named frame method for
-        anything with its own Friday-drawn frame (Notepad's
-        CustomNotepadPanel always; Calculator's EmbeddedAppPanel when
-        real SetParent embedding succeeded), or
+        anything with its own Friday-drawn frame (every custom panel, e.g.
+        To-do; an EmbeddedAppPanel when real SetParent embedding
+        succeeded), or
         RealWindowBackend.move_resize/bring_to_front directly against
         the real OS window for anything not framed that way (Chrome,
         always, or Calculator if it fell back to a plain window) -- the
@@ -896,6 +940,20 @@ class AppPanelManager:
                 pass
 
     def open(self, name, url=None, content=None):
+        if " ".join(str(name or "").lower().split()) in (
+                "permissions", "permission", "my permissions", "friday permissions",
+                "friday's permissions", "settings permissions", "permissions settings"):
+            # Settings -> Permissions (a page of Settings, not its own panel)
+            msg = self.open("settings")
+            rec = self._live_panels().get("settings")
+            if rec is not None and rec.get("frame") is not None:
+                try:
+                    self._bridge.call(
+                        lambda: rec["frame"].show_page("permissions"))
+                except Exception:  # noqa: BLE001
+                    pass
+                return "Opened Settings \u2192 Permissions."
+            return msg
         key = resolve_app_key(name)
         if key == "profile":
             # "open my profile" now lands inside Settings' Profile page
@@ -918,26 +976,43 @@ class AppPanelManager:
         with self._lock:
             existing = self._live_panels().get(key)
             if existing is not None:
-                if key == "chrome" and url:
+                if url and key not in CUSTOM_PANEL_APPS:
+                    # a native app that takes URLs (none today)
                     try:
                         self._launcher.launch(key, url=url)
                     except Exception as exc:  # noqa: BLE001
-                        return f"Couldn't open that in Chrome: {exc}"
-                    return f"Opened {url} in Chrome."
-                if key == "notepad" and content is not None:
+                        return f"Couldn't open that in {existing['label']}: {exc}"
+                    return f"Opened {url} in {existing['label']}."
+                if key == "browser" and (url or content):
+                    target = url or content
                     try:
-                        self._bridge.call(lambda: existing["frame"].new_tab(content=content))
+                        existing["frame"].open_url(target)
                     except Exception as exc:  # noqa: BLE001
-                        return f"Notepad is already open, but couldn't add a new tab: {exc}"
-                    return f"{existing['label']} is already open — added your text as a new tab."
+                        return f"Couldn't open that in the Browser: {exc}"
+                    if existing.get("minimized"):
+                        self._restore_one(key, existing)
+                    return f"Opened {target} in a new Browser tab."
+                added_note = ""
+                if key == "todo" and content:
+                    try:
+                        n = existing["frame"].add_text(content)
+                    except Exception as exc:  # noqa: BLE001
+                        return f"To-do is already open, but I couldn't add those tasks: {exc}"
+                    if n:
+                        added_note = f" Added {n} task{'s' if n != 1 else ''}."
                 if existing.get("minimized"):
                     msg = self._restore_one(key, existing)
-                    return f"{existing['label']} was already open (minimized) — {msg.lower()}"
+                    return (f"{existing['label']} was already open (minimized) — "
+                            f"{msg.lower()}{added_note}")
+                if added_note:
+                    return f"{existing['label']} is already open.{added_note}"
                 return f"{existing['label']} is already open."
 
             bounds, is_maximized, note = self._decide_placement(key)
 
             if key in CUSTOM_PANEL_APPS:
+                if key == "browser" and url:
+                    content = url           # the first tab opens it
                 return self._open_custom_panel(
                     key, content, bounds=bounds, is_maximized=is_maximized) + note
 
@@ -967,23 +1042,22 @@ class AppPanelManager:
         threading.Thread(target=self._discover_and_embed,
                           args=(key, proc, before_hwnds), daemon=True).start()
 
-        if key == "chrome" and url:
-            return f"Opened Chrome to {url}.{note}"
+        if url:
+            return f"Opened {label} to {url}.{note}"
         if key in EMBEDDABLE_APPS:
             return f"Opened {label} — it'll appear in its own small panel in a moment.{note}"
         return f"Opened {label} — it's now one of your open panels.{note}"
 
     def _open_custom_panel(self, key, content, bounds=None, is_maximized=False):
-        """Opens one of Friday's fully-native panels (Notepad, Settings)
+        """Opens one of Friday's fully-native panels (To-do, Settings)
         -- no real OS process, no window handle, nothing to discover
         asynchronously, so this builds the whole thing synchronously and
         returns once it's actually on screen, unlike the real-process
         path above which has to launch-then-wait. Every class in
         _CUSTOM_PANEL_CLASSES is built with the exact same call
-        signature (see CustomNotepadPanel/SettingsPanel's own
-        __init__), so this one dispatch works for all of them --
-        `content` is notepad-specific and simply ignored by any panel
-        class that doesn't use it.
+        signature (see TodoPanel/SettingsPanel's own __init__), so this
+        one dispatch works for all of them -- `content` becomes tasks in
+        To-do, a first tab in the Browser, and is ignored elsewhere.
         """
         self._ensure_host()
         corner = sum(1 for r in self._panels.values() if r.get("frame") is not None)
@@ -1013,6 +1087,8 @@ class AppPanelManager:
                   "placement_bounds": bounds}
         with self._lock:
             self._panels[key] = record
+        if content and key == "browser":
+            return f"Opened the Browser on {content}."
         if content:
             return (f"Opened {label} with your text in it — it's not saved to disk "
                      "yet, just say where to save it (e.g. \"save that as notes.txt "
@@ -1234,7 +1310,7 @@ class AppPanelManager:
         pill = self._bridge.call(lambda: MinimizedPill(
             self._root, label=rec["label"], agent_host=self._agent_host,
             circle_bottom=(cx, bottom_y + slot_offset),
-            on_restore=lambda k=key: self.restore(k)))
+            on_restore=lambda k=key: self.restore(k), slot=slot))
         rec["pill"] = pill
         rec["minimized"] = True
         # Apply whatever status was already recorded for this panel
@@ -1409,56 +1485,3 @@ class AppPanelManager:
         with self._lock:
             self._panels.pop(key, None)
         return f"Closed {rec['label']}."
-
-    # ---------------------------------------------------------------
-    # Basic content control
-    # ---------------------------------------------------------------
-    def type_text(self, which, text):
-        if (which or "").strip().lower() == "all":
-            return "Say which app you want me to type into."
-        matches = self._match(which)
-        if not matches:
-            return (f"No open app panel matches '{which}'. Here's what's "
-                     f"open:\n{self.list_panels()}")
-        if len(matches) > 1:
-            names = ", ".join(r["label"] for _, r in matches)
-            return (f"More than one open panel matches '{which}': {names}. "
-                     "Ask the user which one they mean.")
-        key, rec = matches[0]
-        if key != "notepad" or not rec.get("custom") or rec.get("frame") is None:
-            return (f"I can't type live into {rec['label']} yet — only "
-                     "Notepad supports that right now.")
-        try:
-            self._bridge.call(lambda: rec["frame"].type_text_into_active(text))
-            return f"Typed that into {rec['label']}."
-        except Exception as exc:  # noqa: BLE001
-            return f"Couldn't type into {rec['label']}: {exc}"
-
-    def save_file(self, which, path=None):
-        """Saves one of Friday's panels' real content to a real file on
-        disk -- only Notepad supports this right now (it's Friday's own
-        CustomNotepadPanel, writing a genuine file, not simulating
-        anything). If `path` is omitted, the active tab's own
-        already-known save path is reused (a plain Save), or otherwise
-        a sensible default location/filename is chosen automatically --
-        see CustomNotepadPanel.save_active_tab's own docstring.
-        """
-        matches = self._match(which)
-        if not matches:
-            return (f"No open app panel matches '{which}'. Here's what's "
-                     f"open:\n{self.list_panels()}")
-        if len(matches) > 1:
-            names = ", ".join(r["label"] for _, r in matches)
-            return (f"More than one open panel matches '{which}': {names}. "
-                     "Ask the user which one they mean before saving anything.")
-        key, rec = matches[0]
-        if not rec.get("custom") or rec.get("frame") is None:
-            return (f"{rec['label']} isn't something I can save to disk "
-                     "directly yet — only Notepad supports that right now.")
-        try:
-            ok, result = self._bridge.call(lambda: rec["frame"].save_active_tab(path))
-        except Exception as exc:  # noqa: BLE001
-            return f"Couldn't save {rec['label']}: {exc}"
-        if not ok:
-            return f"Couldn't save {rec['label']}: {result}"
-        return f"Saved {rec['label']}'s content to {result}."

@@ -4,11 +4,9 @@ status per entry. Chat-capable models are shared across tasks: entries
 best matched to a task are tried first, then other compatible models.
 Specialized services remain limited to the tasks they support.
 
-Split out into its own file for the same reason notepad_panel.py is its
-own file rather than living in app_panels.py (see that file's own
-docstring): it's a fully native CustomTkinter panel, conceptually distinct
-from the real-process-embedding machinery the rest of app_panels.py is
-about. Shared panel geometry and titlebar styling live in panel_ui.py.
+This fully native CustomTkinter panel is conceptually distinct from the
+real-process-embedding machinery in app_panels.py. Shared panel geometry
+and titlebar styling live in panel_ui.py.
 
 Data lives in settings_store.py (encrypted on disk, same mechanism as
 the rest of Friday's memory) and every green-check status shown here
@@ -31,16 +29,15 @@ import settings_store
 import settings_checks
 import provider_autodetect as pa
 
-# Same bootstrap notepad_panel.py and app_panels.py themselves already
-# do -- ide.py's color palette and pulsing-active-border animator are
-# already fully generic, reused as-is here instead of duplicated again.
+# Reuse the IDE's generic color palette and active-border animator rather
+# than duplicating those shared UI primitives.
 _IDE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ide")
 if _IDE_DIR not in sys.path:
     sys.path.insert(0, _IDE_DIR)
 import ide as _ide_module  # noqa: E402
 C = _ide_module.C
-_ActiveGlowAnimator = _ide_module._ActiveGlowAnimator
-_update_active_panel_glow = _ide_module._update_active_panel_glow
+from panel_glow import ActiveGlowAnimator as _ActiveGlowAnimator  # noqa: E402
+from panel_glow import update_active_panel_glow as _update_active_panel_glow  # noqa: E402
 import panel_ui
 import touchpad_scroll
 
@@ -538,9 +535,9 @@ class SettingsPanel(tk.Toplevel):
         sub.pack(side="top", fill="x", padx=bp)
         ctk.CTkLabel(
             sub, text=("Keys are masked. Check performs a real API call. "
-                       "IDE chat uses Coding; Friday chat uses Voice. "
-                       "Act Script uses its named faculties without "
-                       "cross-section fallback."),
+                       "Friday picks the best model for each step "
+                       "automatically and moves to the next best if one "
+                       "fails."),
             text_color=C["fg_dim"], font=("Segoe UI", 10), wraplength=560,
             justify="left").pack(side="left", padx=8, pady=6)
         # user-directed (F41): "Check all" belongs to the Keys page
@@ -2064,9 +2061,8 @@ class SettingsPanel(tk.Toplevel):
             pass
 
     # ---------------------------------------------------------------
-    # Panel-manager protocol: same methods/semantics as
-    # CustomNotepadPanel's own (see its docstring) -- withdraw/deiconify/
-    # destroy come from this native Tk Toplevel.
+    # Panel-manager protocol -- withdraw/deiconify/destroy come from this
+    # native Tk Toplevel.
     # ---------------------------------------------------------------
     def restore_default(self):
         x, y, w, h = self._default_geometry

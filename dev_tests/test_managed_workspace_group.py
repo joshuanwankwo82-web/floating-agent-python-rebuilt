@@ -19,7 +19,8 @@ else:
 
 
 @unittest.skipIf(agent_tools is None, "agent tools unavailable: %s" % _IMPORT_ERROR)
-@unittest.skipUnless(os.environ.get("DISPLAY"), "requires a Tk display")
+@unittest.skipUnless(os.environ.get("DISPLAY") or os.environ.get("QT_QPA_PLATFORM"),
+                     "requires a display")
 class ManagedWorkspaceGroup(unittest.TestCase):
     def setUp(self):
         self.started = False
@@ -72,26 +73,20 @@ class ManagedWorkspaceGroup(unittest.TestCase):
             agent_tools._run_on_main(app.minimize_to_pill)
         self.assertTrue(self._wait_for(lambda: agent_tools.is_panel_minimized("ide")),
                         [(app._workspace_hidden, app._pill is not None,
-                          app._geom_anim_job) for app in agent_tools._ide_apps])
+                          app._anim) for app in agent_tools._ide_apps])
         owner = agent_tools._workspace_pill_owner
         labels = getattr(getattr(owner, "_pill", None), "_group_labels", [])
         self.assertEqual(len(labels), 2)
         self.assertIn(os.path.basename(folder), labels)
         pill = owner._pill
-        self.assertEqual(agent_tools._run_on_main(
-            lambda: pill.canvas.itemcget(pill._pill_text, "text")), "2 IDE")
-        pill = owner._pill
-        agent_tools._run_on_main(pill._show_workspace_peek)
-        peek = agent_tools._run_on_main(lambda: pill._peek)
-        self.assertIsNotNone(peek)
-        self.assertEqual(agent_tools._run_on_main(
-            lambda: len(pill._peek_canvas.find_withtag("workspace-status-dot"))), 2)
-        self.assertLess(agent_tools._run_on_main(peek.winfo_width), 180)
+        # the shared pill (drawn in QML -- friday_overlay/pills.py) reads
+        # "2 IDE"; its hover peek lists both workspaces with a status dot each
+        self.assertEqual(pill.display_label, "2 IDE")
+        self.assertEqual(len(pill.group_colors()), 2)
         agent_tools._run_on_main(pill._on_click)
-        self.assertFalse(agent_tools._run_on_main(peek.winfo_exists))
 
         positions = agent_tools._run_on_main(lambda: [
-            (app.winfo_x(), app.winfo_width(), app._workspace_hidden)
+            (app.window_rect()[0], app.window_rect()[2], app._workspace_hidden)
             for app in agent_tools._ide_apps])
         self.assertEqual(len(positions), 2)
         self.assertTrue(all(not hidden for _, _, hidden in positions))
@@ -101,7 +96,7 @@ class ManagedWorkspaceGroup(unittest.TestCase):
         agent_tools._run_on_main(minimizing.minimize_to_pill)
         self.assertTrue(self._wait_for(lambda: minimizing._workspace_hidden))
         promoted_width = agent_tools._run_on_main(
-            lambda: agent_tools._ide_apps[1].winfo_width())
+            lambda: agent_tools._ide_apps[1].window_rect()[2])
         self.assertGreater(promoted_width, max(width for _, width, _ in positions))
 
         agent_tools._run_on_main(agent_tools._restore_workspace_group)
@@ -111,11 +106,13 @@ class ManagedWorkspaceGroup(unittest.TestCase):
         remaining_state = agent_tools._run_on_main(lambda: (
             agent_tools._ide_apps[0]._workspace_hidden,
             agent_tools._ide_apps[0]._pill,
-            agent_tools._ide_apps[0].winfo_width()))
+            agent_tools._ide_apps[0].window_rect()[2]))
         self.assertFalse(remaining_state[0])
         self.assertIsNone(remaining_state[1])
         self.assertGreater(remaining_state[2], max(width for _, width, _ in positions))
 
 
 if __name__ == "__main__":
-    unittest.main()
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from _qt_harness import run_unittest_in_worker
+    run_unittest_in_worker()

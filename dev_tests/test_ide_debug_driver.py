@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ide"))
 
-from quiet import debug_session  # noqa: E402
+from friday_ide.services import debug_session  # noqa: E402
 
 
 SAMPLE = "\n".join([

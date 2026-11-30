@@ -1,48 +1,31 @@
 """Regression test for browser_tools.py / the browser_* tool suite --
-real Playwright-backed browser automation added at the user's request so
-Friday can navigate real pages, read actual rendered content and console
-output, and fill in/click/submit forms (not just web_search's text
-snippets or ide_open_in_browser's "open it for a human to look at").
+which now drives Friday's visible Browser panel (friday_browser: QML on Qt
+WebEngine) instead of an invisible Playwright Chromium. The user and Friday
+share that window; Friday works in his own tab.
 
-Deliberately uses a local file:// fixture page, not a live network
-request -- a test that depends on a real website's exact markup/content
-staying the same forever is fragile and flaky; everything genuinely
-Playwright-specific (navigation, DOM reads, form interaction, console
-capture, JS evaluation, waiting, history) is fully exercised against a
-page this test controls completely.
+Uses local file:// fixture pages (no live website), and makes every tool
+call from a background thread -- the shape a real AIWorker tool call takes
+-- while the main thread runs the Qt event loop, as inside Friday.
 
 Covers:
-  A. Tool registration -- all 15 browser_* tools agree across
-     GEMINI_TOOLS/TOOL_FUNCTIONS/TOOL_SCHEMAS, and are NOT Agent-Mode-
-     gated (general-purpose, like web_search, not an ide_* tool).
-  B. browser_current_state() before any session exists.
-  C. Navigation, rendered-text read, raw-HTML read, and link listing
-     against the fixture page.
-  D. Form interaction: fill -> select_option -> click actually runs the
-     page's own JS and the result is readable afterward.
-  E. Console log capture: a deliberate console.error from the fixture
-     page is captured, and a fresh browser_navigate() clears the ring
-     buffer rather than accumulating forever across pages.
-  F. browser_evaluate() -- arbitrary JS executes and its return value
-     comes back correctly.
-  G. browser_wait_for() -- succeeds for an element that appears after a
-     real delay, and returns a clear (non-hanging, non-crashing) message
-     for one that never appears.
-  H. browser_go_back() -- real browser history navigation.
-  I. browser_screenshot() -- an actual non-empty PNG file lands on disk.
-  J. browser_close() then browser_navigate() again -- a closed session
-     cleanly starts a fresh one, not left broken.
-  K. Thread-affinity: every call above is made from a background thread
-     (not the test's main thread) -- the exact shape a real AIWorker
-     QThread tool call takes -- proving the dedicated single-thread
-     Playwright bridge actually works under that constraint, not just
-     when convenient.
-  L. Error handling: acting on a selector that doesn't exist on the page
-     returns a clean, readable error string -- it never raises out of
-     the tool function itself.
+  A. Tool registration -- all 16 browser_* tools (incl. browser_search)
+     agree across GEMINI_TOOLS/TOOL_FUNCTIONS/TOOL_SCHEMAS, aren't Agent-
+     Mode-gated, and are covered by the "browser" permission.
+  B. browser_current_state() before the panel exists.
+  C. Navigation (opens the panel, Friday's own tab), rendered-text read,
+     raw-HTML read, link listing.
+  D. Form interaction: fill -> select_option -> click runs the page's JS.
+  E. Console capture, cleared by a fresh browser_navigate.
+  F. browser_evaluate() -- expressions, functions, statement bodies.
+  G. browser_wait_for() -- success, and a clean message on timeout.
+  H. browser_press_key() -- a real key reaches the page; browser_go_back().
+  I. browser_screenshot() -- a real PNG of the page lands on disk.
+  J. browser_close() closes Friday's tab only; a new navigate reopens one.
+  K. The panel shows Friday's work: his tab is marked, the toolbar badge
+     is on, and the visit is in the history.
+  L. Errors come back as clean strings, never raised.
 
-Requires Playwright with the chromium browser installed:
-    pip install playwright && playwright install chromium
+Needs PySide6 with Qt WebEngine and a display (Xvfb works):
     python3 dev_tests/test_browser_tools.py
 """
 import os
@@ -51,9 +34,14 @@ import tempfile
 import threading
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+os.environ.setdefault("FRIDAY_MEMORY_PATH", tempfile.mkdtemp(prefix="friday-browser-tools-"))
+# containers without user namespaces can't run Chromium's sandbox
+os.environ.setdefault("QTWEBENGINE_DISABLE_SANDBOX", "1")
 
 import agent_tools as at  # noqa: E402
-import browser_tools as bt  # noqa: E402
+import browser_tools as bt  # noqa: E402,F401
+import permissions  # noqa: E402
+from friday_browser import control, history  # noqa: E402
 
 CHECKS = []
 
@@ -123,7 +111,7 @@ def _run_in_thread(fn, timeout=60):
 def part_a_tool_registration():
     print("\n--- Part A: tool registration ---")
     expected = {
-        "browser_navigate", "browser_click", "browser_fill",
+        "browser_navigate", "browser_search", "browser_click", "browser_fill",
         "browser_select_option", "browser_press_key", "browser_wait_for",
         "browser_read_text", "browser_get_html", "browser_get_links",
         "browser_evaluate", "browser_get_console_logs", "browser_screenshot",
@@ -133,26 +121,26 @@ def part_a_tool_registration():
     gemini_names = {f.__name__ for f in at.GEMINI_TOOLS}
     func_names = set(at.TOOL_FUNCTIONS.keys())
 
-    check("all 15 browser_* tools are in TOOL_SCHEMAS",
+    check("all 16 browser_* tools are in TOOL_SCHEMAS",
           expected.issubset(schema_names))
-    check("all 15 browser_* tools are in GEMINI_TOOLS",
+    check("all 16 browser_* tools are in GEMINI_TOOLS",
           expected.issubset(gemini_names))
-    check("all 15 browser_* tools are in TOOL_FUNCTIONS",
+    check("all 16 browser_* tools are in TOOL_FUNCTIONS",
           expected.issubset(func_names))
     check("the three registries agree exactly (no orphan tool anywhere)",
           schema_names == gemini_names == func_names)
     check("browser_* tools are general-purpose, NOT Agent-Mode-gated "
           "(same as web_search, unlike the ide_* tools)",
           expected.isdisjoint(at._AGENT_MODE_ONLY_TOOLS))
+    check("every browser_* tool is covered by the 'browser' permission",
+          all(permissions.permission_for_tool(n) == "browser" for n in expected))
 
 
 def part_b_initial_state():
     print("\n--- Part B: initial state, no session yet ---")
-    # Fresh worker so this doesn't depend on test ordering/leftover state.
-    bt._worker = bt._BrowserWorker()
     state = _run_in_thread(at.browser_current_state)
-    check("before any navigation, current_state says plainly there's no session",
-          "No browser session" in state)
+    check("before any navigation, current_state says plainly the panel isn't open",
+          "isn't open" in state)
 
 
 def part_c_to_l_everything_else(fixture_dir):
@@ -204,6 +192,10 @@ def part_c_to_l_everything_else(fixture_dir):
     title_result = _run_in_thread(lambda: at.browser_evaluate("document.title"))
     check("evaluate can read real page state (document.title)",
           "Page Two" in title_result)
+    fn_result = _run_in_thread(lambda: at.browser_evaluate("() => 6 * 7"))
+    check("evaluate calls a function expression", fn_result.strip() == "42")
+    body_result = _run_in_thread(lambda: at.browser_evaluate("var a = 20; return a + 22;"))
+    check("evaluate runs a statement body with return", body_result.strip() == "42")
 
     # -- back to page1 for the remaining checks that need its fixtures.
     _run_in_thread(lambda: at.browser_navigate(page1))
@@ -263,61 +255,136 @@ def part_c_to_l_everything_else(fixture_dir):
           bad_fill.startswith("Error"))
 
     # -- J: close, then a fresh navigate still works.
+    # -- K: the panel shows Friday's work.
+    st = _run_in_thread(control.state)
+    friday_tab = next((t for t in st["tabs"] if t["tabId"] == st["friday"]), None)
+    check("Friday works in his own tab, marked as his, and it's on screen",
+          friday_tab is not None and friday_tab["friday"] and st["current"] == st["friday"])
+    b = control.backend()
+    check("the toolbar's 'Friday is browsing' badge is on", b is not None and b.fridayActive)
+    check("Friday's visits are in the browser history",
+          any("page1.html" in e["url"] for e in history.entries()))
+
+    # -- the window is one of Friday's tracked panels (AppPanelManager), so
+    #    it gets a pill when minimized like every other panel.
+    rec = at._panel_manager._panels.get("browser")
+    check("browser_navigate opened it as Friday's tracked 'browser' panel",
+          rec is not None and rec.get("custom") is True)
+    check("...and the tools drive that very panel's window",
+          rec is not None and rec["frame"].backend is control.backend())
+    listing = _run_in_thread(at.list_open_apps)
+    check("list_open_apps names the Browser", "Browser" in listing)
+    _run_in_thread(lambda: at.minimize_app("browser"))
+    check("minimize_app('browser') minimizes it",
+          at._panel_manager._panels["browser"].get("minimized"))
+    # minimized mid-task: Friday keeps working without popping it back up
+    st_text = _run_in_thread(lambda: at.browser_evaluate("document.title"))
+    check("minimized by the user mid-task: Friday keeps working, panel stays down",
+          "Page Two" in st_text and at._panel_manager._panels["browser"].get("minimized"))
+    control._task["last"] = 0.0                     # ... a new task, later on
+    st_text = _run_in_thread(lambda: at.browser_evaluate("document.title"))
+    check("the next task's browser_* call brings the minimized panel up so the user can watch",
+          "Page Two" in st_text and not at._panel_manager._panels["browser"].get("minimized"))
+    msg = _run_in_thread(lambda: at.open_app("browser", url=page2))
+    check("open_app('browser', url=...) while open adds a tab with that page",
+          "new Browser tab" in msg)
+
+    # -- the IDE's Open in Browser / chat links go through this one entry
+    #    point -- a real new tab in the same real Browser window.
+    before = len(control.state()["tabs"])
+    msg = _run_in_thread(lambda: at.open_in_friday_browser(page1))
+    check("open_in_friday_browser (IDE/chat path) opens a new tab in the Browser panel",
+          "new Browser tab" in msg and len(control.state()["tabs"]) == before + 1)
+
+    # -- web_search runs in the hidden background browser even with a Tavily
+    #    key configured (Tavily is only the backup) and never touches the
+    #    visible panel's tabs; faked engine so no network is needed.
+    from friday_browser import background
+    real = (at._settings_tavily_key, at._tavily_search, background.search_web)
+    at._settings_tavily_key = lambda: "tvly-test"
+    at._tavily_search = lambda q, k: "TAVILY WAS USED"
+    background.search_web = lambda q: {"results": [{"title": "Result", "url": "https://r.example",
+                                                    "snippet": "s"}], "url": "", "blocked": False,
+                                       "engine": "background"}
+    tabs_before = len(control.state()["tabs"])
+    try:
+        out = _run_in_thread(lambda: at.web_search("anything"))
+        check("web_search runs in the background first, even with a Tavily key",
+              out.startswith("DuckDuckGo results") and "TAVILY" not in out)
+        check("...without opening a tab in the visible Browser", len(control.state()["tabs"]) == tabs_before)
+        background.search_web = lambda q: {"results": [], "url": "", "blocked": False, "engine": "background"}
+        out = _run_in_thread(lambda: at.web_search("anything"))
+        check("...and falls back to Tavily only when the background search finds nothing",
+              "TAVILY WAS USED" in out)
+    finally:
+        at._settings_tavily_key, at._tavily_search, background.search_web = real
+
+    # -- J: close Friday's tab; the panel stays; a new navigate reopens one.
     close_result = _run_in_thread(at.browser_close)
     check("close reports success", "closed" in close_result.lower())
     state_after_close = _run_in_thread(at.browser_current_state)
-    check("current_state reflects no session right after closing",
-          "No browser session" in state_after_close)
+    check("after closing, the panel is still open on the user's own tab",
+          "the user's tab" in state_after_close)
     renav_result = _run_in_thread(lambda: at.browser_navigate(page1))
-    check("a fresh navigate after close starts a brand new session cleanly",
+    check("a fresh navigate after close opens a new Friday tab cleanly",
           "Fixture Page" in renav_result)
+    st = _run_in_thread(control.state)
+    check("...and it is marked as Friday's", any(t["friday"] for t in st["tabs"]))
     _run_in_thread(at.browser_close)
+
+
+def _run_all(fixture_dir):
+    part_a_tool_registration()
+    part_b_initial_state()
+    part_c_to_l_everything_else(fixture_dir)
 
 
 def main():
     try:
-        from playwright.sync_api import sync_playwright
-    except ImportError:
-        print("Playwright isn't installed in this environment -- skipping "
-              "(pip install playwright && playwright install chromium).")
+        import friday_browser
+        if not friday_browser.initialize_web_engine():
+            raise ImportError(friday_browser.web_engine_error())
+        from PySide6.QtWidgets import QApplication
+    except ImportError as exc:
+        print(f"Qt WebEngine isn't available here -- skipping ({exc}).")
         return
-
-    part_a_tool_registration()
-    part_b_initial_state()
-
-    try:
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(
-                headless=True,
-                args=["--no-sandbox", "--disable-dev-shm-usage"],
-            )
-            browser.close()
-    except Exception as exc:  # noqa: BLE001
-        reason = str(exc).splitlines()[0].encode("ascii", "replace").decode("ascii")
-        print(f"Chromium isn't available in this environment -- skipping "
-              f"live browser checks: {reason}")
-        passed = sum(1 for _, ok in CHECKS if ok)
-        print(f"\n{passed}/{len(CHECKS)} non-browser checks passed")
-        if passed != len(CHECKS):
-            sys.exit(1)
-        return
+    app = QApplication.instance() or QApplication(sys.argv)
+    import qt_panel_bridge
+    qt_panel_bridge.get_dispatcher("test")        # created on the GUI thread
+    failure = {}
 
     with tempfile.TemporaryDirectory() as fixture_dir:
         with open(os.path.join(fixture_dir, "page1.html"), "w", encoding="utf-8") as f:
             f.write(FIXTURE_HTML)
         with open(os.path.join(fixture_dir, "page2.html"), "w", encoding="utf-8") as f:
             f.write(FIXTURE_PAGE2)
-        part_c_to_l_everything_else(fixture_dir)
+
+        def worker():
+            try:
+                _run_all(fixture_dir)
+            except Exception as exc:  # noqa: BLE001
+                import traceback
+                traceback.print_exc()
+                failure["error"] = exc
+            finally:
+                qt_panel_bridge.post(app.quit)
+
+        threading.Thread(target=worker, name="FakeAIWorker", daemon=True).start()
+        app.exec()
 
     total = len(CHECKS)
     passed = sum(1 for _, ok in CHECKS if ok)
     print(f"\n{passed}/{total} checks passed")
-    if passed != total:
+    if passed != total or failure:
         print("\nFailed checks:")
         for label, ok in CHECKS:
             if not ok:
                 print("  - " + label)
-        sys.exit(1)
+        sys.stdout.flush()
+        os._exit(1)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)       # skip Chromium's slow teardown
 
 
 if __name__ == "__main__":

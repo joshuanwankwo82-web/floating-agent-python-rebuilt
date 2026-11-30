@@ -24,11 +24,18 @@ class Message:
     content: str
     created_at: str = field(default_factory=timestamp)
     attachments: list[str] = field(default_factory=list)
+    # One dict per attached file: id, name, kind, mime, size, summary,
+    # thumb (small data: URI for images), path, imageCount, note. The file's
+    # CONTENTS (text, images) are stored separately by attachment id -- see
+    # storage.EncryptedChatStore.save_attachment.
+    files: list[dict] = field(default_factory=list)
 
     def wire(self) -> dict:
-        """A provider-neutral message. Attachments are filenames, NOT file contents."""
+        """A provider-neutral message. `files` describes attached files;
+        the backend adds their read contents as "payloads" before a reply."""
         return {"role": self.role, "content": self.content,
-                "attachments": list(self.attachments)}
+                "attachments": list(self.attachments),
+                "files": [dict(f) for f in self.files]}
 
 
 @dataclass
@@ -43,7 +50,8 @@ class Conversation:
         self.messages.append(message)
         self.updated_at = timestamp()
         if message.role == "user" and self.title == "New conversation":
-            source = " ".join(message.content.split()) or "A file reference"
+            source = (" ".join(message.content.split())
+                      or ", ".join(message.attachments) or "Attached files")
             self.title = source if len(source) <= 30 else source[:27].rsplit(" ", 1)[0] + "…"
 
 
@@ -81,7 +89,8 @@ def decode_state(data) -> tuple[list[Conversation], str | None]:
             created = item.get("created_at", timestamp())
             if not isinstance(created, str):
                 raise ValueError("Invalid timestamp")
-            messages.append(Message(item["role"], item["content"], created, attachments))
+            messages.append(Message(item["role"], item["content"], created, attachments,
+                                    _decode_files(item.get("files", []))))
         created, updated = raw.get("created_at", timestamp()), raw.get("updated_at", timestamp())
         if not isinstance(created, str) or not isinstance(updated, str):
             raise ValueError("Invalid timestamp")
@@ -90,6 +99,32 @@ def decode_state(data) -> tuple[list[Conversation], str | None]:
     if not isinstance(active, str) or active not in seen:
         active = conversations[0].id if conversations else None
     return conversations, active
+
+
+FILE_META_KEYS = {"id": str, "name": str, "kind": str, "mime": str, "size": int,
+                  "summary": str, "thumb": str, "path": str, "imageCount": int,
+                  "note": str,
+                  # images Chat generated on the Image Generation engine
+                  "origin": str, "prompt": str, "engine": str}
+
+
+def _decode_files(raw) -> list[dict]:
+    if not isinstance(raw, list):
+        raise ValueError("Invalid attached files")
+    files = []
+    for item in raw:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+            raise ValueError("Invalid attached file")
+        clean = {}
+        for key, kind in FILE_META_KEYS.items():
+            value = item.get(key)
+            if isinstance(value, kind) and not isinstance(value, bool):
+                clean[key] = value
+        thumb = clean.get("thumb", "")
+        if thumb and not thumb.startswith("data:image/"):
+            clean["thumb"] = ""
+        files.append(clean)
+    return files
 
 
 def demo_conversations() -> list[Conversation]:
@@ -117,11 +152,33 @@ def demo_conversations() -> list[Conversation]:
 
 
 def demo_reply(text: str, history: list[dict]) -> str:
-    """Sample responses only. This does not call a model, read files, or use the web."""
-    if history and history[-1].get("attachments"):
+    """Sample responses only. This does not call a model or use the web. Files
+    are read locally by the panel; the demo only describes what it found."""
+    last = history[-1] if history else {}
+    payloads = [p for p in (last.get("payloads") or []) if p]
+    if payloads:
+        lines = ["## I read your file" + ("s" if len(payloads) > 1 else "") + "\n"]
+        for p in payloads:
+            text = " ".join(line for line in (p.get("text") or "").splitlines()
+                            if not line.startswith(("--- ", "## ")))
+            text = " ".join(text.split())
+            words = len(text.split())
+            bits = [p.get("summary") or p.get("kind") or "file"]
+            if words:
+                bits.append(f"{words:,} words of text")
+            if p.get("images"):
+                bits.append(f"{len(p['images'])} image(s) for the model")
+            line = f"- **{p.get('name', 'file')}** \u2014 " + ", ".join(bits)
+            if text:
+                more = "\u2026" if len(text) > 140 else ""
+                line += "\n  \u201c" + text[:140] + more + "\u201d"
+            lines.append(line)
+        lines.append("\nThis is the local demo, so no model is answering. Inside "
+                     "Friday, the text and images above go to your Settings model.")
+        return "\n".join(lines)
+    if last.get("attachments"):
         return ("The file names are now part of this conversation.\n\n"
-                "This local demo doesn’t read or upload files. A custom reply handler "
-                "can add file processing when you connect your own backend.")
+                "Their contents weren\u2019t available to this demo reply.")
     lower = text.lower()
     if any(word in lower for word in ("plan", "day", "busy", "focus")):
         return ("## A little less, done well.\n\n"
@@ -150,6 +207,6 @@ def export_text(conversation: Conversation) -> str:
         lines.append("You" if message.role == "user" else "Friday")
         lines.append(message.content)
         if message.attachments:
-            lines.append("File references: " + ", ".join(message.attachments))
+            lines.append("Attached files: " + ", ".join(message.attachments))
         lines.append("")
     return "\n".join(lines)

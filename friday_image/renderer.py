@@ -37,6 +37,9 @@ class RenderedImage:
     elapsed_seconds: float
     size_bytes: int
     format: str
+    # Set when the provider couldn't do the asked-for size and Friday used
+    # the closest one it accepts (e.g. "1024×1024 -- the model's only size").
+    note: str = ""
 
 
 PALETTES = {

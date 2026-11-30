@@ -11,7 +11,7 @@ Requires a display (Tkinter): run with
 
 The IDE now gets a real, dedicated OS thread of its own running an
 uninterrupted native Tk mainloop() for as long as agent_mode_on() has it
-open (see agent_tools._TkThreadBridge's docstring) — this script's own
+open (see agent_tools._QtThreadBridge's docstring) — this script's own
 thread is never the one Tk belongs to, exactly like the real app (where
 the IDE's thread and Friday's own Qt main thread are two separate GUI-
 owning threads). Everything here accordingly goes through
@@ -100,7 +100,7 @@ def wait_until_editor_contains(name, text, timeout=3.0):
     content = ""
     while time.time() < deadline:
         content = on_ide_thread(
-            lambda: at._ide_app.editor.text.get("1.0", "end-1c")
+            lambda: at._ide_app.get_text("start", "end")
             if at._ide_app.current_buffer()
             and at._ide_app.current_buffer().get("name") == name
             else "")
@@ -134,7 +134,7 @@ def main():
     # 1. Baseline: agent mode starts off, only the 17 always-on tools show up.
     check("agent mode starts off", not at.is_agent_mode_on())
     active = {f.__name__ for f in at.get_active_gemini_tools()}
-    check("39 tools active while off (17 original + 7 new memory/task tools + 15 new general-purpose browser_* tools)", len(active) == 39)
+    check(f"57 tools active while off (got {len(active)})", len(active) == 57)
     check("agent_mode_on always available", "agent_mode_on" in active)
     check("ide_create_file hidden while off", "ide_create_file" not in active)
     check("ide_analyze_file_for_deletion hidden while off",
@@ -158,11 +158,7 @@ def main():
     time.sleep(0.1)
 
     active_on = {f.__name__ for f in at.get_active_gemini_tools()}
-    check("104 tools active while on (64 original + 12 new IDE tools + 7 new "
-          "memory/task tools + 2 new frontend-skill tools + 3 new Build "
-          "Protocol tools -- backend/storage skill fetch + build-status + "
-          "15 new general-purpose browser_* tools + 1 new ide_run_act_script tool)",
-          len(active_on) == 104)
+    check(f"128 tools active while on (got {len(active_on)})", len(active_on) == 128)
     check("ide_create_file visible while on", "ide_create_file" in active_on)
     check("ide_git_commit visible while on", "ide_git_commit" in active_on)
     check("ide_analyze_file_for_deletion visible while on",
@@ -212,7 +208,7 @@ def main():
             # still work right, independent of that newer feature.
             app.set_active_panel(False)
             app.set_friday_status(status, is_error)
-            return app.cget("highlightbackground") == getattr(app, expect_attr)
+            return app.status_border_color() == getattr(app, expect_attr)
         return on_ide_thread(_do)
 
     check("glow turns blue for listening",
@@ -548,34 +544,34 @@ def main():
     goto_msg = at.ide_goto_line(2)
     check("ide_goto_line succeeded", "line 2" in goto_msg)
     cursor_line = on_ide_thread(
-        lambda: at._ide_app.editor.text.index("insert").split(".")[0])
-    check("cursor actually moved to line 2", cursor_line == "2")
+        lambda: at._ide_app.cursor_line_col()[0])
+    check("cursor actually moved to line 2", cursor_line == 2)
 
     dup_msg = at.ide_editor_action("duplicate_line")
     check("ide_editor_action('duplicate_line') ran", "duplicate_line" in dup_msg)
     content_after_dup = on_ide_thread(
-        lambda: at._ide_app.editor.text.get("1.0", "end-1c"))
+        lambda: at._ide_app.get_text("start", "end"))
     check("duplicate_line actually duplicated the line",
           content_after_dup.count("beta") == 2)
 
     undo_msg = at.ide_undo()
     check("ide_undo succeeded", "Undid" in undo_msg)
     content_after_undo = on_ide_thread(
-        lambda: at._ide_app.editor.text.get("1.0", "end-1c"))
+        lambda: at._ide_app.get_text("start", "end"))
     check("undo actually removed the duplicated line",
           content_after_undo.count("beta") == 1)
 
     redo_msg = at.ide_redo()
     check("ide_redo succeeded", "Redid" in redo_msg)
     content_after_redo = on_ide_thread(
-        lambda: at._ide_app.editor.text.get("1.0", "end-1c"))
+        lambda: at._ide_app.get_text("start", "end"))
     check("redo brought the duplicated line back",
           content_after_redo.count("beta") == 2)
     at.ide_undo()  # back to the clean 3-line state for what follows
 
     select_msg = at.ide_editor_action("select_all")
     check("ide_editor_action('select_all') ran", "select_all" in select_msg)
-    has_sel = on_ide_thread(lambda: bool(at._ide_app.editor.text.tag_ranges("sel")))
+    has_sel = on_ide_thread(lambda: at._ide_app.has_selection())
     check("select_all actually created a selection", has_sel)
 
     bad_action_msg = at.ide_editor_action("not_a_real_action")
@@ -590,7 +586,7 @@ def main():
     check("ide_find_replace with replace_all reports success",
           "Replaced" in replace_msg)
     content_after_replace = on_ide_thread(
-        lambda: at._ide_app.editor.text.get("1.0", "end-1c"))
+        lambda: at._ide_app.get_text("start", "end"))
     check("find & replace actually changed the live buffer",
           "delta" in content_after_replace and "gamma" not in content_after_replace)
 
@@ -690,7 +686,7 @@ def main():
     # ide_open_file with a line number actually moves the cursor there.
     at.ide_open_file("deep_dive_a.txt", line=2)
     cursor_line = on_ide_thread(
-        lambda: int(at._ide_app.editor.text.index("insert").split(".")[0]))
+        lambda: int(at._ide_app.cursor_line_col()[0]))
     check("ide_open_file(line=2) moved the cursor to line 2", cursor_line == 2)
 
     missing_open_msg = at.ide_open_file("does_not_exist_at_all.xyz")
@@ -721,7 +717,7 @@ def main():
     at.ide_switch_tab("deep_dive_a.txt")
 
     def _type_unsaved_edit():
-        at._ide_app.editor.text.insert("end", "UNSAVED-LIVE-EDIT\n")
+        at._ide_app.insert_text(at="end", text="UNSAVED-LIVE-EDIT\n")
         # A raw, programmatic .insert() still fires the Text widget's
         # <<Modified>> event like a real keystroke would, but only on
         # Tk's idle loop a moment later (see save_file's own comment on
@@ -752,7 +748,7 @@ def main():
     at.ide_switch_tab("deep_dive_b.txt")
 
     def _type_second_unsaved_edit():
-        at._ide_app.editor.text.insert("end", "SECOND-UNSAVED-EDIT\n")
+        at._ide_app.insert_text(at="end", text="SECOND-UNSAVED-EDIT\n")
         at._ide_app.mark_dirty()
 
     on_ide_thread(_type_second_unsaved_edit)
@@ -771,7 +767,7 @@ def main():
         msg = at.ide_show_sidebar(view)
         check(f"ide_show_sidebar('{view}') reports success",
               f"showing {view}" in msg)
-        actual_mode = on_ide_thread(lambda: at._ide_app.sidebar.mode)
+        actual_mode = on_ide_thread(lambda: at._ide_app.sidebar_mode)
         is_visible = on_ide_thread(lambda: at._ide_app.sidebar_visible)
         check(f"ide_show_sidebar('{view}') actually set the live mode",
               actual_mode == view)
@@ -924,12 +920,41 @@ def main():
     check("_ide_app is None again", at._ide_app is None)
     check("get_ide_pid() is None again", at.get_ide_pid() is None)
     active_after = {f.__name__ for f in at.get_active_gemini_tools()}
-    check("back to 39 tools after closing (17 original + 7 new memory/task tools + 15 new general-purpose browser_* tools)", len(active_after) == 39)
+    check(f"back to 57 tools after closing (got {len(active_after)})", len(active_after) == 57)
 
     n_fail = sum(1 for _, ok in CHECKS if not ok)
     print(f"\n{len(CHECKS) - n_fail}/{len(CHECKS)} checks passed")
     sys.exit(1 if n_fail else 0)
 
 
+def _run_with_qt_loop():
+    """The QML IDE lives on Friday's Qt GUI thread: run the event loop on
+    the main thread (like the real app) and drive the tools from a worker."""
+    os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
+    import qt_panel_bridge
+    qt_panel_bridge.prepare_qt_libraries()
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication(sys.argv[:1])
+    app.setQuitOnLastWindowClosed(False)
+    code = {"rc": 1}
+
+    def body():
+        try:
+            main()
+            code["rc"] = 0
+        except SystemExit as exc:
+            code["rc"] = int(exc.code or 0)
+        except BaseException:  # noqa: BLE001
+            import traceback
+            traceback.print_exc()
+        finally:
+            qt_panel_bridge.post(app.quit)
+
+    threading.Thread(target=body, daemon=True).start()
+    app.exec()
+    sys.stdout.flush()
+    os._exit(code["rc"])
+
+
 if __name__ == "__main__":
-    main()
+    _run_with_qt_loop()

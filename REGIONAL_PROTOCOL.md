@@ -1,40 +1,50 @@
-# Regional Protocol — What Each Region Does, and the Law It Obeys
+# Regional Protocol — What Each Step Does, and the Law It Obeys
 
-This document is the binding contract for Friday's brain. A **Region** is
-one faculty row-group in the Settings panel (`settings_store.FACULTIES`).
-Everything below is written from the code as it stands — `act_script.py`'s
-`ROLE_FACULTY`, `region_pool`, the Sequential/Debate/Fan-Out pipelines,
-`agent_overlay.py`'s run loop, and the panel's own store. If the code and
-this document ever disagree, the code is wrong and gets fixed to match —
-unless the code change was deliberate, in which case this file gets updated
-in the same change.
+This document is the binding contract for Friday's brain. Since
+follow-up 31 a **Region** is a *step role* — Voice (chat), Thinking,
+Planning, Coding, Verify, Review, Text Generation — not a Settings row.
+The user no longer assigns models to jobs: every chat model added in
+Settings → Keys & Connect sits in one pool, and `model_router.py` picks
+the best fit for each step. The service rows (Research, Embedding, Image,
+Video, Audio, Transcription) are still real Settings rows. Everything
+below is written from the code as it stands — `model_router.py`,
+`act_script.py`'s `region_pool`/`next_provider`/`call_model`, the
+Sequential/Debate/Fan-Out pipelines, `agent_overlay.py`'s run loop, and
+the panel's own store. If the code and this document ever disagree, the
+code is wrong and gets fixed to match — unless the code change was
+deliberate, in which case this file gets updated in the same change.
 
 ---
 
-## Part I — The Seven Laws That Bind Every Region
+## Part I — The Seven Laws That Bind Every Step
 
-### Law 1 — The Settings-Only Credential Law
-The Settings panel is the **only** place Friday reads API keys from.
-`GEMINI_API_KEY` / `GROQ_API_KEY` / `MISTRAL_API_KEY` environment
-variables are never consulted for chat, the IDE, Act Script, or the
-circle. `.env` may still feed *non-model* conveniences (Tavily research
-seed, embedding seeds) — never model access.
+### Law 1 — The Settings-Only Law
+Settings → Keys & Connect is the **only** source of models and API keys.
+There is no `.env` file, no environment-variable key (chat, Tavily or
+embeddings) and no built-in model name anywhere — each call uses the
+Settings entry's own key and its own model, never a substitute.
 
-### Law 2 — The Own-Pool Law (no fallback)
-Every Region draws **exclusively from its own Settings entries**
-(`act_script.region_pool(role) = only that region's pool`). No Region may
-borrow another Region's models, and no Region may silently inherit
-Thinking's or Coding's pool. A Region with nothing of its own is simply
-unpowered — and must say so (Law 3).
+### Law 2 — The Router Law (one pool, best fit per step)
+Every step draws from **one pool: every callable chat model in
+Settings**, whichever storage bucket it was saved in
+(`act_script.region_pool(role)`). `model_router.rank` orders that pool
+for the step: (1) capability — chat models only, vision models when
+images are attached, context length when known; (2) score —
+`model_rank` standing, measured beating estimated; (3) health — the last
+Check and this session's recent failures; (4) balanced cost/speed per
+profile — *fast* for classify and chat replies, *strongest* for
+thinking, planning, verify and review, *coding* (strong + tool calling)
+for IDE work, *writing* for drafting; (5) independence (Law 6).
+Scripts and pipelines name a role, never a model.
 
-### Law 3 — The Honest-Stop Law
-Before any pipeline spends a single call, it checks that every Region it
-needs actually has a model. Missing Regions produce an **honest upfront
-refusal naming exactly the Regions to fill** (e.g. *"Act Script
-(Sequential) can't run yet: no model is configured under Settings for:
-Coding, Planning, Review, Verify. Add a model under each of those
-regions in the Settings panel, then try again."*), never a confusing
-failure four calls deep, and never a silent substitution.
+### Law 3 — The Honest-Fallback Law
+When a model fails, Friday moves on to the **next best model in the
+pool** and leaves a short note in the progress messages (*"Gemini Flash
+didn't answer (rate limit) — switched to GPT-OSS"*): an IDE progress
+line, or the Chat panel's status line. When no model is configured at
+all, the run stops **before any call** with *"add a model in Settings →
+Keys & Connect"*. When every model fails, the user sees what each one
+said.
 
 ### Law 4 — The Evidence Law
 Acceptance is judged from **real, host-gathered ground truth** (actual
@@ -42,17 +52,21 @@ file contents, actual tool exit codes), never from a model's claim that
 the work is done. A model's confident prose is *never* evidence.
 
 ### Law 5 — The Rotation Law
-Calls round-robin **within a Region's own pool** (`next_provider`). A
-Region with two models of its own rotates between them; a Region with
-one always gets that one. Rotation never crosses Regional borders.
+`next_provider(role, after, exclude)` returns the best model for the step
+that is not excluded and, where possible, not `after` (the previous
+holder), so repeated steps — e.g. a Sequential run's per-step coder —
+alternate between the strongest models instead of hammering one.
 
 ### Law 6 — The Separation Law (a Producer Never Judges Its Own Work)
 No model may evaluate output it produced. This is enforced
-*structurally*, by the scheduler, not by politeness in a prompt:
-Review runs from its own Region; Debate's Critic and Adjudicator
-explicitly exclude the Author's provider (and each other) for the round;
-a Sequential run excludes the last coder from the Reviewer slot when the
-pools allow it.
+*structurally*, by the scheduler, not by politeness in a prompt: the
+Reviewer slot excludes every model that produced a step; Debate's Critic
+and Adjudicator exclude the Author's provider (and each other) for the
+round; Fan-Out's aggregator and reviewer exclude the workers. When there
+are too few models to honor that, the step still runs and the run says
+so plainly — and with **only one model**, every Act Script run opens
+with *"Only one model is set up in Settings, so the same model reviews
+its own work — reviews aren't independent."*
 
 ### Law 7 — The Secrecy Law
 Credentials are stored encrypted, displayed masked, and **never echoed
@@ -61,7 +75,11 @@ about a key says its *name/label*, never its value.
 
 ---
 
-## Part II — The Regions, One by One
+## Part II — The Steps (and Service Rows), One by One
+
+Steps 1–7 are roles the router fills from the one shared pool; "the row"
+below means *the step*, and "empty pool" means *no chat model in Settings
+at all*. Rows 8–13 are real Settings service rows.
 
 ### 1. Voice
 **What the Settings row powers:** the floating circle's own chat — spoken
@@ -103,7 +121,7 @@ message (small talk vs multi-step build).
 - SHALL classify honestly — never escalate small talk into a build.
 - SHALL NOT write code, touch files, or report results itself.
 
-**Fail mode:** empty pool ⇒ the pipeline stops upfront, naming Thinking.
+**Fail mode:** empty pool ⇒ the pipeline stops upfront with the Settings → Keys & Connect message.
 
 ### 3. Planning
 **What the row powers:** the step table.
@@ -121,7 +139,7 @@ order.
   judgment of real evidence.
 - SHALL NOT write files or execute anything itself.
 
-**Fail mode:** empty pool ⇒ named upfront stop.
+**Fail mode:** empty pool ⇒ upfront Settings → Keys & Connect stop.
 
 ### 4. Coding
 **What the row powers:** the per-step builder — and the IDE chat's own
@@ -139,10 +157,10 @@ not prose.
   exactly one attempt, fed the real failure text — never a silent loop.
 - SHALL NOT judge its own step (Verify judges), and SHALL NOT be the
   final Reviewer of the run it coded.
-- SHALL serve ordinary IDE chat directly through its own pool (the fast
+- SHALL serve ordinary IDE chat directly through the shared pool (the fast
   path), with the strict IDE-only tool allow-list.
 
-**Fail mode:** empty pool ⇒ named upfront stop; zero-write with no
+**Fail mode:** empty pool ⇒ upfront Settings → Keys & Connect stop; zero-write with no
 declaration ⇒ step failure before any verify call.
 
 ### 5. Verify  *(the newest Region)*
@@ -163,11 +181,11 @@ against *this* step's own description, citing one evidence sentence.
   step **before** Verify is consulted — those are tool-recorded facts,
   not judgments.
 - SHALL re-verify a step after its one fix-forward, on the freshly
-  re-gathered evidence — exactly one retry, in the same Region.
+  re-gathered evidence — exactly one retry, in the same step.
 - SHALL NOT write files, execute commands, or propose fixes itself —
   it is a judge, not a builder.
 
-**Fail mode:** empty pool ⇒ named upfront stop (Sequential refuses to
+**Fail mode:** empty pool ⇒ upfront Settings → Keys & Connect stop (Sequential refuses to
 run at all); transport failure ⇒ the step fails honestly.
 
 ### 6. Review
@@ -193,7 +211,7 @@ with a short report.
   may not be overruled by a code shortcut, and consequently it must be
   faithful to evidence, not to optimism.
 
-**Fail mode:** empty pool ⇒ named upfront stop; unparseable verdict ⇒
+**Fail mode:** empty pool ⇒ upfront Settings → Keys & Connect stop; unparseable verdict ⇒
 honest neutral result, never a forced pass.
 
 ### 7. Text Generation
@@ -207,7 +225,7 @@ issue and either fixing or explicitly declining every MAJOR one.
 - SHALL revise against the Critic's real bullet points, never "improve"
   in the abstract.
 - SHALL respect Law 6: it never critiques its own draft — the Critic
-  comes from Review's Region and excludes the Author's provider.
+  is a strong-profile pick that excludes the Author's provider.
 - SHALL NOT judge its own revision (the Adjudicator does) and SHALL NOT
   loop — the round cap and the Adjudicator's DONE verdict bound it.
 
@@ -266,34 +284,37 @@ keywords invented on the fly.
 
 ## Part III — Who May Run What (Eligibility, Up Front)
 
-| Pipeline | Required Regions (checked before any call) |
-|---|---|
-| Sequential Rotation | Thinking, Planning, Coding, **Verify**, Review |
-| Fan-Out | Thinking, Review, (Coding/Text Generation per task) |
-| Debate | Thinking, Text Generation (Author), Review (Critic + Adjudicator) |
-| IDE chat fast loop | Coding (builtin-kind for tools) |
-| Circle chat | Voice (builtin-kind for tools) |
+| Pipeline / surface | Needs | Profiles used |
+|---|---|---|
+| Sequential Rotation | ≥ 1 chat model (≥ 2 for an independent review) | strong (Thinking, Planning, Verify, Review), coding (steps) |
+| Fan-Out | ≥ 1 chat model (≥ 2 for independent workers) | strong |
+| Debate | ≥ 1 chat model (≥ 3 for a fully independent critic and adjudicator) | strong, writing (Author) |
+| Classify (which pipeline) | ≥ 1 chat model | fast |
+| IDE chat fast loop | ≥ 1 chat model | coding |
+| Circle and Chat panel | ≥ 1 chat model | fast (vision when images are attached) |
 
-A pipeline that can't run stops with the named-region message **before
-a single call is spent** — that is the product of Law 2 and Law 3
-together: own pools only, honest about absence.
+With no chat model in Settings, every pipeline stops with the
+"add a model in Settings → Keys & Connect" message **before a single call
+is spent**.
 
 ## Part IV — The Scheduler's Two Structural Guarantees
 
-1. **Rotation stays home.** `next_provider(role, after, exclude={...})`
-   cycles within the region's own pool; exclusions are honored for the
-   separation rules below. There is no code path that crosses pools.
-2. **Separation is scheduling, not policy.** The last coder of a run is
-   structurally excluded from its Reviewer slot; Debate's round Critic
-   excludes the Author and the Adjudicator by provider id. When two
-   pools genuinely contain one shared provider, separation degrades to
-   role/context rather than silently breaking.
+1. **One pool, ranked per step.** `region_pool(role)` is every callable
+   chat model in Settings, ranked by `model_router`; `call_model` tries
+   the chosen model first, then the rest in rank order, each with its own
+   model only, noting each switch in the progress messages.
+2. **Separation is scheduling, not policy.** Producers are excluded from
+   the Reviewer slot by provider id; Debate's round Critic excludes the
+   Author and the Adjudicator. When the pool is too small, separation
+   degrades visibly (the run header and a progress note say so) rather
+   than silently breaking.
 
 ---
 
-*This protocol is enforced by `act_script.py`, `agent_overlay.py`,
+*This protocol is enforced by `model_router.py`, `act_script.py`, `agent_overlay.py`,
 `settings_store.py`, `settings_panel.py`, and named in the batteries
-(`test_act_script.py` pool/rotation/verify pins, `test_instant_panel_open.py`,
+(`test_act_script.py` pool/rotation/verify pins, `test_model_router.py`,
+`test_instant_panel_open.py`,
 `test_settings_panel.py`, `test_settings_panel_calls_work.py`). Behavior
 that drifts from this file without updating it is a bug twice: once in
 code, once in the record.*

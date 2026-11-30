@@ -34,7 +34,8 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import agent_tools as at  # noqa: E402
-import act_script  # noqa: E402
+import act_script
+import model_router  # noqa: E402
 import memory  # noqa: E402
 import settings_store  # noqa: E402
 
@@ -109,7 +110,45 @@ def install_stub_providers(behavior, thinking_ids=("gemini", "groq", "mistral"),
         for e in entries:
             dispatch[e["check_kind"]] = factory(e["id"])
     act_script._DISPATCH = dispatch or {k: factory(k) for k in kinds}
+    _route_harness_through(factory)
     return call_log
+
+
+def _route_harness_through(factory):
+    """AIWorker turns run through the harness (Follow-up 33), which talks
+    to models via harness.adapters.for_entry -- route those calls into
+    the same stub behavior table, named by each entry's own id."""
+    from harness import adapters as _ha
+
+    class _StubAdapter(_ha.BaseAdapter):
+        dialect = "stub"
+
+        def complete(self, system, history, specs, text_mode=False, stop_check=None,
+                     tools_off=False):
+            user = next((i.content for i in reversed(history.items) if i.kind != "step"), "")
+            try:
+                text = factory(self.entry.get("id"))(self.entry, system, str(user),
+                                                     self.entry.get("model"))
+            except AssertionError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                raise _ha.ProviderError("other", str(exc)) from None
+            return _ha.ModelReply(text=text or "")
+
+    import types
+    from harness import loop as _hl
+
+    class _LoopAdapters(types.ModuleType):
+        """harness.loop's view of `adapters`: everything real except
+        for_entry. act_script's own dispatch (simple_completion) keeps
+        the real adapters, so its HTTP checks stay real."""
+
+        def __getattr__(self, name):
+            return getattr(_ha, name)
+
+    view = _LoopAdapters("harness.adapters(loop view)")
+    view.for_entry = lambda entry, *a, **k: _StubAdapter(entry)
+    _hl.adapters = view
 
 
 def main():
@@ -142,30 +181,23 @@ def main():
     check("next_provider() falls back (degraded=True) only when exclude covers literally everyone",
           p4 == "groq" and d4 is True)
 
-    # ---- Part A2: task-preferred ordering with shared model fallback -----
+    # ---- Part A2: automatic routing -- buckets mean nothing, roles rank ----
     install_stub_providers(
         [], thinking_ids=("gemini", "groq"),
         extra_faculties={
             "Coding": [_stub_entry("custom-coder", "generic_http",
                                     base_url="https://api.example.com/v1")],
-            "Planning": [],  # deliberately empty: honest "not configured"
+            "Planning": [],
             "Verify": [],
             "Review": [],
         },
     )
-    check("a task with no directly preferred model falls back to all "
-          "compatible connected models",
-          act_script.available_providers("planning") ==
-          ["gemini", "groq", "custom-coder"])
-    check("a task's formerly matched entries are tried before other "
-          "connected models",
-          act_script.available_providers("coding") ==
+    check("every role sees the same models, whichever bucket they were saved in",
+          sorted(act_script.available_providers("planning")) ==
+          sorted(act_script.available_providers("voice")) ==
           ["custom-coder", "gemini", "groq"])
-    check("all tasks can use the same compatible model connections",
-          act_script.available_providers("thinking") ==
-          ["gemini", "groq", "custom-coder"] and
-          act_script.available_providers("voice") ==
-          ["gemini", "groq", "custom-coder"])
+    check("the coding role ranks a code model first (router, not the Coding bucket)",
+          act_script.available_providers("coding")[0] == "custom-coder")
     install_stub_providers(
         [], thinking_ids=("gemini", "groq"),
         extra_faculties={
@@ -173,12 +205,12 @@ def main():
                        _stub_entry("custom-coder-2", "generic_http")],
         },
     )
-    check("additional connected models join the shared task pool",
-          act_script.available_providers("coding") ==
-          ["custom-coder", "custom-coder-2", "gemini", "groq"])
+    check("additional connected models join the one shared pool",
+          set(act_script.available_providers("coding")) ==
+          {"custom-coder", "custom-coder-2", "gemini", "groq"})
     nxt, deg = act_script.next_provider("coding", after="custom-coder")
-    check("next_provider() rotates correctly within the shared pool",
-          nxt == "custom-coder-2" and not deg)
+    check("next_provider() moves to the next best model, not the same one",
+          nxt != "custom-coder" and nxt is not None and not deg)
     check("provider_label() shows a custom entry's own display name, not its raw id",
           act_script.provider_label("coding", "custom-coder") == "Custom-Coder")
     check("provider_label() falls back to the raw id for an unknown/removed entry",
@@ -243,9 +275,14 @@ def main():
 
     act_script._DISPATCH = dict(act_script._DISPATCH)
     act_script._DISPATCH["gemini"] = _fails_once_then_succeeds
+    model_router.reset_health()
     result = act_script.call_model("thinking", "gemini", "sys", "usr")
-    check("call_model() falls back to the provider's own known fallback models on failure",
-          result.ok and result.model in act_script.GEMINI_FALLBACK_MODELS)
+    check("call_model() never substitutes a built-in model name: with one "
+          "model whose own model fails, it fails honestly",
+          result.ok is False and "gemini-model" not in (result.model or "")
+          and not hasattr(act_script, "GEMINI_FALLBACK_MODELS")
+          and not hasattr(act_script, "_BUILTIN_FALLBACK_MODELS"))
+    model_router.reset_health()
 
     install_stub_providers([], thinking_ids=("gemini", "groq"))
     fallback_calls = []
@@ -270,7 +307,7 @@ def main():
     result2 = act_script.call_model("thinking", "gemini", "sys", "usr")
     check("call_model() reports cleanly (not raising) when the provider isn't "
           "in the shared pool",
-          result2.ok is False and "isn't a configured chat model" in result2.error)
+          result2.ok is False and "Keys & Connect" in result2.error)
 
     # ---- Part C: JSON / file-block extraction ---------------------------
     check("_extract_json() handles plain JSON", act_script._extract_json('{"a": 1}') == {"a": 1})
@@ -530,7 +567,8 @@ def main():
                               parent=None, ide_scoped=True)
         worker._load_memory_context = lambda: None
         worker._load_environment_context = lambda: None
-        worker._attempt_settings_entry = lambda entry: (True, "fast IDE reply", None)
+        install_stub_providers([("", lambda *a: "fast IDE reply")], thinking_ids=(),
+                               extra_faculties={"Coding": [_stub_entry("fast", "groq")]})
         original_act_script = act_script.run_act_script
         act_script.run_act_script = lambda *args, **kwargs: (_ for _ in ()).throw(
             AssertionError("ordinary IDE chat must not invoke ACT Script"))
@@ -582,58 +620,35 @@ def main():
           bool(other_calls2) and all(c["provider"] == "shared-model"
                                      for c in other_calls2))
 
-    # ---- Part F5: AIWorker._try_voice_extras() -- the circle's own last- --
-    # resort tier for extra models added specifically under Settings ->
-    # Voice (see agent_overlay.py's AIWorker._try_voice_extras).
+    # ---- Part F5: the harness plan's last-resort models ------------------
+    # (_try_voice_extras was folded into AIWorker._harness_plan in
+    # Follow-up 33: every runnable Settings model is in ONE ranked plan.)
     try:
         install_stub_providers([], thinking_ids=())
         worker3 = ov.AIWorker("hello", parent=None)
-        ok3, text3, err3 = worker3._try_voice_extras()
-        check("_try_voice_extras() is a clean no-op (not an error) when Voice "
-              "has nothing extra configured at all",
-              ok3 is False and text3 is None and err3 is None)
+        check("the plan is empty (not an error) when nothing is configured at all",
+              worker3._harness_plan() == [])
 
         def voice_extra_reply(provider, system, user, model):
             return "a real reply from the user's own extra Voice model"
 
         install_stub_providers(
-            [("", voice_extra_reply)],  # matches any system prompt
-            thinking_ids=(),
-            extra_faculties={
-                "Voice": [_stub_entry("my-extra-key", "generic_http",
-                                       api_key="sk-not-one-of-the-builtins",
-                                       base_url="https://api.example.com/v1")],
-            },
-        )
-        worker4 = ov.AIWorker("hello", parent=None)
-        ok4, text4, err4 = worker4._try_voice_extras()
-        check("_try_voice_extras() really calls a genuinely extra Voice model "
-              "and returns its reply",
-              ok4 is True and text4 == "a real reply from the user's own extra Voice model")
-
-        # And it must be skipped as "nothing extra" when the only Voice
-        # entry configured carries a key that run() already attempted
-        # this reply (a second entry for the same credential is not a
-        # genuinely extra model). _attempted_api_keys is the real
-        # mechanism run() populates as it tries panel entries.
-        install_stub_providers(
             [], thinking_ids=(),
             extra_faculties={
-                "Voice": [_stub_entry("gemini", "gemini", api_key="same-key-as-voice-entry")],
+                "Voice": [_stub_entry("gemini", "gemini", api_key="same-key-as-voice-entry"),
+                          _stub_entry("gemini-dup", "gemini", api_key="same-key-as-voice-entry",
+                                      model="gemini-model")],
             },
         )
         worker5 = ov.AIWorker("hello", parent=None)
-        worker5._attempted_api_keys.add("same-key-as-voice-entry")
-        ok5, text5, err5 = worker5._try_voice_extras()
-        check("_try_voice_extras() correctly ignores a Voice entry that's just "
-              "a duplicate of a key already attempted this run",
-              ok5 is False and text5 is None and err5 is None)
+        plan5 = worker5._harness_plan()
+        check("a second entry for the same credential+model is not a genuinely "
+              "extra model -- the plan dials it once",
+              len([e for e in plan5 if e.get("api_key") == "same-key-as-voice-entry"]) == 1)
 
-        # When MORE THAN ONE extra model fails, the report must name
-        # every one of them with its own real error -- merely surfacing
-        # the LAST failure (the old behavior) hid two-thirds of the
-        # story (e.g. "GLM failed with X; Kimi failed with Y" never
-        # reached the user at all).
+        # When MORE THAN ONE model fails, the report must name every one
+        # of them with its own real error -- merely surfacing the LAST
+        # failure hid two-thirds of the story.
         def always_fails(provider, system, user, model):
             raise RuntimeError(f"provider {provider} says: out of balance")
 
@@ -649,14 +664,15 @@ def main():
             },
         )
         worker6e = ov.AIWorker("hello", parent=None)
-        ok6, text6, err6 = worker6e._try_voice_extras()
-        check("two failing extras -> the failure report names BOTH models",
-              ok6 is False and text6 is None and err6 is not None
-              and "GLM" in err6 and "Kimi K3" in err6)
+        captured6e = {}
+        worker6e.succeeded.connect(lambda text: captured6e.setdefault("ok", text))
+        worker6e.failed.connect(lambda err: captured6e.setdefault("err", err))
+        worker6e.run()
+        err6 = captured6e.get("err") or ""
+        check("two failing models -> the failure report names BOTH models",
+              "ok" not in captured6e and "GLM" in err6 and "Kimi K3" in err6)
         check("...and records each one's own error text verbatim",
               "out of balance" in err6)
-        check("the one-failure format stays compact for a single extra",
-              True)  # preserved by construction: len(failures)==1 path
 
         # A real run() end to end with ZERO env-var-backed keys at all --
         # only a model configured through Settings -> Voice -- must not
@@ -680,7 +696,7 @@ def main():
               "(with no builtin keys anywhere)",
               captured6.get("ok") == "a real reply from the user's own extra Voice model")
     except NameError:
-        check("AIWorker available for _try_voice_extras() checks (skipped -- "
+        check("AIWorker available for the harness plan checks (skipped -- "
               "PySide6 import failed earlier)", False)
 
     # ---- Part G: Fan-Out, end to end (real concurrency, real URL check) ---
@@ -1252,16 +1268,16 @@ def main():
         def _key_for(fragment):
             return (next((c["api_key"] for c in N_calls
                           if fragment in c["system"]), None))
-        check("the Thinking region ran on Thinking's own panel key",
-              _key_for("EXPAND the user's request") == "panel-key-thinker")
-        check("the Coding region ran on Coding's own panel key",
-              _key_for("executing ONE step") == "panel-key-coder")
-        check("the Verify region ran on Verify's own panel key",
-              _key_for("Host-side ground truth after the step ran")
-              == "panel-key-verifier")
-        check("the Review region ran on Review's own panel key",
+        check("the Thinking step ran on a Settings-panel key",
+              _key_for("EXPAND the user's request") in REGION_KEYS.values())
+        check("the Coding step ran on a Settings-panel key",
+              _key_for("executing ONE step") in REGION_KEYS.values())
+        check("the Review step ran on a Settings-panel key DIFFERENT from "
+              "the one that coded (reviewer != producer)",
               _key_for("final check before this multi-step build")
-              == "panel-key-reviewer")
+              in REGION_KEYS.values()
+              and _key_for("final check before this multi-step build")
+              != _key_for("executing ONE step"))
 
         check("the run did REAL work with those panel keys: the marker file "
               "is genuinely on disk in the IDE workspace",

@@ -443,6 +443,123 @@ class AnyProviderTests(unittest.TestCase):
         self.assertTrue(all(item["usable"] for item in catalog))
 
 
+class OpenRouterImageApiTests(unittest.TestCase):
+    """Follow-up 33: OpenRouter image models (Recraft ...:free) live on
+    OpenRouter's own Image API at /api/v1/images. Posting to the
+    OpenAI-style /images/generations 404'd with 'No endpoint found for
+    model "recraft/recraft-v4.1-flash-v2:free"'."""
+
+    ENTRY = {"name": "OpenRouter images", "api_key": "sk-or-1",
+             "base_url": "https://openrouter.ai/api/v1",
+             "model": "recraft/recraft-v4.1-flash-v2:free"}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.output_dir = Path(self.tmp.name)
+
+    def test_openrouter_entry_builds_the_image_api_backend(self):
+        from friday_image.providers import OpenRouterImageBackend
+        backend = build_image_backend(dict(self.ENTRY))
+        self.assertIsInstance(backend, OpenRouterImageBackend)
+        self.assertEqual(backend.endpoint, "https://openrouter.ai/api/v1/images")
+        self.assertNotIn("generations", backend.endpoint)
+        via_openai = OpenAIImageBackend.from_entry(dict(self.ENTRY))
+        self.assertIsInstance(via_openai, OpenRouterImageBackend)
+        # a base URL pasted with a route on the end still lands on /images
+        odd = build_image_backend(dict(self.ENTRY, base_url=
+                                       "https://openrouter.ai/api/v1/images/generations"))
+        self.assertEqual(odd.endpoint, "https://openrouter.ai/api/v1/images")
+        # plain OpenAI keeps its own route
+        self.assertTrue(OpenAIImageBackend.from_entry(
+            {"api_key": "k", "base_url": "https://api.openai.com/v1"})
+            .endpoint.endswith("/images/generations"))
+
+    def test_payload_is_model_prompt_aspect(self):
+        backend = build_image_backend(dict(self.ENTRY))
+        body = backend.payload(_request(prompt="an axe with flame effect",
+                                        aspect="16:9"))
+        self.assertEqual(body, {"model": "recraft/recraft-v4.1-flash-v2:free",
+                                "prompt": "an axe with flame effect",
+                                "aspect_ratio": "16:9"})
+        self.assertNotIn("size", body)
+        self.assertNotIn("n", body)
+
+    def test_b64_round_trip(self):
+        captured = {}
+        payload = {"created": 1, "data": [{
+            "b64_json": base64.b64encode(_png_bytes()).decode("ascii"),
+            "media_type": "image/png"}], "usage": {"cost": 0}}
+        backend = build_image_backend(dict(self.ENTRY))
+        backend._urlopen = _urlopen_json(payload, captured)
+        result = backend.render(_request(prompt="an axe with flame effect"),
+                                self.output_dir)
+        self.assertTrue(Path(result.output_path).is_file())
+        self.assertEqual(captured["url"], "https://openrouter.ai/api/v1/images")
+        self.assertEqual(captured["auth"], "Bearer sk-or-1")
+        self.assertEqual(captured["body"]["model"],
+                         "recraft/recraft-v4.1-flash-v2:free")
+
+    def test_url_result_is_downloaded(self):
+        calls = []
+
+        def urlopen(request, timeout=None):
+            url = request.full_url if hasattr(request, "full_url") else request
+            calls.append(url)
+            if url.endswith("/images"):
+                return _FakeResponse(json.dumps({"data": [
+                    {"url": "https://cdn.example/x.png"}]}).encode(), "application/json")
+            return _FakeResponse(_png_bytes(), "image/png")
+        backend = build_image_backend(dict(self.ENTRY))
+        backend._urlopen = urlopen
+        result = backend.render(_request(), self.output_dir)
+        self.assertTrue(Path(result.output_path).is_file())
+        self.assertEqual(calls, ["https://openrouter.ai/api/v1/images",
+                                 "https://cdn.example/x.png"])
+
+    def test_svg_result_is_rasterized(self):
+        svg = (b'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32">'
+               b'<rect width="64" height="32" fill="#c33"/></svg>')
+        payload = {"data": [{"b64_json": base64.b64encode(svg).decode("ascii"),
+                             "media_type": "image/svg+xml"}]}
+        backend = build_image_backend(dict(self.ENTRY))
+        backend._urlopen = _urlopen_json(payload, {})
+        result = backend.render(_request(), self.output_dir)
+        with Image.open(result.output_path) as img:
+            self.assertGreater(img.width, img.height)
+
+    def test_aspect_refusal_retries_once_without_it(self):
+        bodies = []
+
+        def urlopen(request, timeout=None):
+            body = json.loads(request.data.decode("utf-8"))
+            bodies.append(body)
+            if "aspect_ratio" in body:
+                raise urllib.error.HTTPError(
+                    request.full_url, 400, "Bad", hdrs=None, fp=io.BytesIO(json.dumps(
+                        {"error": {"message": "aspect_ratio 16:9 not supported"}}).encode()))
+            return _FakeResponse(json.dumps({"data": [{"b64_json": base64.b64encode(
+                _png_bytes()).decode("ascii")}]}).encode(), "application/json")
+        backend = build_image_backend(dict(self.ENTRY))
+        backend._urlopen = urlopen
+        result = backend.render(_request(aspect="16:9"), self.output_dir)
+        self.assertEqual(len(bodies), 2)
+        self.assertNotIn("aspect_ratio", bodies[1])
+        self.assertIn("default shape", result.note)
+
+    def test_error_names_openrouter_and_the_reason(self):
+        def urlopen(request, timeout=None):
+            raise urllib.error.HTTPError(
+                request.full_url, 402, "Payment", hdrs=None, fp=io.BytesIO(
+                    json.dumps({"error": {"message": "Insufficient credits"}}).encode()))
+        backend = build_image_backend(dict(self.ENTRY))
+        backend._urlopen = urlopen
+        with self.assertRaises(RenderError) as ctx:
+            backend.render(_request(), self.output_dir)
+        self.assertIn("OpenRouter Images", str(ctx.exception))
+        self.assertIn("Insufficient credits", str(ctx.exception))
+
+
 class SettingsStoreKindTests(unittest.TestCase):
     def test_add_model_marks_image_entries_as_real_cloudflare_checks(self):
         """add_model must pick the real check kind for Image Generation

@@ -1,184 +1,134 @@
-"""Image and PDF viewing.
+"""Image and PDF viewing (QML IDE).
 
-Uses only the dependency-free fixtures, so it behaves the same on a bare
-Windows Python as it does on a machine with Pillow and ImageMagick.
-Formats that need an optional backend are allowed to either display *or*
-degrade with a clear message - both are correct behaviour.
+Images are decoded by Qt's image plugins, falling back to the IDE's own
+pure-Python codecs (TGA/BMP/JPEG) when a plugin rejects a file; PDFs are drawn by Qt PDF
+(QtQuick.Pdf), with the IDE's pure-Python text extraction always one
+click away. Formats that need an optional Qt image plugin (webp, tiff) are allowed to either display *or* say clearly that they can't --
+both are correct behaviour.
 """
 import os
-import shutil
-import sys
-import tempfile
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
-_ROOT = os.path.dirname(_HERE)
-sys.path.insert(0, _ROOT)
-sys.path.insert(0, _HERE)
-os.environ.setdefault("DISPLAY", ":99")
-import time  # noqa: E402
-import traceback  # noqa: E402
-import tkinter.messagebox as MB  # noqa: E402
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtTest import QTest
 
-MB.showerror = lambda *a, **k: None
-MB.showinfo = lambda *a, **k: None
-import ide as V  # noqa: E402
-
-V.messagebox = MB
-V.IDEApp.open_url = lambda self, u: None
-from _fixtures import make_image_workspace, make_pdf  # noqa: E402
-
-W = make_image_workspace(tempfile.mkdtemp(prefix="idemedia"))
-make_pdf(os.path.join(W, "doc.pdf"),
-         ["PAGE ONE TOKEN", "PAGE TWO TOKEN", "PAGE THREE TOKEN"])
-with open(os.path.join(W, "notes.py"), "w") as _fh:
-    _fh.write("x = 1\n")
-
-P, F = [], []
+from _fixtures import make_image_workspace, make_pdf
+from _qt import T, V
 
 
-def chk(n, c, d=""):
-    (P if c else F).append(f"{n} {d}")
-    print(("  OK   " if c else "  FAIL ") + n + "  " + str(d), flush=True)
+def fixture(w):
+    make_image_workspace(w)
+    make_pdf(os.path.join(w, "doc.pdf"), ["PAGE ONE TOKEN", "PAGE TWO TOKEN", "PAGE THREE TOKEN"])
+    with open(os.path.join(w, "notes.py"), "w") as fh:
+        fh.write("x = 1\n")
+    return w
 
 
-app = V.IDEApp(W)
+t = T("idemedia", fixture=fixture)
+app, W = t.app, t.W
+READY, ERROR = 1, 3
 
 
-def open_and_settle(path, tries=8):
-    app.open_file(path)
-    for _ in range(tries):
-        app.update()
-        time.sleep(0.08)
-    return app.editor.media
+def image():
+    return t.find("mediaImage")
 
 
-def main():
-    app.update()
-    ed = app.editor
+def button(tip, text=None):
+    for it in t.items():
+        if not it.isVisible():
+            continue
+        if (tip and it.property("tip") == tip) or (text and it.property("text") == text
+                                                  and it.metaObject().className().startswith("FlatButton")):
+            return it
+    return None
 
-    # ---- formats guaranteed to work with no dependencies at all ----
-    for fn, why in (("a.png", "Tk native"), ("a.gif", "Tk native"),
-                    ("a.ppm", "Tk native"),
-                    ("a.jpg", "built-in JPEG decoder"),
-                    ("a420.jpg", "built-in JPEG 4:2:0"),
-                    ("a.bmp", "built-in BMP decoder"),
-                    ("a.tga", "built-in TGA decoder")):
-        mv = open_and_settle(os.path.join(W, fn))
-        ok = ed.media_visible and mv.base is not None and mv._err is None
-        chk(f"{fn} ({why})", ok,
-            f"{mv.base_size if ok else 'ERR=' + str(mv._err)}")
 
-    # ---- optional-backend formats: display OR explain, never crash ----
+def click(it):
+    pos = it.mapToScene(QPointF(it.width() / 2, it.height() / 2)).toPoint()
+    QTest.mouseClick(app._win, Qt.LeftButton, Qt.NoModifier, pos)
+    t.pump(0.15)
+
+
+def open_image(fn):
+    app.open_file(os.path.join(W, fn))
+    t.pump(0.1)        # (a Qt decode error retries once with the built-in codecs)
+    t.wait_for(lambda: image() is not None and image().property("loadStatus") in (READY, ERROR), 4)
+    return image()
+
+
+def body(t):
+    # ---- formats Qt decodes out of the box ----
+    for fn in ("a.png", "a.gif", "a.ppm", "a.jpg", "a420.jpg", "a.bmp", "a.tga"):
+        img = open_image(fn)
+        ok = (app._st["currentKind"] == "media" and app._st["mediaKind"] == "image"
+              and img is not None and img.property("loadStatus") == READY)
+        size = img.property("sourceSize") if img is not None else None
+        t.chk(f"{fn} displayed", ok and size.width() > 0, size)
+    # ---- optional-plugin formats: display OR explain, never crash ----
     for fn in ("a.webp", "a.tiff"):
-        mv = open_and_settle(os.path.join(W, fn))
-        shown = mv.base is not None and mv._err is None
-        chk(f"{fn} handled", ed.media_visible and (shown or mv._err),
-            "displayed" if shown else f"explained: {str(mv._err)[:40]}")
+        img = open_image(fn)
+        st = img.property("loadStatus") if img is not None else None
+        explained = any(it.isVisible() and it.property("text") == "This image can't be displayed."
+                        for it in t.items())
+        t.chk(f"{fn} handled", st == READY or (st == ERROR and explained),
+              "displayed" if st == READY else "explained")
 
-    # ---- the 1/8 DC-only path, tested at the decoder ----
-    with open(os.path.join(W, "a.jpg"), "rb") as fh:
-        jpg = fh.read()
-    full_w, full_h, _ = V.decode_jpeg(jpg)
-    prev_w, prev_h, _ = V.decode_jpeg(jpg, dc_only_above=100)
-    chk("big-image 1/8 preview path", prev_w * 8 >= full_w > prev_w,
-        f"full {full_w}x{full_h} -> preview {prev_w}x{prev_h}")
+    # ---- zoom controls (real clicks) ----
+    img = open_image("a.png"); t.pump(0.2)
+    s0 = img.property("scale_")
+    click(button("Zoom in"))
+    s1 = img.property("scale_")
+    t.chk("zoom in", s1 > s0, f"{s0:.2f} -> {s1:.2f}")
+    click(button("Zoom out"))
+    t.chk("zoom out", abs(img.property("scale_") - s0) < 0.01, img.property("scale_"))
+    click(button(None, "100%"))
+    t.chk("1:1", abs(img.property("scale_") - 1.0) < 0.01)
+    click(button("Fit"))
+    t.chk("fit", abs(img.property("scale_") - img.property("fitScale")) < 0.001)
+    t.chk("photo rendered", img.property("width") > 0 and img.property("height") > 0)
+    t.chk("status shows dimensions", t.wait_for(lambda: "140 x 90" in app._st["statusPos"]),
+          app._st["statusPos"])
 
-    # ---- zoom controls ----
-    mv = open_and_settle(os.path.join(W, "a.png"))
-    z0 = mv.zoom_level
-    mv.zoom_in()
-    app.update()
-    chk("zoom in", mv.zoom_level > z0, f"{z0} -> {mv.zoom_level}")
-    mv.zoom_out()
-    app.update()
-    chk("zoom out", abs(mv.zoom_level - z0) < 0.001, mv.zoom_level)
-    mv.zoom_actual()
-    app.update()
-    chk("1:1", abs(mv.zoom_level - 1.0) < 0.01)
-    mv.zoom_fit()
-    app.update()
-    chk("fit", mv.fit_mode)
-    chk("photo rendered", mv.photo is not None)
-
-    # ---- PDF: rendered pages or the text fallback, both valid ----
+    # ---- PDF ----
     app.open_file(os.path.join(W, "doc.pdf"))
-    for _ in range(12):
-        app.update()
-        time.sleep(0.1)
+    t.chk("pdf renders", t.wait_for(lambda: t.find("pdfView") is not None, 5)
+          and app._st["mediaKind"] == "pdf")
+    t.chk("pdf page count", t.wait_for(lambda: "3 pages" in app._st["statusPos"], 5),
+          app._st["statusPos"])
+    view = t.find("pdfView")
+    t.pump(0.4)
+    click(button("Next page")); t.pump(0.3)
+    t.chk("pdf next page", view.property("currentPage") == 1, view.property("currentPage"))
+    click(button("Previous page")); t.pump(0.3)
+    t.chk("pdf prev page", view.property("currentPage") == 0)
+    click(button(None, "Text")); t.pump(0.2)
     buf = app.current_buffer()
-    renderer, _ = V.pdf_find_renderer()
-    if buf.get("kind") == "media":
-        mv = ed.media
-        chk("pdf renders", mv.base is not None and mv._err is None,
-            f"via {renderer}: {mv.base_size if mv.base else mv._err}")
-        chk("pdf page count", mv.pages == 3, mv.pages)
-        mv.next_page()
-        for _ in range(8):
-            app.update()
-            time.sleep(0.1)
-        chk("pdf next page", mv.page == 2, f"page {mv.page}")
-        mv.prev_page()
-        app.update()
-        chk("pdf prev page", mv.page == 1)
-    else:
-        txt = ed.text.get("1.0", "end")
-        chk("pdf text fallback", "PAGE ONE TOKEN" in txt, repr(txt[-60:]))
-        chk("pdf fallback read-only", buf.get("readonly") is True)
-        chk("pdf explains itself", "No PDF renderer" in txt)
+    t.chk("pdf text view", "PAGE ONE TOKEN" in t.text() and "PAGE THREE TOKEN" in t.text(),
+          repr(t.text()[-60:]))
+    t.chk("pdf text is read-only", buf.get("readonly") is True and app._st["readOnly"])
+    t.chk("pdf text tab named after the file", buf["name"] == "doc.pdf (text)")
 
     # ---- switching between media and code ----
-    app.open_file(os.path.join(W, "notes.py"))
-    app.update()
-    chk("code view restored", not ed.media_visible)
-    chk("text still editable", ed.text.get("1.0", "1.5").startswith("x = 1"))
-    open_and_settle(os.path.join(W, "a.png"), 3)
-    chk("media view again", ed.media_visible)
-    app.open_file(os.path.join(W, "notes.py"))
-    app.update()
-    chk("toggles cleanly", not ed.media_visible)
-
-    # ---- safety / status / theme ----
-    open_and_settle(os.path.join(W, "a.png"), 3)
-    chk("save refuses media", app.save_file() is False)
-    app.update_status()
-    chk("status shows dimensions", "x" in app.status.pos.cget("text"),
-        app.status.pos.cget("text"))
-    app.set_theme("black")
-    for _ in range(8):
-        app.update()
-        time.sleep(0.1)
-    open_and_settle(os.path.join(W, "a.png"), 4)
-    chk("survives theme switch",
-        ed.media_visible and app.editor.media.base is not None)
-    app.set_theme("grey")
-    app.update()
-
-    # ---- missing media must error, not open a blank tab ----
+    app.open_file(os.path.join(W, "notes.py")); t.pump()
+    t.chk("code view restored", app._st["currentKind"] == "file")
+    t.chk("text still editable", t.text().startswith("x = 1") and not app._st["readOnly"])
+    app.open_file(os.path.join(W, "a.png")); t.pump()
+    t.chk("media view again", app._st["currentKind"] == "media")
+    app.open_file(os.path.join(W, "notes.py")); t.pump()
+    t.chk("toggles cleanly", app._st["currentKind"] == "file" and t.text().startswith("x = 1"))
+    app.open_file(os.path.join(W, "a.png")); t.pump()
+    t.chk("save refuses media", app.save_file() is False)
+    for name in V.THEMES:
+        app.set_theme(name); t.pump(0.05)
+    app.set_theme(V.DEFAULT_THEME); t.pump(0.2)
+    t.chk("survives theme switch", app._st["currentKind"] == "media"
+          and image() is not None and image().property("loadStatus") == READY)
     before = len(app.buffers)
-    app.open_file(os.path.join(W, "does_not_exist.png"))
-    app.update()
-    chk("missing image rejected", len(app.buffers) == before,
-        f"{before} -> {len(app.buffers)}")
-
-    # ---- explorer lists images ----
-    names = []
-
-    def walk(n=""):
-        for k in app.sidebar.tree.get_children(n):
-            names.append(app.sidebar.tree.item(k, "text").strip())
-            walk(k)
-    walk()
-    chk("images listed in explorer", any(x.startswith("a.") for x in names),
-        [x for x in names if x.startswith("a.")][:4])
+    t.answers()
+    app.open_file(os.path.join(W, "missing.png")); t.pump()
+    t.chk("missing image rejected", len(app.buffers) == before
+          and any(k == "message" for k, _ in t.asked), f"{before} -> {len(app.buffers)}")
+    names = [r["name"] for r in app.tree.rows]
+    t.chk("images listed in explorer", "a.png" in names and "doc.pdf" in names, names[:6])
 
 
-try:
-    main()
-except Exception:  # noqa: BLE001
-    traceback.print_exc()
-    F.append("EXCEPTION")
-print(f"\n===== PASS {len(P)}   FAIL {len(F)} =====")
-for f in F:
-    print("   XX", f)
-app.destroy()
-shutil.rmtree(W, ignore_errors=True)
+t.run(body)

@@ -6,14 +6,16 @@ open/close animations" --
       top-left or top-right corner after a drag;
   (b) every minimized panel pill follows the circle, and dragging the
       circle temporarily minimizes/restores the active panel;
-  (c) agent_mode_on()/opening the IDE must visually animate the window
-      as if it's emerging/growing out of the circle's current spot;
-  (d) agent_mode_off()/closing the IDE must play the reverse animation,
-      shrinking back down into that spot before the window disappears.
+  (c) opening the IDE plays the same animation as the other QML panels
+      (Chat, Settings): the window is placed at its real size once and
+      only its content fades/scales in (opacity 0 -> 1, scale 0.97 -> 1)
+      -- the window geometry never changes mid-animation (resizing the
+      real window every frame is what made the old open look glitchy);
+  (d) closing it plays the reverse (fade + scale to 0.97) before the
+      window goes; Friday closing a whole workspace group closes at once.
 
-Also locks in that every bit of the old docking machinery (both the
-Qt-side circle-tracking code and the Tk-side dock-rect-reporting code)
-is actually gone, not just unused.
+Also locks in that every bit of the old docking machinery, the old
+per-frame geometry "pop" and the Tk-shaped window API are gone.
 
 Kept in the persisted workspace (not /tmp) so it survives a fresh
 sandbox session.
@@ -26,8 +28,6 @@ import sys
 import tempfile
 import time
 from unittest import mock
-
-import tkinter as tk
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(
@@ -49,10 +49,7 @@ def check(label, cond):
 
 
 def alive(app):
-    try:
-        return bool(app.winfo_exists())
-    except tk.TclError:
-        return False
+    return bool(app.is_alive())
 
 
 # ---------------------------------------------------------------------
@@ -82,11 +79,19 @@ def check_dead_docking_code_is_gone():
           hasattr(at, "set_circle_rect_provider"))
     check("_AgentHost has get_circle_rect()",
           hasattr(at._AgentHost, "get_circle_rect"))
-    for name in ("_maybe_play_open_animation", "_play_close_animation",
-                 "_animate_geometry", "_circle_pop_origin",
-                 "_show_launch_curtain", "_hide_launch_curtain"):
+    for name in ("reveal_window", "close_window", "minimize_to_pill",
+                 "restore_from_pill", "_circle_pop_origin"):
         check(f"ide.IDEApp.{name}() exists",
               hasattr(ide_mod.IDEApp, name))
+    # the per-frame geometry animation and the Tk-shaped window API are gone
+    for name in ("_animate", "play_open_animation", "_animate_geometry",
+                 "_geom_anim_job", "after", "after_idle", "after_cancel",
+                 "update", "update_idletasks", "mainloop", "winfo_exists",
+                 "winfo_width", "winfo_x", "winfo_viewable", "lift",
+                 "focus_force", "deiconify", "withdraw", "iconify", "bind",
+                 "protocol", "cget", "editor", "sidebar"):
+        check(f"ide.IDEApp.{name} is gone (no Tk-shaped API left)",
+              not hasattr(ide_mod.IDEApp, name))
 
 
 # ---------------------------------------------------------------------
@@ -219,7 +224,7 @@ def check_real_circle_stays_put():
         overlay._dragged = False
         with mock.patch.object(
                 at, "minimize_active_panel_for_circle_drag",
-                return_value="notepad") as minimize_active, \
+                return_value="todo") as minimize_active, \
                 mock.patch.object(
                     at, "restore_circle_drag_panel",
                     return_value=True) as restore_active:
@@ -236,10 +241,10 @@ def check_real_circle_stays_put():
                 app.processEvents()
                 time.sleep(0.01)
             check("releasing the circle restores the panel that was minimized",
-                  restore_active.call_args == mock.call("notepad"))
+                  restore_active.call_args == mock.call("todo"))
 
         saved_stack = list(at._MINIMIZED_STACK)
-        at._MINIMIZED_STACK[:] = ["notepad", "ide"]
+        at._MINIMIZED_STACK[:] = ["todo", "ide"]
         repositioned = []
         try:
             with mock.patch.object(
@@ -251,7 +256,7 @@ def check_real_circle_stays_put():
                     app.processEvents()
                     time.sleep(0.01)
             check("moving the circle repositions every minimized child pill",
-                  repositioned == [("notepad", 0), ("ide", 1)])
+                  repositioned == [("todo", 0), ("ide", 1)])
         finally:
             at._MINIMIZED_STACK[:] = saved_stack
     finally:
@@ -261,7 +266,7 @@ def check_real_circle_stays_put():
 
 
 # ---------------------------------------------------------------------
-# Part 4: the Tk-side open/close pop animation.
+# Part 4: the IDE's open/close animation -- the Chat panel's, in QML.
 # ---------------------------------------------------------------------
 class FakeHostWithCircle:
     def __init__(self, rect):
@@ -280,44 +285,63 @@ class FakeHostWithCircle:
 def pump(app, ms, step=15):
     end = time.time() + ms / 1000.0
     while time.time() < end:
-        try:
-            app.update()
-        except tk.TclError:
+        if not app.is_alive():
             return
+        app.process_events()
         time.sleep(step / 1000.0)
 
 
-def check_open_animation_plays_then_settles():
+def _frame(app):
+    from PySide6.QtQuick import QQuickItem
+    return app._win.findChild(QQuickItem, "ideFrame")
+
+
+def _sample_open(app, ms=500):
+    """(window rects seen, frame opacities seen) while the open plays."""
+    rects, opacities = set(), []
+    frame = _frame(app)
+    end = time.time() + ms / 1000.0
+    while time.time() < end:
+        app.process_events()
+        rects.add(app.window_rect())
+        opacities.append(round(frame.opacity(), 3))
+        time.sleep(0.01)
+    return rects, opacities
+
+
+def check_open_animation_like_chat(agent_controlled, label):
     d = tempfile.mkdtemp(prefix="friday-anim-")
-    # A small "circle" near the top-left -- deliberately far from where
-    # the window will end up, so a real animated transition is
-    # unmistakable from an instant jump.
-    host = FakeHostWithCircle((40.0, 40.0, 56.0))
-    app = ide_mod.IDEApp(d, agent_controlled=True, agent_host=host)
+    host = FakeHostWithCircle((40.0, 40.0, 56.0)) if agent_controlled else None
+    app = ide_mod.IDEApp(d, agent_controlled=agent_controlled, agent_host=host)
     try:
-        final_x, final_y, final_w, final_h = app._final_geom
-
-        # Immediately after construction the window should already have
-        # been snapped down to a small square near the circle -- the
-        # open animation's starting frame -- not already sitting at the
-        # full final size.
-        app.update_idletasks()
-        early_w = app.winfo_width()
-        check("window starts the open animation small, not full-size",
-              early_w < final_w * 0.5)
-
-        pump(app, 500)
-        app.update_idletasks()
-        settled_w, settled_h = app.winfo_width(), app.winfo_height()
-        check("window settles at its real final width after the open animation",
-              abs(settled_w - final_w) <= 2)
-        check("window settles at its real final height after the open animation",
-              abs(settled_h - final_h) <= 2)
-        check("no geometry-animation job left pending once settled",
-              getattr(app, "_geom_anim_job", None) is None)
+        frame = _frame(app)
+        check(f"{label}: Main.qml has the animated frame (ideFrame)", frame is not None)
+        if frame is None:
+            return
+        check(f"{label}: open animation is running right after construction",
+              app._anim == "open")
+        check(f"{label}: content starts transparent and slightly scaled down "
+              "(like Chat's reveal)",
+              frame.opacity() < 0.05 and abs(frame.scale() - 0.97) < 0.005)
+        first = app.window_rect()
+        rects, opacities = _sample_open(app)
+        _x, _y, final_w, final_h = app._final_geom
+        check(f"{label}: window is at its real size from the first frame "
+              "(no tiny-square start)",
+              first[2] >= 400 and first[3] >= 300)
+        check(f"{label}: window geometry never changes while the open plays",
+              rects == {first})
+        check(f"{label}: content ends fully shown (opacity 1, scale 1)",
+              abs(frame.opacity() - 1) < 1e-6 and abs(frame.scale() - 1) < 1e-6)
+        check(f"{label}: animation state is cleared once it settles",
+              app._anim is None and app._anim_done is None)
+        check(f"{label}: Main.qml exposes reveal/animatedHide/animatedClose/settle",
+              all(app._win.metaObject().indexOfMethod(m + "()") >= 0
+                  for m in ("reveal", "animatedHide", "animatedClose", "settle")))
     finally:
         if alive(app):
             app.destroy()
+            pump(app, 50)
 
 
 def check_close_animation_delays_then_destroys():
@@ -325,13 +349,14 @@ def check_close_animation_delays_then_destroys():
     host = FakeHostWithCircle((40.0, 40.0, 56.0))
     app = ide_mod.IDEApp(d, agent_controlled=True, agent_host=host)
     try:
-        pump(app, 400)  # let the open animation finish first
-
+        pump(app, 450)  # let the open animation finish first
+        rect = app.window_rect()
         app.close_window()
-        check("window is not destroyed the instant close_window() returns",
-              alive(app))
-
-        pump(app, 500)
+        check("window is not destroyed the instant close_window() returns "
+              "(it fades out first)", alive(app) and app._anim == "close")
+        check("close keeps the window geometry (only the content animates)",
+              app.window_rect() == rect)
+        pump(app, 600)
         check("window is actually destroyed once the close animation settles",
               not alive(app))
     finally:
@@ -339,56 +364,59 @@ def check_close_animation_delays_then_destroys():
             app.destroy()
 
 
-def check_no_circle_means_instant_open_and_close():
-    d = tempfile.mkdtemp(prefix="friday-anim-none-")
-    host = FakeHostWithCircle(None)  # no circle rect available
+def check_close_without_animation():
+    """Friday closing a whole workspace group must be synchronous."""
+    d = tempfile.mkdtemp(prefix="friday-anim-now-")
+    app = ide_mod.IDEApp(d, agent_controlled=True,
+                         agent_host=FakeHostWithCircle(None))
+    pump(app, 100)
+    app.close_window(animate=False)
+    check("close_window(animate=False) destroys immediately", not alive(app))
+    pump(app, 50)
+
+
+def check_minimize_and_restore_keep_geometry():
+    d = tempfile.mkdtemp(prefix="friday-anim-pill-")
+    host = FakeHostWithCircle((960.0, 60.0, 48.0))
+    host.get_pill_slot = lambda key: 0
     app = ide_mod.IDEApp(d, agent_controlled=True, agent_host=host)
     try:
-        app.update_idletasks()
-        final_x, final_y, final_w, final_h = app._final_geom
-        check("with no circle rect, window opens straight at full size",
-              abs(app.winfo_width() - final_w) <= 2)
-
-        app.close_window()
-        app.update()
-        check("with no circle rect, close_window() destroys immediately",
-              not alive(app))
+        pump(app, 450)
+        rect = app.window_rect()
+        app.minimize_to_pill()
+        check("minimize plays the hide animation (no geometry collapse)",
+              app._anim == "hide" and app.window_rect() == rect)
+        pump(app, 500)
+        check("after the hide animation the window is hidden and a pill shows",
+              not app.is_window_visible() and app._pill is not None)
+        app.restore_from_pill(assign_slot=False)
+        check("restore shows the window at its old size and plays the open "
+              "animation", app.is_window_visible() and app._anim == "open"
+              and app.window_rect() == rect)
+        rects, _ops = _sample_open(app, 450)
+        check("restore never resizes the window mid-animation", rects == {rect})
+        check("restore settles fully shown",
+              abs(_frame(app).opacity() - 1) < 1e-6)
     finally:
         if alive(app):
             app.destroy()
-
-
-def check_standalone_run_is_unaffected():
-    """A plain `python ide.py` run (agent_controlled=False) must never
-    play this animation at all, even if an agent_host happens to be
-    passed in (it normally wouldn't be)."""
-    d = tempfile.mkdtemp(prefix="friday-anim-standalone-")
-    app = ide_mod.IDEApp(d, agent_controlled=False)
-    try:
-        app.update_idletasks()
-        final_x, final_y, final_w, final_h = app._final_geom
-        check("standalone window opens straight at full size, no animation",
-              abs(app.winfo_width() - final_w) <= 2)
-        app.close_window()
-        app.update()
-        check("standalone close_window() destroys immediately", not alive(app))
-    finally:
-        if alive(app):
-            app.destroy()
+            pump(app, 50)
 
 
 def main():
     check_dead_docking_code_is_gone()
     check_get_circle_rect_math()
     check_real_circle_stays_put()
-    check_open_animation_plays_then_settles()
+    check_open_animation_like_chat(True, "agent-controlled")
+    check_open_animation_like_chat(False, "standalone")
     check_close_animation_delays_then_destroys()
-    check_no_circle_means_instant_open_and_close()
-    check_standalone_run_is_unaffected()
+    check_close_without_animation()
+    check_minimize_and_restore_keep_geometry()
 
     n_fail = sum(1 for _, ok in CHECKS if not ok)
     print(f"\n{len(CHECKS) - n_fail}/{len(CHECKS)} checks passed")
-    sys.exit(1 if n_fail else 0)
+    sys.stdout.flush()
+    os._exit(1 if n_fail else 0)
 
 
 if __name__ == "__main__":

@@ -582,6 +582,16 @@ would should could what who whom which when where why how
 """.split())
 
 
+def _meter_embedding(host, model, response, text):
+    """Count an embedding call in Settings → token usage (the provider's own
+    number, else an estimate). Never raises."""
+    try:
+        import token_meter
+        token_meter.record(host, model, response, prompt_text=text)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _embed_via_gemini(text, api_key):
     """Returns a float32 numpy vector via Gemini's embedding model, or
     raises. Broken out as its own module-level function (rather than
@@ -598,6 +608,7 @@ def _embed_via_gemini(text, api_key):
         contents=text,
         config=types.EmbedContentConfig(output_dimensionality=768),
     )
+    _meter_embedding("generativelanguage.googleapis.com", "text-embedding-004", result, text)
     values = result.embeddings[0].values
     return np.array(values, dtype=np.float32)
 
@@ -608,6 +619,7 @@ def _embed_via_mistral(text, api_key):
 
     client = Mistral(api_key=api_key)
     response = client.embeddings.create(model="mistral-embed", inputs=[text])
+    _meter_embedding("api.mistral.ai", "mistral-embed", response, text)
     values = response.data[0].embedding
     return np.array(values, dtype=np.float32)
 
@@ -643,7 +655,7 @@ def _settings_embed_key(kind):
     """The embedding provider key the user actually has right now,
     read fresh from the Settings panel's Embedding faculty (so an
     in-app key edit takes effect immediately, no restart). "" means
-    none configured there -- callers fall back to .env defaults."""
+    none configured there -- there is no other key source (no .env)."""
     try:
         import settings_store
         for e in settings_store.load().get("Embedding", []):
@@ -659,19 +671,17 @@ def embed_text(text):
     Mistral (whichever has a key configured and actually succeeds) before
     falling back to the always-available local hash vector. Never
     raises -- the local fallback has no external dependency to fail on."""
-    # The Settings panel is the source of truth: keys entered in-app
-    # (Embedding faculty) come first; the .env constants are only the
-    # out-of-the-box fallback.
-    gemini_key = (_settings_embed_key("gemini_embed")
-                  or os.environ.get("GEMINI_API_KEY", ""))
+    # The Settings panel is the ONLY key source: keys entered in-app
+    # (Settings -> Keys & Connect -> Embedding). No .env, no environment
+    # variables -- with no key there, the local hash vector is used.
+    gemini_key = _settings_embed_key("gemini_embed")
     if gemini_key:
         try:
             return _embed_via_gemini(text, gemini_key), GEMINI_EMBED_MODEL_ID
         except Exception:  # noqa: BLE001
             pass
 
-    mistral_key = (_settings_embed_key("mistral_embed")
-                   or os.environ.get("MISTRAL_API_KEY", ""))
+    mistral_key = _settings_embed_key("mistral_embed")
     if mistral_key:
         try:
             return _embed_via_mistral(text, mistral_key), MISTRAL_EMBED_MODEL_ID
@@ -937,9 +947,11 @@ def _list_task_files():
     return paths
 
 
-def add_task(text, due_date=""):
+def add_task(text, due_date="", **extra):
     """Adds a new pending task, each one living in its own folder under
-    tasks/. Returns its id."""
+    tasks/. Returns its id. `extra` holds the To-do panel's own fields
+    (list_id, priority, notes, parent_id, due_time, order, remind, ...);
+    they are stored as given (todo_data validates them)."""
     text = (text or "").strip()
     if not text:
         raise ValueError("add_task() needs non-empty text")
@@ -947,12 +959,50 @@ def add_task(text, due_date=""):
     with _LOCK:
         folder = _ensure_folder("tasks")
         tid = _next_seq(folder)
-        obj = {
+        obj = dict(extra)
+        obj.update({
             "id": tid, "text": text, "due_date": due_date or "",
             "status": "pending", "created_at": now, "completed_at": None,
-        }
+        })
         _write_encrypted(_task_path(tid), obj)
         return tid
+
+
+def get_task(task_id):
+    """One task dict by id, or None."""
+    try:
+        return _read_encrypted(_task_path(task_id))
+    except (TypeError, ValueError):
+        return None
+
+
+def update_task(task_id, **fields):
+    """Changes fields of a task in place and returns the updated dict (or
+    None when it doesn't exist). `id` and `created_at` never change;
+    setting status "done"/"pending" also keeps completed_at right."""
+    with _LOCK:
+        try:
+            path = _task_path(task_id)
+        except (TypeError, ValueError):
+            return None
+        obj = _read_encrypted(path)
+        if obj is None:
+            return None
+        for key, value in fields.items():
+            if key in ("id", "created_at"):
+                continue
+            if key == "text":
+                value = (value or "").strip()
+                if not value:
+                    raise ValueError("a task needs non-empty text")
+            obj[key] = value
+        if "status" in fields:
+            if fields["status"] == "done":
+                obj["completed_at"] = obj.get("completed_at") or time.time()
+            else:
+                obj["completed_at"] = None
+        _write_encrypted(path, obj)
+        return obj
 
 
 def list_tasks(status="pending"):

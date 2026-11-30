@@ -157,51 +157,43 @@ def main():
           ov.AIWorker("create a login page")._prompt == "create a login page")
 
     # Tools must be physically impossible to reach for a summarize_only
-    # call -- not just discouraged by the prompt wording. Patch Gemini's
-    # SDK to inspect exactly what GenerateContentConfig(...) was built
-    # with.
-    fake_types = mock.Mock()
-    fake_errors = mock.Mock()
-    fake_response = mock.Mock(text="Am I to create a login page?")
-    fake_client = mock.Mock()
-    fake_client.models.generate_content.return_value = fake_response
-    fake_genai = mock.Mock()
-    fake_genai.Client.return_value = fake_client
-    # `from google.genai import types, errors` resolves via attribute
-    # access on the already-imported `google.genai` module object when
-    # it's found in sys.modules -- not a second sys.modules lookup for
-    # "google.genai.types" -- so these must be wired up explicitly for
-    # the fakes below to actually be what agent_overlay.py's code sees.
-    fake_genai.types = fake_types
-    fake_genai.errors = fake_errors
-    captured_config_kwargs = {}
+    # call -- not just discouraged by the prompt wording. Every model now
+    # runs through the harness (Follow-up 33), so this captures the REAL
+    # JSON body the Gemini adapter POSTs.
+    import requests
+    sent = []
 
-    def _fake_config(**kwargs):
-        captured_config_kwargs.update(kwargs)
-        return mock.Mock(**kwargs)
+    class _Resp:
+        status_code = 200
+        headers = {}
 
-    fake_types.GenerateContentConfig.side_effect = _fake_config
-    fake_google_pkg = mock.Mock(genai=fake_genai)
+        def json(self):
+            return {"candidates": [{"content": {"parts": [
+                {"text": "Am I to create a login page?"}]}}]}
 
-    with mock.patch.dict(sys.modules, {
-             "google": fake_google_pkg,
-             "google.genai": fake_genai,
-             "google.genai.types": fake_types,
-             "google.genai.errors": fake_errors,
-         }):
+    def _fake_post(url, json=None, headers=None, timeout=None):
+        sent.append(json)
+        return _Resp()
+
+    gemini_entry = {"id": "g1", "name": "Gemini", "check_kind": "gemini",
+                    "api_key": "fake-key", "model": "test-model"}
+    with mock.patch.object(requests, "post", _fake_post):
         summarize_worker = ov.AIWorker("create a login page", summarize_only=True)
-        ok, text, err = summarize_worker._try_gemini_with("fake-key")
+        summarize_worker._harness_plan = lambda: [gemini_entry]
+        summarize_worker._system_prompt = lambda: "sys"
+        result = summarize_worker._run_harness()
         check("a summarize_only Gemini call succeeds",
-              ok and text == "Am I to create a login page?")
-        check("a summarize_only Gemini call never passes 'tools' to "
-              "GenerateContentConfig at all -- not even an empty list",
-              "tools" not in captured_config_kwargs)
+              result.ok and result.text == "Am I to create a login page?")
+        check("a summarize_only Gemini call never sends 'tools' at all -- not "
+              "even an empty list", sent and "tools" not in sent[-1])
 
-        captured_config_kwargs.clear()
+        sent.clear()
         normal_worker = ov.AIWorker("create a login page")
-        normal_worker._try_gemini_with("fake-key")
-        check("a normal (non-summarize) Gemini call does pass 'tools'",
-              "tools" in captured_config_kwargs)
+        normal_worker._harness_plan = lambda: [gemini_entry]
+        normal_worker._system_prompt = lambda: "sys"
+        normal_worker._run_harness()
+        check("a normal (non-summarize) Gemini call does send 'tools'",
+              sent and "tools" in sent[0])
 
     # ---------------- full state-machine flow -------------------------------
     # Patched for the whole flow below (not just construction) -- several

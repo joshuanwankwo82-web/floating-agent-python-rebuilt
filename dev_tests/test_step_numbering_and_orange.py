@@ -1,7 +1,8 @@
-"""Step numbering (IDE chat cards read 'Step N — ...' like Friday's own
-step-by-step action narration) and the orange 'working' indicator
-mapping. Pure logic checks; only the minimized-pill color-table test
-needs to import ide.py.
+"""Progress lines carry no step numbers any more (follow-up 23: the IDE
+chat's task card became progress messages -- each action is a plain line
+like "Wrote `app.js`" under Friday's narration), and the orange 'working'
+indicator mapping. Pure logic checks; only the minimized-pill color-table
+test needs to import ide.py.
 Run with: DISPLAY=:99 python3 dev_tests/test_step_numbering_and_orange.py
 """
 import os
@@ -15,7 +16,7 @@ sys.path.insert(0, _ROOT)
 import agent_tools as at
 
 
-class StepNumberingTests(unittest.TestCase):
+class UnnumberedProgressTests(unittest.TestCase):
     def setUp(self):
         self.snap = []
         at.set_ide_task_step_handler(
@@ -28,52 +29,32 @@ class StepNumberingTests(unittest.TestCase):
         at.set_ide_task_step_handler(None)
         at.begin_ide_task_step_sequence()
 
-    def _start_labels(self):
-        return [d["label"] for d in self.snap if d["status"] == "in_progress"]
+    def _labels(self):
+        return [d["label"] for d in self.snap]
 
-    def test_steps_number_from_1(self):
-        at.report_ide_task_step("kind_file", "Read the open folder")
-        at.report_ide_task_step("kind_file", "Write the files")
-        at.report_ide_task_step("kind_file", "Run the tests")
-        self.assertEqual(self._start_labels(),
-                         ["Step 1 — Read the open folder",
-                          "Step 2 — Write the files",
-                          "Step 3 — Run the tests"])
+    def test_labels_pass_through_unnumbered(self):
+        at.report_ide_task_step("read", "Read the open folder")
+        at.report_ide_task_step("write", "Wrote the files")
+        at.report_ide_task_step("run", "Tested with `pytest`")
+        self.assertEqual(self._labels(), ["Read the open folder", "Wrote the files",
+                                          "Tested with `pytest`"])
+        self.assertFalse(any(l.startswith("Step ") for l in self._labels()))
 
-    def test_new_task_resets_numbering(self):
-        at.report_ide_task_step("kind_file", "First task action")
+    def test_thoughts_pass_through_and_are_kept_as_notes(self):
+        at.report_ide_task_step("thought", "checking the folder layout", "done")
+        self.assertEqual(self._labels(), ["checking the folder layout"])
+        self.assertEqual(at.ide_turn_facts()["notes"], ["checking the folder layout"])
+
+    def test_completion_keeps_the_step_id(self):
+        at.report_ide_task_step("write", "Writing `form.html`", step_id="s1")
+        at.report_ide_task_step("write", "Wrote `form.html`", step_id="s1", status="done")
+        self.assertEqual([d["step_id"] for d in self.snap], ["s1", "s1"])
+        self.assertEqual(self.snap[-1]["label"], "Wrote `form.html`")
+
+    def test_new_task_clears_the_notes(self):
+        at.report_ide_task_step("thought", "first task", "done")
         at.begin_ide_task_step_sequence()
-        at.report_ide_task_step("kind_file", "Second task action")
-        self.assertEqual(self._start_labels(),
-                         ["Step 1 — First task action",
-                          "Step 1 — Second task action"])
-
-    def test_thought_rows_stay_unnumbered(self):
-        at.report_ide_task_step("thought", "checking the folder layout")
-        at.report_ide_task_step("kind_file", "Write the file")
-        self.assertEqual(self._start_labels(),
-                         ["checking the folder layout",
-                          "Step 1 — Write the file"])
-
-    def test_completion_upserts_reuse_the_start_row_number(self):
-        at.report_ide_task_step("kind_file", "Build the form", step_id="s1")
-        at.report_ide_task_step("kind_file", "Build the form", step_id="s1",
-                                status="done")
-        self.assertEqual(self.snap[-1]["label"], "Step 1 — Build the form")
-        self.assertEqual(self.snap[-2]["label"], "Step 1 — Build the form")
-        self.assertEqual(len(self.snap), 2)
-        # completions must not consume step numbers
-        at.report_ide_task_step("kind_file", "Next action")
-        self.assertEqual(self.snap[-1]["label"], "Step 2 — Next action")
-
-    def test_numbering_accepts_a_real_tool_narration(self):
-        # same call shape call_tool() uses for ide_chat tools
-        at.report_ide_task_step("kind_file", "Write src/contact-form.html")
-        at.report_ide_task_step("kind_run", "Run python manage.py test",
-                                detail="12/12 passed")
-        self.assertEqual(self._start_labels(),
-                         ["Step 1 — Write src/contact-form.html",
-                          "Step 2 — Run python manage.py test"])
+        self.assertEqual(at.ide_turn_facts()["notes"], [])
 
 
 class OrangeIndicatorTests(unittest.TestCase):
@@ -90,4 +71,5 @@ class OrangeIndicatorTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    result = unittest.main(verbosity=2, exit=False).result
+    os._exit(0 if result.wasSuccessful() else 1)

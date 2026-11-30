@@ -5,12 +5,12 @@ Two product rules the chat agent must obey, proven against the REAL
 run() chain:
 
   1. "The API added in the Settings panel is what Friday calls with."
-     Models previously matched to a task (Voice for the circle, Coding
-     for the IDE's chat panel) are tried FIRST -- with full tool-calling
-     for the builtin kinds. Other compatible connections are available
-     as fallbacks. No environment-variable provider is used. Custom
-     "+ Add model" entries keep their documented last-resort plain-text
-     route through Act Script's dispatch, still scoped to the active surface.
+     The router (model_router.py) ranks every chat model in Settings for
+     the turn -- the "coding" role for the IDE's chat panel, "voice" for
+     the circle and Chat -- and every entry, Gemini/Groq/Mistral and
+     custom "+ Add model" alike, runs through the ONE harness
+     (harness/, Follow-up 33) with tools scoped to the active surface.
+     No environment-variable provider is used.
 
   2. "Follow-ups keep the previous task."
      The IDE chat panel constructs a fresh AIWorker per message, so
@@ -28,6 +28,8 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+os.environ.setdefault("FRIDAY_TRACE", "0")
 
 from PySide6.QtWidgets import QApplication
 
@@ -36,6 +38,7 @@ import act_script
 import agent_tools
 import memory
 import settings_store
+from _harness_fakes import per_entry
 
 
 def _app():
@@ -92,7 +95,10 @@ class RegionRoutingTests(unittest.TestCase):
             first_plan = worker._settings_pool_plan()
             second_plan = worker._settings_pool_plan()
         self.assertEqual(first_plan, [first])
-        self.assertEqual(second_plan, [second, first])
+        # Settings are read fresh every turn; the bucket a model sits in
+        # no longer matters -- the router ranks every chat model together.
+        self.assertEqual(sorted(e["id"] for e in second_plan),
+                         ["coding-a", "coding-b"])
 
     def test_plan_includes_builtin_kind_entries(self):
         entry = {"id": "custom-1", "name": "My Groq", "check_kind": "groq",
@@ -119,23 +125,41 @@ class RegionRoutingTests(unittest.TestCase):
             plan = _worker(ide_scoped=True)._settings_pool_plan()
         self.assertEqual(plan, [entry])
 
-    def test_ide_worker_sends_generic_models_through_scoped_tool_bridge(self):
+    def _post_capture(self, reply_text):
+        import requests
+        sent = []
+
+        class _Resp:
+            status_code = 200
+            headers = {}
+
+            def json(self):
+                return {"choices": [{"message": {"role": "assistant",
+                                                 "content": reply_text}}]}
+
+        def _fake(url, json=None, headers=None, timeout=None):
+            sent.append((url, json))
+            return _Resp()
+        return mock.patch.object(requests, "post", _fake), sent
+
+    def test_ide_worker_sends_generic_models_through_the_harness_with_ide_tools(self):
         entry = {"id": "custom-9", "name": "OpenRouter",
                  "check_kind": "generic_http", "api_key": "sk-x",
                  "model": "some/model", "base_url": "https://x/v1"}
         worker = _worker("create a file", ide_scoped=True)
-        with mock.patch.object(
-                act_script, "region_pool", lambda role: [entry]), \
+        patch, sent = self._post_capture("created it")
+        with mock.patch.object(act_script, "region_pool", lambda role: [entry]), \
                 mock.patch.object(ov, "_ide_act_script_protocol",
                                   return_value=(False, "")), \
-                mock.patch.object(ov, "_run_text_tool_entry",
-                                  return_value=(True, "created it", None)
-                                  ) as text_tool, \
-                mock.patch.object(memory, "build_context_block", lambda q: ""):
+                mock.patch.object(memory, "build_context_block", lambda q: ""), patch:
             out = _run(worker)
         self.assertEqual(out.get("ok"), "created it")
-        text_tool.assert_called_once_with(
-            entry, "coding", worker._system_prompt(), worker._prompt, True)
+        url, body = sent[0]
+        self.assertEqual(url, "https://x/v1/chat/completions")
+        self.assertEqual(body["model"], "some/model")
+        names = [t["function"]["name"] for t in body.get("tools", [])]
+        self.assertTrue(names, "a generic model gets NATIVE tools now")
+        self.assertTrue(all(n.startswith("ide_") for n in names), names)
 
     def test_summarize_only_never_executes_generic_tool_markup(self):
         entry = {"id": "custom-9", "name": "OpenRouter",
@@ -143,16 +167,17 @@ class RegionRoutingTests(unittest.TestCase):
                  "model": "some/model", "base_url": "https://x/v1"}
         worker = _worker("summarize", ide_scoped=False)
         worker._summarize_only = True
-        result = act_script.CallResult(ok=True, text="summary only")
-        with mock.patch.object(act_script, "call_model",
-                               return_value=result) as call_model, \
-                mock.patch.object(ov, "_run_text_tool_entry",
-                                  side_effect=AssertionError(
-                                      "summary must not execute tools")):
-            out = worker._attempt_settings_entry(entry)
-        self.assertEqual(out, (True, "summary only", None))
-        call_model.assert_called_once_with(
-            "voice", entry["id"], worker._system_prompt(), worker._prompt)
+        worker._harness_plan = lambda: [entry]
+        patch, sent = self._post_capture(
+            'summary only <tool_call>{"name": "web_search", "arguments": '
+            '{"query": "x"}}</tool_call>')
+        with patch, mock.patch.object(agent_tools, "call_tool",
+                                      side_effect=AssertionError(
+                                          "summary must not execute tools")):
+            result = worker._run_harness()
+        self.assertTrue(result.ok)
+        self.assertEqual(result.text, "summary only")
+        self.assertNotIn("tools", sent[0][1])
 
 
 class RunChainTests(unittest.TestCase):
@@ -170,11 +195,8 @@ class RunChainTests(unittest.TestCase):
                        "check_kind": "groq", "api_key": "voice-key",
                        "model": "voice-model"}
         worker = _worker(ide_scoped=True)
-        worker._attempt_settings_entry = lambda entry: (
-            True, "shared model answer", None)
-        with mock.patch.object(
-                act_script, "region_pool",
-                lambda role: [voice_entry]), \
+        with self._panel([voice_entry]), \
+                per_entry(lambda t: (True, "shared model answer", None)), \
                 mock.patch.object(memory, "build_context_block", lambda q: ""):
             out = _run(worker)
         self.assertEqual(out.get("ok"), "shared model answer")
@@ -184,11 +206,8 @@ class RunChainTests(unittest.TestCase):
                         "check_kind": "groq", "api_key": "coding-key",
                         "model": "coding-model"}
         worker = _worker(ide_scoped=False)
-        worker._attempt_settings_entry = lambda entry: (
-            True, "shared model answer", None)
-        with mock.patch.object(
-                act_script, "region_pool",
-                lambda role: [coding_entry]), \
+        with self._panel([coding_entry]), \
+                per_entry(lambda t: (True, "shared model answer", None)), \
                 mock.patch.object(memory, "build_context_block", lambda q: ""):
             out = _run(worker)
         self.assertEqual(out.get("ok"), "shared model answer")
@@ -197,97 +216,86 @@ class RunChainTests(unittest.TestCase):
         entry = {"id": "custom-1", "name": "My Groq", "check_kind": "groq",
                  "api_key": "panel-key", "model": "mix-9", "base_url": ""}
         w = _worker(ide_scoped=True)
-        seen = {}
-        w._try_groq_with = lambda key, model=None: (
-            seen.update(key=key, model=model) or (True, "built it!", None))
-        w._try_gemini = lambda: seen.setdefault("gemini_called", True) or (False, None, None)
-        with                 self._panel([entry]), \
+        seen = []
+        with self._panel([entry]), \
+                mock.patch.object(ov, "_ide_act_script_protocol",
+                                  return_value=(False, "")), \
+                per_entry(lambda t: seen.append((t.entry["api_key"], t.entry["model"]))
+                          or (True, "built it!", None)), \
                 mock.patch.object(memory, "build_context_block", lambda q: ""):
             out = _run(w)
         self.assertEqual(out.get("ok"), "built it!")
-        self.assertEqual((seen.get("key"), seen.get("model")), ("panel-key", "mix-9"))
+        self.assertEqual(seen, [("panel-key", "mix-9")])
         self.assertNotIn("err", out)
 
     def test_panel_failure_moves_on_to_the_next_panel_entry_in_order(self):
         """No env tier exists anymore: a failing panel entry is recorded
-        (key + friendly error) and run() moves on to the NEXT panel
-        entry in order."""
+        and the harness moves on to the NEXT panel entry in order."""
         entry1 = {"id": "custom-1", "name": "My Groq", "check_kind": "groq",
-                  "api_key": "panel-key-1", "model": "", "base_url": ""}
+                  "api_key": "panel-key-1", "model": "m1", "base_url": ""}
         entry2 = {"id": "custom-2", "name": "My Mistral", "check_kind": "mistral",
-                  "api_key": "panel-key-2", "model": "", "base_url": ""}
+                  "api_key": "panel-key-2", "model": "m2", "base_url": ""}
         w = _worker(ide_scoped=False)
         order = []
 
-        def _attempt(entry):
-            order.append(entry["id"])
-            if entry is entry1:
+        def _answer(turn):
+            order.append(turn.entry["id"])
+            if turn.entry["id"] == "custom-1":
                 return False, None, "⚠️ My Groq: down."
             return True, "second panel answer", None
 
-        w._attempt_settings_entry = _attempt
-        with self._panel([entry1, entry2]), \
+        with self._panel([entry1, entry2]), per_entry(_answer), \
                 mock.patch.object(memory, "build_context_block", lambda q: ""):
             out = _run(w)
         self.assertEqual(out.get("ok"), "second panel answer")
         self.assertEqual(order, ["custom-1", "custom-2"])
-        self.assertIn("panel-key-1", w._attempted_api_keys)
 
     def test_gate_does_not_short_circuit_with_coding_only_config(self):
         entry = {"id": "custom-1", "name": "My Mistral", "check_kind": "mistral",
-                 "api_key": "coding-key", "model": "", "base_url": ""}
+                 "api_key": "coding-key", "model": "m", "base_url": ""}
         w = _worker(ide_scoped=True)
-        w._attempt_settings_entry = lambda e: (True, "coding done", None)
         with mock.patch.object(act_script, "region_pool",
-                                  lambda role: [entry] if role == "coding" else []), \
+                               lambda role: [entry] if role == "coding" else []), \
+                per_entry(lambda t: (True, "coding done", None)), \
                 mock.patch.object(memory, "build_context_block", lambda q: ""):
             out = _run(w)
         self.assertEqual(out.get("ok"), "coding done")
         self.assertNotIn("No API key found", out.get("err", ""))
 
-    def test_done_key_is_not_replayed_to_env_tier(self):
-        """A panel key that already failed is recorded, so the
-        plain-text extras tier below won't dress the same credential in
-        a different costume and try it again."""
+    def test_a_failing_key_is_dialed_once_per_turn(self):
+        """The plan dedupes by (kind, key, model): a key that already
+        failed this turn is never re-tried dressed as another entry."""
         entry = {"id": "custom-1", "name": "My Groq", "check_kind": "groq",
-                 "api_key": "panel-key", "model": "", "base_url": ""}
+                 "api_key": "panel-key", "model": "m", "base_url": ""}
+        twin = dict(entry, id="custom-1b", name="Same key again")
         w = _worker(ide_scoped=False)
-        w._try_groq_with = lambda key, model=None: (False, None, "⚠️ down.")
-        w._try_gemini = lambda: (False, None, None)
-        w._try_groq = lambda: (False, None, None)
-        w._try_mistral = lambda: (False, None, None)
-        with                 self._panel([entry]), \
+        calls = []
+        with self._panel([entry, twin]), \
+                per_entry(lambda t: calls.append(t.entry["id"]) or (False, None, "⚠️ down.")), \
                 mock.patch.object(memory, "build_context_block", lambda q: ""):
-            _run(w)
-        self.assertIn("panel-key", w._attempted_api_keys)
-        # And the extras tier honours that record, never re-trying the
-        # same key dressed up as a settings entry.
-        with mock.patch.object(act_script, "region_pool", lambda role: [entry]), \
-                mock.patch.object(act_script, "call_model",
-                                  side_effect=AssertionError("must not re-try")):
-            ok, text, err = w._try_voice_extras()
-        self.assertEqual((ok, text, err), (False, None, None))
+            out = _run(w)
+        self.assertEqual(calls, ["custom-1"])
+        self.assertIn("down", out.get("err", ""))
 
 
-class ExtrasRegionTests(unittest.TestCase):
-    """The last-resort tier is region-aware per surface."""
+class PlanRegionTests(unittest.TestCase):
+    """The whole plan (ranked + last-resort) is region-aware per surface."""
 
     def setUp(self):
         _app()
 
-    def _extras_role(self, worker):
+    def _roles(self, worker):
         roles = []
-        with mock.patch.object(
-                act_script, "region_pool",
-                lambda role: roles.append(role) or []):
-            worker._try_voice_extras()
-        return roles
+        with mock.patch.object(act_script, "region_pool",
+                               lambda role, *a: roles.append(role) or []):
+            worker._harness_plan()
+        return set(roles)
 
-    def test_ide_extras_draw_from_coding_region(self):
-        self.assertEqual(self._extras_role(_worker(ide_scoped=True)), ["coding"])
+    def test_ide_plan_draws_from_coding_region(self):
+        self.assertEqual(self._roles(_worker(ide_scoped=True)), {"coding"})
 
-    def test_circle_extras_draw_from_voice_region(self):
-        self.assertEqual(self._extras_role(_worker(ide_scoped=False)), ["voice"])
+    def test_circle_plan_draws_from_voice_region(self):
+        self.assertEqual(self._roles(_worker(ide_scoped=False)), {"voice"})
 
 
 class ContinuityTests(unittest.TestCase):
@@ -301,29 +309,21 @@ class ContinuityTests(unittest.TestCase):
     def tearDown(self):
         memory._clear_recent_turns()
 
+    _PANEL = {"id": "panel-gemini", "name": "Gemini", "check_kind": "gemini",
+              "api_key": "panel-key", "model": "gemini-x", "base_url": ""}
+
     def test_ide_turn_sees_the_previous_exchange(self):
         memory.remember_recent_turn("user", "build me a snake game")
         memory.remember_recent_turn("friday", "Wrote snake.py (214 lines).")
-
-        # The reply now flows through the panel entry's own api_key
-        # (_try_gemini_with) -- nothing reads the process environment.
-        panel_entry = {"id": "panel-gemini", "name": "Gemini",
-                       "check_kind": "gemini", "api_key": "panel-key",
-                       "model": "", "base_url": ""}
         w = _worker("continue", ide_scoped=True)
         prompts = []
-
-        def _capture(key, model=None):
-            prompts.append(w._system_prompt())
-            return True, "Continuing the snake game now.", None
-
-        w._try_gemini_with = _capture
-        env_called = []
         with mock.patch.object(act_script, "region_pool",
-                               lambda role: [panel_entry] if role == "coding" else []), \
+                               lambda role: [self._PANEL] if role == "coding" else []), \
+                per_entry(lambda t: prompts.append(t.system)
+                          or (True, "Continuing the snake game now.", None)), \
                 mock.patch.object(memory, "embed_text", side_effect=Exception("offline")), \
                 mock.patch.object(agent_tools, "get_environment_snapshot",
-                                  side_effect=lambda: env_called.append(True) or ""):
+                                  side_effect=lambda: ""):
             out = _run(w)
         self.assertEqual(out.get("ok"), "Continuing the snake game now.")
         self.assertEqual(len(prompts), 1)
@@ -331,13 +331,10 @@ class ContinuityTests(unittest.TestCase):
         self.assertIn("Wrote snake.py", prompts[0])
 
     def test_ide_turn_still_skips_the_screen_snapshot(self):
-        panel_entry = {"id": "panel-gemini", "name": "Gemini",
-                       "check_kind": "gemini", "api_key": "panel-key",
-                       "model": "", "base_url": ""}
         w = _worker("continue", ide_scoped=True)
-        w._try_gemini_with = lambda key, model=None: (True, "ok", None)
         with mock.patch.object(act_script, "region_pool",
-                               lambda role: [panel_entry] if role == "coding" else []), \
+                               lambda role: [self._PANEL] if role == "coding" else []), \
+                per_entry(lambda t: (True, "ok", None)), \
                 mock.patch.object(memory, "build_context_block", lambda q: ""), \
                 mock.patch.object(agent_tools, "get_environment_snapshot",
                                   side_effect=AssertionError(
@@ -346,14 +343,11 @@ class ContinuityTests(unittest.TestCase):
         self.assertEqual(out.get("ok"), "ok")
 
     def test_circle_turn_still_gets_its_screen_snapshot(self):
-        panel_entry = {"id": "panel-gemini", "name": "Gemini",
-                       "check_kind": "gemini", "api_key": "panel-key",
-                       "model": "", "base_url": ""}
         w = _worker("what's open?", ide_scoped=False)
-        w._try_gemini_with = lambda key, model=None: (True, "ok", None)
         snapshots = []
         with mock.patch.object(act_script, "region_pool",
-                               lambda role: [panel_entry] if role == "voice" else []), \
+                               lambda role: [self._PANEL] if role == "voice" else []), \
+                per_entry(lambda t: (True, "ok", None)), \
                 mock.patch.object(memory, "build_context_block", lambda q: ""), \
                 mock.patch.object(agent_tools, "get_environment_snapshot",
                                   side_effect=lambda: snapshots.append(True) or "screen state"):

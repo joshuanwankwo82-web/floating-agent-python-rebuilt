@@ -14,6 +14,7 @@ from PySide6.QtCore import (QAbstractListModel, QModelIndex, QObject, Qt,
                             QTimer, QUrl, Property, Signal, Slot)
 
 import model_kinds
+import permissions
 import model_rank
 import token_meter
 import provider_autodetect as pa
@@ -57,24 +58,73 @@ FALLBACK_THEME = {
 
 
 def theme_colors():
-    """Friday's live palette if the IDE module is already loaded, else the default."""
+    """Friday's current theme (grey/black/white -- Friday's circle -> Theme),
+    from the IDE's live palette if that module is loaded."""
+    try:
+        import friday_theme
+        colors = friday_theme.qml_colors()
+    except Exception:  # noqa: BLE001
+        colors = dict(FALLBACK_THEME)
     ide = sys.modules.get("ide")
-    colors = dict(FALLBACK_THEME)
+    if ide is not None and getattr(ide, "active_theme", None) is not None:
+        return colors           # qml_colors() already used ide.THEMES
     if ide is not None and isinstance(getattr(ide, "C", None), dict):
         colors.update({k: v for k, v in ide.C.items()
                        if k in colors and isinstance(v, str)})
     return colors
 
 
+def _connection_fields(entry):
+    """What a connectivity verdict depends on -- a change means re-check."""
+    return tuple(str(entry.get(k) or "").strip()
+                 for k in ("model", "api_key", "base_url", "api_style"))
+
+
+def _connection_changed(before, after):
+    """True when the model, key or URL changed, or the API style switched
+    (a style merely filled in where none was stored isn't a change)."""
+    if before[:3] != after[:3]:
+        return True
+    return bool(before[3] and after[3] and before[3] != after[3])
+
+
+def _auto_summary_text(results):
+    """"New models: 3 connected, 1 not connected, 1 unchanged (temporary)"."""
+    if not results:
+        return ""
+    ok = results.count("connected")
+    bad = results.count("error")
+    kept = results.count("kept")
+    parts = []
+    if ok:
+        parts.append(f"{ok} connected")
+    if bad:
+        parts.append(f"{bad} not connected")
+    if kept:
+        parts.append(f"{kept} couldn't be checked right now (rate limit/outage)")
+    noun = "New model" if len(results) == 1 else "New models"
+    return f"{noun}: " + ", ".join(parts) if parts else ""
+
+
+_PROFILE_TEXT = ("name", "dev_names", "bio", "interests", "goals", "photo")
+
+
 def _refresh_chat_badges():
-    """Open chat headers re-read the user's name/photo right away. Chat views
-    are Tk widgets on their own thread; tkinter queues the after() call onto
-    that thread, and a worker thread does the waiting so Qt never blocks."""
-    view = sys.modules.get("friday_chat.view")
-    refresh = getattr(view, "refresh_presence_from_any_thread", None)
-    if refresh is not None:
-        threading.Thread(target=refresh, name="FridayPresenceRefresh",
-                         daemon=True).start()
+    """Open Chat windows re-read the user's name/photo right away, through
+    the shared panel event hub (qt_panel_bridge.events)."""
+    import qt_panel_bridge
+    qt_panel_bridge.announce_profile_changed()
+
+
+def _announce_models_changed():
+    """Open Chat windows refresh their model picker (names, status dots)."""
+    import qt_panel_bridge
+    qt_panel_bridge.announce_models_changed()
+
+
+def _ok_code(ok):
+    """check result -> signal code: 1 ok, 0 failed, -1 temporary (ok is None)."""
+    return -1 if ok is None else (1 if ok else 0)
 
 
 def _key(faculty, entry_id):
@@ -224,7 +274,19 @@ class SettingsBackend(QObject):
     tokensChanged = Signal()
     _tokensDirty = Signal()           # from token_meter, on any thread
     _scoresRefreshed = Signal()
-    _checkDone = Signal(str, bool, str)
+    # ok: 1 = connected, 0 = failed, -1 = temporary (keep the old status)
+    _checkDone = Signal(str, int, str)
+    _checkAllDone = Signal()
+    checkingAllChanged = Signal()
+    _autoDone = Signal("QVariantList")
+    autoCheckChanged = Signal()
+    permissionsChanged = Signal()
+    _permissionsDirty = Signal()      # from permissions listeners, any thread
+    profileChanged = Signal(str)      # a web login was saved elsewhere (Friday) -> reload
+    _profileDirty = Signal(str)       # from user_profile listeners, any thread
+    _modelsDirty = Signal()           # Friday changed the models (settings_store listener)
+    usageChanged = Signal()           # Friday used a permission (shown under each switch)
+    _usageDirty = Signal()            # from permissions usage listeners, any thread
     _fetchDone = Signal("QVariantMap")
 
     def __init__(self, parent=None):
@@ -241,7 +303,14 @@ class SettingsBackend(QObject):
         self._kinds = {}          # model id -> {"kind", "source"} from the last fetch
         self._fetch_faculty = ""
         self._fetch_serial = 0
+        self._checking_all = False
+        self._all_keys = set()       # rows the running "Check all" owns
+        self._auto_keys = set()      # rows an automatic (just added/edited) check owns
+        self._auto_results = {}      # key -> "connected" | "error" | "kept" for the summary
+        self._auto_summary = ""
         self._checkDone.connect(self._finish_check)
+        self._checkAllDone.connect(self._finish_check_all)
+        self._autoDone.connect(self._finish_auto_check)
         self._fetchDone.connect(self._finish_fetch)
         # Token counts arrive from worker threads; repaint at most ~3x/second.
         self._token_timer = QTimer(self)
@@ -250,6 +319,16 @@ class SettingsBackend(QObject):
         self._token_timer.timeout.connect(self._refresh_tokens)
         self._tokensDirty.connect(self._token_timer.start)
         token_meter.add_listener(self._tokensDirty.emit)
+        self._permissionsDirty.connect(self.permissionsChanged)
+        permissions.add_listener(self._on_permissions_changed)
+        # Friday saving a web login (browser_login) refreshes the Profile page
+        self._profile_seen = {}           # site -> credential row as the page last loaded it
+        self._profileDirty.connect(self.profileChanged)
+        user_profile.add_listener(self._on_profile_changed)
+        self._modelsDirty.connect(self._reload_models)
+        self._usageDirty.connect(self.usageChanged)
+        permissions.add_usage_listener(self._usageDirty.emit)
+        settings_store.add_listener(self._modelsDirty.emit)
         self._scoresRefreshed.connect(self._rebuild)
         try:
             self._data = settings_store.load()
@@ -374,6 +453,7 @@ class SettingsBackend(QObject):
                 ranked.append((_rank_key(entry, kind, len(ranked)), row))
         rows = [row for _k, row in sorted(ranked, key=lambda pair: pair[0])]
         self._model.sync(rows)
+        _announce_models_changed()
         self._selected &= {r["key"] for r in rows}
         self.countsChanged.emit()
         self.selectionChanged.emit()
@@ -490,7 +570,7 @@ class SettingsBackend(QObject):
     # -- connectivity checks ----------------------------------------------
     @Slot(str)
     def check(self, key):
-        if self._closing:
+        if self._closing or key in self._checking:
             return
         _faculty, entry = self._entry(key)
         if entry is None:
@@ -508,30 +588,189 @@ class SettingsBackend(QObject):
             except Exception as exc:  # noqa: BLE001
                 ok, detail = False, str(exc) or "The check failed unexpectedly."
             if not self._closing:
-                self._checkDone.emit(key, bool(ok), str(detail or ""))
+                self._checkDone.emit(key, _ok_code(ok), str(detail or ""))
 
         threading.Thread(target=worker, name="FridaySettingsCheck",
                          daemon=True).start()
 
+    @Property(bool, notify=checkingAllChanged)
+    def checkingAll(self):
+        return self._checking_all
+
     @Slot()
     def checkAll(self):
+        """Token-free where possible (settings_checks.check_many): one free
+        catalog lookup per provider key instead of a generation per model,
+        capped pings only for models the catalog doesn't cover, paced per
+        provider. Temporary failures keep the old status. A second click
+        while a run is in progress is ignored."""
+        if self._checking_all or self._closing:
+            return
+        # rows already being checked (e.g. a model that was just added) keep
+        # their own run instead of being checked twice
+        items = [(faculty, entry) for faculty, entry in self._checkable()
+                 if _key(faculty, entry["id"]) not in self._checking]
+        if not items:
+            return
+        self._checking_all = True
+        self.checkingAllChanged.emit()
+        self._all_keys = set()
+        for faculty, entry in items:
+            key = _key(faculty, entry["id"])
+            self._checking.add(key)
+            self._all_keys.add(key)
+            self._model.update_row(key, status="checking", detail="")
+        snapshot = [(faculty, dict(entry)) for faculty, entry in items]
+
+        def on_result(faculty, entry_id, ok, detail):
+            if not self._closing:
+                self._checkDone.emit(_key(faculty, entry_id), _ok_code(ok),
+                                     str(detail or ""))
+
+        def worker():
+            try:
+                settings_checks.check_many(snapshot, on_result,
+                                           should_stop=lambda: self._closing)
+            except Exception:  # noqa: BLE001 -- check_many never raises; belt and braces
+                pass
+            finally:
+                if not self._closing:
+                    self._checkAllDone.emit()
+
+        threading.Thread(target=worker, name="FridaySettingsCheckAll",
+                         daemon=True).start()
+
+    def _checkable(self, keys=None):
+        """[(faculty, entry)] that a check can actually reach (a key, a URL
+        or a local engine), optionally only those `keys`."""
+        out = []
         for faculty, entries in self._data.items():
             for entry in entries:
+                if keys is not None and _key(faculty, entry["id"]) not in keys:
+                    continue
                 if (entry.get("api_key") or entry.get("base_url")
                         or entry.get("check_kind", "").startswith("local")):
-                    self.check(_key(faculty, entry["id"]))
+                    out.append((faculty, entry))
+        return out
 
-    @Slot(str, bool, str)
+    def _settle(self, keys):
+        """Rows a run skipped (e.g. stopped early) stop spinning and show
+        their stored status. Only `keys` -- never another run's rows."""
+        for key in list(keys):
+            if key not in self._checking:
+                continue
+            _faculty, entry = self._entry(key)
+            self._checking.discard(key)
+            self._model.update_row(key, status=(entry or {}).get("status") or "unknown")
+
+    @Slot()
+    def _finish_check_all(self):
+        self._checking_all = False
+        self.checkingAllChanged.emit()
+        if self._closing:
+            return
+        self._settle(self._all_keys)
+        self._all_keys = set()
+        self.countsChanged.emit()
+
+    # -- automatic checks: just-added / just-edited models ------------------
+    @Property(int, notify=autoCheckChanged)
+    def autoChecking(self):
+        """How many just-added (or just-edited) models are being checked."""
+        return len(self._auto_keys)
+
+    @Property(str, notify=autoCheckChanged)
+    def autoSummary(self):
+        """The last automatic check's outcome, e.g. "New models: 3 connected,
+        1 not connected" ('' while one runs or before the first)."""
+        return self._auto_summary
+
+    def _check_new(self, keys):
+        """Check only `keys` (models that were just added, or whose key/URL/
+        model just changed) -- with the same mostly token-free engine as
+        "Check all" (settings_checks.check_many: one catalog lookup per
+        provider key, a capped ping only when the catalog can't tell). Any
+        tokens it does spend land in the token calculator like every call.
+        Every other row keeps its status; nothing else is re-checked.
+        Returns how many rows it started checking."""
+        if self._closing:
+            return 0
+        keys = {k for k in keys if k not in self._checking}
+        items = self._checkable(keys)
+        if not items:
+            return 0
+        batch = []
+        for faculty, entry in items:
+            key = _key(faculty, entry["id"])
+            batch.append(key)
+            self._checking.add(key)
+            self._auto_keys.add(key)
+            self._model.update_row(key, status="checking", detail="")
+        self._auto_summary = ""
+        self.autoCheckChanged.emit()
+        snapshot = [(faculty, dict(entry)) for faculty, entry in items]
+
+        def on_result(faculty, entry_id, ok, detail):
+            if not self._closing:
+                self._checkDone.emit(_key(faculty, entry_id), _ok_code(ok),
+                                     str(detail or ""))
+
+        def worker():
+            try:
+                settings_checks.check_many(snapshot, on_result,
+                                           should_stop=lambda: self._closing)
+            except Exception:  # noqa: BLE001 -- check_many never raises
+                pass
+            finally:
+                if not self._closing:
+                    self._autoDone.emit(batch)
+
+        threading.Thread(target=worker, name="FridaySettingsCheckNew",
+                         daemon=True).start()
+        return len(batch)
+
+    @Slot("QVariantList")
+    def _finish_auto_check(self, batch):
+        if self._closing:
+            return
+        self._settle(batch)
+        self._auto_keys.difference_update(batch)
+        if not self._auto_keys:
+            results = [self._auto_results.pop(k) for k in list(self._auto_results)]
+            self._auto_summary = _auto_summary_text(results)
+        self.autoCheckChanged.emit()
+        self.countsChanged.emit()
+
+    @Slot(str, int, str)
     def _finish_check(self, key, ok, detail):
         if self._closing:
             return
         self._checking.discard(key)
+        if key in self._auto_keys and self._entry(key)[1] is not None:
+            self._auto_results[key] = ("kept" if ok < 0
+                                       else "connected" if ok else "error")
         faculty, entry_id = _split(key)
-        settings_store.update_check_result(self._data, faculty, entry_id, ok,
-                                           detail, time.time())
-        self._model.update_row(key, status="connected" if ok else "error",
-                               detail=detail)
+        if ok < 0:
+            # TEMPORARY problem (rate limit, provider outage, timeout): we
+            # learned nothing new, so the row keeps its previous status
+            # instead of a working model flipping to "Not connected" (and
+            # becoming a target for "Remove not connected").
+            _faculty, entry = self._entry(key)
+            previous = (entry or {}).get("status")
+            if previous not in ("connected", "error"):
+                previous = "unknown"
+            if entry is not None:
+                entry["detail"] = detail
+                entry["last_attempt"] = time.time()
+                settings_store.save(self._data)
+            self._model.update_row(key, status=previous, detail=detail)
+        else:
+            settings_store.update_check_result(self._data, faculty, entry_id,
+                                               bool(ok), detail, time.time())
+            self._model.update_row(key, status="connected" if ok else "error",
+                                   detail=detail)
         self.countsChanged.emit()
+        _announce_models_changed()
 
     # -- add / edit dialog ------------------------------------------------
     @Slot(str, result="QVariantMap")
@@ -740,14 +979,21 @@ class SettingsBackend(QObject):
             _faculty, entry = self._entry(edit_key)
             if entry is None:
                 return "That entry no longer exists."
+            before = _connection_fields(entry)
             entry.update(name=name or entry["name"], model=model,
                          api_key=api_key, base_url=base_url)
             if style:
                 entry["api_style"] = style
             if provider_hint:
                 entry["provider_hint"] = provider_hint
+            changed = _connection_changed(before, _connection_fields(entry))
+            if changed:
+                # the old verdict was about the old key/URL/model
+                entry["status"], entry["detail"] = "unknown", ""
             settings_store.save(self._data)
             self._rebuild()
+            if changed:
+                self._check_new([edit_key])
             return ""
         info = self._kinds.get(model)
         if info and info["kind"] != "other":
@@ -769,8 +1015,7 @@ class SettingsBackend(QObject):
             settings_store.save(self._data)
         self._reveal(faculty)
         self._rebuild()
-        if api_key or base_url:
-            self.check(_key(faculty, entry["id"]))
+        self._check_new([_key(faculty, entry["id"])])     # just this one
         return ""
 
     @Slot(str, str, str, str, str, result="QVariantMap")
@@ -805,15 +1050,89 @@ class SettingsBackend(QObject):
         if not count:
             return {"ok": True, "message":
                     "These free/trial models are already in the connection list."}
+        started = self._check_new([_key(f, e["id"]) for f, entries in added_by.items()
+                                   for e in entries])
         spread = ", ".join(f"{len(v)} to {f}" for f, v in added_by.items() if v)
+        checking = (f" Checking the {started} new one(s) now -- your other models keep "
+                    "their status." if started else "")
         return {"ok": True, "message":
-                f"Added {count} model row(s), each under its own kind: {spread}. "
-                "They stay unchecked until you check them; no generation calls were made."}
+                f"Added {count} model row(s), each under its own kind: {spread}.{checking}"}
 
     # -- profile ------------------------------------------------------------
     @Slot(result="QVariantMap")
     def loadProfile(self):
-        return user_profile.load()
+        data = user_profile.load()
+        self._profile_seen = {str(r.get("site", "")).lower(): dict(r)
+                              for r in data.get("credentials") or []}
+        self._profile_loaded = {k: data.get(k) for k in _PROFILE_TEXT}
+        self._profile_loaded["links"] = dict(data.get("links") or {})
+        self._profile_loaded["connected_apps"] = list(data.get("connected_apps") or [])
+        return data
+
+    @Slot(result="QVariantList")
+    def loadCredentials(self):
+        """Just the web-password rows (the page merges these in when Friday
+        saves a login, without touching the user's other unsaved edits)."""
+        rows = user_profile.load().get("credentials") or []
+        self._profile_seen = {str(r.get("site", "")).lower(): dict(r) for r in rows}
+        return rows
+
+    def _reload_models(self):
+        """Friday added/checked/removed a model: show it (and don't let a
+        later save here write the old list back)."""
+        if self._closing:
+            return
+        try:
+            self._data = settings_store.load()
+        except Exception:  # noqa: BLE001
+            return
+        self._rebuild()
+
+    def _on_profile_changed(self, kind, site):
+        if not self._closing:
+            self._profileDirty.emit(str(site or ""))
+
+    def _merge_changed_fields(self, data):
+        """A field Friday changed (update_profile) since the page loaded,
+        and the user didn't touch on the page, keeps Friday's value."""
+        loaded = getattr(self, "_profile_loaded", None)
+        if not loaded:
+            return
+        try:
+            current = user_profile.load()
+        except Exception:  # noqa: BLE001
+            return
+        for key in _PROFILE_TEXT:
+            if current.get(key) != loaded.get(key) and data.get(key) == (loaded.get(key) or ""):
+                data[key] = current.get(key) or ""
+        for key, value in (current.get("links") or {}).items():
+            was = loaded["links"].get(key, "")
+            if value != was and data["links"].get(key, "") == (was or ""):
+                data["links"][key] = value
+        if list(current.get("connected_apps") or []) != loaded["connected_apps"] \
+                and data["connected_apps"] == loaded["connected_apps"]:
+            data["connected_apps"] = list(current.get("connected_apps") or [])
+
+    def _merge_new_credentials(self, rows):
+        """Keep web logins saved since the page loaded (Friday's
+        browser_login, maybe from another process): rows the page never saw
+        are added, and rows the page didn't touch take the vault's newer
+        version. Rows the user deleted on the page stay deleted."""
+        try:
+            current = user_profile.load().get("credentials") or []
+        except Exception:  # noqa: BLE001
+            return rows
+        seen = self._profile_seen
+        page = {str(r.get("site", "")).lower(): i for i, r in enumerate(rows)}
+        out = list(rows)
+        for row in current:
+            key = str(row.get("site", "")).lower()
+            if key not in seen and key not in page:
+                out.append(dict(row))                       # new since load
+            elif key in page and key in seen and dict(row) != seen[key] \
+                    and dict(out[page[key]]) == seen[key]:
+                out[page[key]] = dict(row)                  # updated since load, untouched here
+        return out
 
     @Slot("QVariantMap", result=str)
     def saveProfile(self, profile):
@@ -827,8 +1146,15 @@ class SettingsBackend(QObject):
         data["connected_apps"] = [a.strip() for a in apps.split(",") if a.strip()]
         for key in ("emails", "github_authors", "credentials"):
             data[key] = [dict(row) for row in (profile.get(key) or [])]
+        data["credentials"] = self._merge_new_credentials(data["credentials"])
+        self._merge_changed_fields(data)
         try:
             user_profile.save(data)
+            self._profile_seen = {str(r.get("site", "")).lower(): dict(r)
+                                  for r in data["credentials"]}
+            self._profile_loaded = {k: data.get(k) for k in _PROFILE_TEXT}
+            self._profile_loaded["links"] = dict(data["links"])
+            self._profile_loaded["connected_apps"] = list(data["connected_apps"])
         except Exception as exc:  # noqa: BLE001
             return "Save FAILED: " + str(exc)
         _refresh_chat_badges()
@@ -854,7 +1180,81 @@ class SettingsBackend(QObject):
 
     # -- lifecycle --------------------------------------------------------
     @Slot()
+    # -- Permissions page ----------------------------------------------------
+    def _on_permissions_changed(self, _changed):
+        if not self._closing:
+            self._permissionsDirty.emit()
+
+    @Property("QVariantList", constant=True)
+    def permissionGroups(self):
+        """The fixed layout: [{id, title, permissions: [{id, title,
+        description, offNote, icon, sensitive, requires, requiresTitle,
+        actions, ...}]}]. Live on/off state is permissionStates -- kept
+        apart so the page's rows stay put (and animate) when a switch
+        flips instead of being rebuilt."""
+        return permissions.describe()
+
+    @Property("QVariantMap", notify=permissionsChanged)
+    def permissionStates(self):
+        """{id: {"on": the user's switch, "blocked": its parent is off}}"""
+        out = {}
+        for group in permissions.describe():
+            for row in group["permissions"]:
+                out[row["id"]] = {"on": row["on"], "blocked": row["blocked"]}
+        return out
+
+    @Property("QVariantMap", notify=usageChanged)
+    def permissionUsage(self):
+        """{id: {count, last (ms since epoch), tool}} -- what Friday used."""
+        return {k: {"count": int(v.get("count", 0)), "last": float(v.get("last", 0)) * 1000.0,
+                    "tool": str(v.get("tool", ""))}
+                for k, v in permissions.usage().items()}
+
+    @Slot()
+    def clearPermissionUsage(self):
+        permissions.clear_usage()
+
+    @Property(int, notify=permissionsChanged)
+    def permissionsAllowed(self):
+        return sum(1 for p in permissions.PERMISSIONS if permissions.is_allowed(p["id"]))
+
+    @Property(int, constant=True)
+    def permissionsTotal(self):
+        return len(permissions.PERMISSIONS)
+
+    @Property(str, constant=True)
+    def permissionsFile(self):
+        return permissions.path()
+
+    @Slot(str, bool)
+    def setPermission(self, permission_id, on):
+        try:
+            permissions.set_allowed(permission_id, bool(on))
+        except Exception as exc:  # noqa: BLE001
+            self.notice.emit("Permissions", f"Couldn't save that change: {exc}")
+            self.permissionsChanged.emit()     # put the switch back
+
+    @Slot(bool)
+    def setAllPermissions(self, on):
+        try:
+            permissions.set_many({p["id"]: bool(on) for p in permissions.PERMISSIONS})
+        except Exception as exc:  # noqa: BLE001
+            self.notice.emit("Permissions", f"Couldn't save that change: {exc}")
+            self.permissionsChanged.emit()
+
+    @Slot()
+    def resetPermissions(self):
+        try:
+            permissions.reset()
+        except Exception as exc:  # noqa: BLE001
+            self.notice.emit("Permissions", f"Couldn't save that change: {exc}")
+            self.permissionsChanged.emit()
+
     def shutdown(self):
         self._closing = True
+        permissions.remove_listener(self._on_permissions_changed)
+        user_profile.remove_listener(self._on_profile_changed)
+        settings_store.remove_listener(self._modelsDirty.emit)
+        permissions.remove_usage_listener(self._usageDirty.emit)
         token_meter.remove_listener(self._tokensDirty.emit)
         token_meter.flush()

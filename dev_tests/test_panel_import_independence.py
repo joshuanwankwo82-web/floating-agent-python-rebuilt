@@ -8,7 +8,7 @@ import sys
 
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-MODULES = ("settings_panel", "notepad_panel", "conversation_panels", "app_panels")
+MODULES = ("settings_panel", "todo_panel", "todo_data", "conversation_panels", "app_panels")
 
 
 def main():

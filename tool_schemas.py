@@ -25,7 +25,11 @@ TOOL_SCHEMAS = [
             "description": (
                 "Search the web for current information and return results "
                 "with source links. Use for anything time-sensitive, "
-                "recent, or possibly outside your training data."
+                "recent, or possibly outside your training data. Runs in a "
+                "hidden background browser (DuckDuckGo) -- nothing opens in "
+                "the Browser panel or on the user's screen; read a result "
+                "with read_webpage. For "
+                "research that needs several sources, prefer browser_run_task."
             ),
             "parameters": {
                 "type": "object",
@@ -41,10 +45,11 @@ TOOL_SCHEMAS = [
         "function": {
             "name": "browser_navigate",
             "description": (
-                "Open a real browser and navigate to a URL (launches on "
-                "first use; reuses the same browser/page on later calls). "
-                "Use for research/form-filling that needs a real rendered "
-                "page, not just web_search's text snippets."
+                "Open a page in Friday's browser panel -- the visible "
+                "browser the user shares with Friday -- and wait for it to "
+                "load. Friday works in his own tab, which later browser_* "
+                "calls act on. Use for research/form-filling that needs a "
+                "real rendered page, not just search snippets."
             ),
             "parameters": {
                 "type": "object",
@@ -213,7 +218,7 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "browser_current_state",
-            "description": "Report whether a browser session is open right now, and if so what page it's on -- check before assuming browser_click/browser_fill/etc. have anything to act on.",
+            "description": "Report whether Friday's browser panel is open, which page is on screen (Friday's tab or the user's), and the open tabs -- check before assuming browser_click/browser_fill/etc. have anything to act on.",
             "parameters": {"type": "object", "properties": {}},
         },
     },
@@ -221,8 +226,91 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "browser_close",
-            "description": "Close the browser session and free its resources. The next browser_navigate call starts a fresh one.",
+            "description": "Close Friday's own tab in the browser panel (the user's tabs and the panel stay open). The next browser_navigate opens a fresh tab.",
             "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "browser_search",
+            "description": (
+                "Search the web with DuckDuckGo in Friday's browser panel "
+                "(the user watches the results page) and return the top "
+                "results with links. Open one with browser_navigate and read "
+                "it with browser_read_text."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "What to search for."}
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "browser_login",
+            "description": (
+                "Sign in to a website in Friday's browser panel. Uses the login "
+                "saved in the user's Profile (Settings > Profile > Web passwords) "
+                "-- the password goes straight from the encrypted vault into the "
+                "page and you never see it. If there's no saved login (or it no "
+                "longer works) it asks the user to sign in in the browser, waits "
+                "for them (up to 5 minutes) and saves what they typed to their "
+                "Profile. Two-factor codes and captchas are handed to the user "
+                "too. Use this whenever a task needs the user signed in -- never "
+                "type passwords with browser_fill and never ask for a password in chat."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "site": {"type": "string", "description": "The website, e.g. 'github.com'. Opened first if Friday's tab isn't on it. Empty = the site already open in Friday's tab."},
+                    "username": {"type": "string", "description": "Which saved account to use when the user has more than one for the site."},
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_saved_logins",
+            "description": "List the websites the user has saved logins for in Settings > Profile > Web passwords, with account names (passwords are never shown).",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "browser_run_task",
+            "description": (
+                "Do a whole web task with Friday's Browser Act Script -- the preferred "
+                "way to handle anything on the web that takes more than one step. Friday "
+                "picks the kind and effort himself: Look up (one fact, hidden browser, "
+                "Quick), Research and compare (several cited sources, Deep), Do on a site "
+                "(sign in, fill forms, create, post -- the visible Browser panel, Guided), "
+                "Check a web page (does it load/work, console errors -- visible panel, "
+                "Guided). It plans, does one action at a time, checks the page after each, "
+                "retries failed steps up to twice, signs in only with saved logins, and "
+                "stops after 30 steps to ask whether to continue. It PAUSES to ask the user "
+                "before submitting any form, paying, buying, sending messages/emails, "
+                "posting publicly, deleting, changing account settings or accepting terms, "
+                "and when a detail is missing: ask the user exactly that question, then "
+                "call this tool again with resume_id and their answer."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "task": {"type": "string", "description": "The web task in full, in the user's words (keep 'go deep' / 'just do it quickly' if they said it)."},
+                    "effort": {"type": "string", "enum": ["auto", "quick", "guided", "deep"], "description": "auto (default, Friday decides) or the effort the user asked for."},
+                    "resume_id": {"type": "string", "description": "To continue a paused task: the id it gave."},
+                    "answer": {"type": "string", "description": "With resume_id: the user's answer, in their words."},
+                },
+                "required": [],
+            },
         },
     },
     {
@@ -433,75 +521,179 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "add_task",
-            "description": "Add a task/reminder for the user to Friday's task list.",
+            "description": "Add a task to the user's to-do list (the To-do panel shows it live). Use it whenever the user mentions something to do, a reminder or a deadline. A due time rings a reminder through the panel clock.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "text": {"type": "string", "description": "What the task is."},
+                    "text": {
+                        "type": "string",
+                        "description": "What the task is, short."
+                    },
                     "due": {
                         "type": "string",
-                        "description": "Optional due date/time, in whatever form the user gave it.",
+                        "description": "Optional due date/time in the user's words or ISO: 'today', 'tomorrow 5pm', 'friday', 'in 2 hours', '24 Nov 9:30', '2026-11-30 17:00'."
                     },
+                    "list_name": {
+                        "type": "string",
+                        "description": "Which list, e.g. 'Work', 'Personal' or 'Shopping' (default: the first list). A list that doesn't exist yet is created."
+                    },
+                    "priority": {
+                        "type": "string",
+                        "description": "'high', 'medium', 'low' or '' (none)."
+                    },
+                    "notes": {
+                        "type": "string",
+                        "description": "Optional details."
+                    },
+                    "subtask_of": {
+                        "type": "string",
+                        "description": "Make it a subtask of this task (its number or words from its title)."
+                    }
                 },
-                "required": ["text"],
-            },
-        },
+                "required": [
+                    "text"
+                ]
+            }
+        }
     },
     {
         "type": "function",
         "function": {
             "name": "list_tasks",
-            "description": "List the user's tasks.",
+            "description": "List the user's to-do tasks, grouped, with numbers, lists, due dates, priorities and subtask progress.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "status": {
                         "type": "string",
-                        "description": "'pending' (default), 'done', or 'all'.",
+                        "description": "'pending' (default; to do + in progress), 'in progress' (only started ones), 'done' or 'all'."
+                    },
+                    "list_name": {
+                        "type": "string",
+                        "description": "Only this list, e.g. 'Work'."
+                    },
+                    "view": {
+                        "type": "string",
+                        "description": "'today' (overdue + due today), 'planned' (everything with a date) or '' for the normal listing."
                     }
                 },
-            },
-        },
+                "required": []
+            }
+        }
     },
     {
         "type": "function",
         "function": {
             "name": "complete_task",
-            "description": (
-                "Mark a task done, by its exact number or by searching "
-                "its text."
-            ),
+            "description": "Tick a task off (its subtasks too), by its number or words from its title. If several match, it lists them so you can ask which one.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "which": {
                         "type": "string",
-                        "description": "A task id, or text to search for among pending tasks.",
+                        "description": "A task number ('12' or '#12') or words from its title."
+                    },
+                    "undo": {
+                        "type": "boolean",
+                        "description": "True puts a done task back on the list instead."
                     }
                 },
-                "required": ["which"],
-            },
-        },
+                "required": [
+                    "which"
+                ]
+            }
+        }
     },
     {
         "type": "function",
         "function": {
             "name": "delete_task",
-            "description": (
-                "Delete a task outright (as opposed to marking it done), "
-                "by its exact number or by searching its text."
-            ),
+            "description": "Delete a task outright (with its subtasks), as opposed to ticking it off, by its number or words from its title.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "which": {
                         "type": "string",
-                        "description": "A task id, or text to search for among all tasks.",
+                        "description": "A task number or words from its title (pending or done)."
                     }
                 },
-                "required": ["which"],
-            },
-        },
+                "required": [
+                    "which"
+                ]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "update_task",
+            "description": "Change a task: rename it, move it between the board's columns (to do / in progress / done), move or clear its due date, move it to another list, set its priority, notes or reminder. Only the fields you pass change.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "which": {
+                        "type": "string",
+                        "description": "The task number or words from its title."
+                    },
+                    "text": {
+                        "type": "string",
+                        "description": "A new title."
+                    },
+                    "due": {
+                        "type": "string",
+                        "description": "A new due date/time ('tomorrow 9am', 'friday', ...) or 'none' to clear it."
+                    },
+                    "list_name": {
+                        "type": "string",
+                        "description": "Move it to this list."
+                    },
+                    "priority": {
+                        "type": "string",
+                        "description": "'high', 'medium', 'low' or 'none'."
+                    },
+                    "notes": {
+                        "type": "string",
+                        "description": "New notes ('none' clears them)."
+                    },
+                    "remind": {
+                        "type": "string",
+                        "description": "'on' or 'off': ring at the due time or not."
+                    },
+                    "status": {
+                        "type": "string",
+                        "description": "Move it to a board column: 'to do', 'in progress' (the user started it) or 'done'."
+                    }
+                },
+                "required": [
+                    "which"
+                ]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "manage_task_lists",
+            "description": "Show or manage the to-do lists (e.g. Personal, Work, Groceries): show them with open-task counts, add, rename, delete (deletes its tasks too; confirm with the user first) or clear_completed.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "description": "'show' (default), 'add', 'rename', 'delete' or 'clear_completed'."
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "The list to act on (or the new list's name for 'add'; empty with clear_completed = every list)."
+                    },
+                    "new_name": {
+                        "type": "string",
+                        "description": "The new name, for 'rename'."
+                    }
+                },
+                "required": []
+            }
+        }
     },
     {
         "type": "function",
@@ -529,22 +721,31 @@ TOOL_SCHEMAS = [
         "function": {
             "name": "open_app",
             "description": (
-                "Opens a real native desktop application -- Chrome, "
-                "Notepad, Calculator, Settings, Chat, Profile, Image "
-                "Generation, or Video Generation so far -- as one of "
-                "Friday's own tracked panels, the same way opening the IDE "
-                "already is: Friday launches it, remembers it as his, and "
-                "it can later be minimized into a small pill under his "
-                "floating circle. This really launches the real "
-                "application (or, for the fully built-in panels, Friday's "
-                "own real panel); it does not simulate it inside the IDE. "
+                "Opens one of Friday's own panels -- Browser, To-do, "
+                "Settings, Chat, Profile, Image Generation, or Video "
+                "Generation -- as one of his tracked panels, the same way "
+                "opening the IDE already is: Friday opens it, remembers it "
+                "as his, and it can later be minimized into a small pill "
+                "under his floating circle. It does not simulate it inside "
+                "the IDE. Browser is Friday's own built-in web browser "
+                "(tabs, history, DuckDuckGo search) that the user and Friday "
+                "share; 'open the browser', 'open a browser' and 'open "
+                "chrome' all mean this one (pass url to open a page in it). "
+                "All of Friday's web work happens in it -- web_search, the "
+                "browser_* tools and the IDE's Open in Browser. There is no "
+                "Chrome or Calculator panel any more. "
+                "To-do is the user's to-do list (lists, subtasks, due dates, "
+                "priorities, reminders); 'open notepad'/'my notes' open it too "
+                "(Notepad was replaced). To add or change tasks use add_task / "
+                "update_task / complete_task -- opening the panel is only for "
+                "showing it. "
                 "Settings lists every AI model/API key Friday knows about "
                 "by faculty, with masked keys and a live connectivity "
                 "check -- open it for anything about managing Friday's AI "
                 "providers or API keys, e.g. 'open settings', 'show me the "
                 "AI model settings', 'check my API keys'. Chat is a "
-                "complete local CustomTkinter chat surface. Video "
-                "Generation is a complete local CustomTkinter motion "
+                "complete local chat surface. Video "
+                "Generation is a complete local motion "
                 "panel that can render deterministic GIF/MP4 motion "
                 "studies; callers must describe those renders as local "
                 "renderer output, not AI video. Profile and Image "
@@ -557,18 +758,18 @@ TOOL_SCHEMAS = [
                     "name": {
                         "type": "string",
                         "description": (
-                            "Which app to open -- 'chrome', 'notepad', "
-                            "'calculator', 'settings', 'chat', 'profile', "
+                            "Which app to open -- 'browser', 'todo', "
+                            "'settings', 'chat', 'profile', "
                             "'image_gen', or 'video_gen'."
                         ),
                     },
                     "url": {
                         "type": "string",
-                        "description": "Chrome only -- a URL to open (a new tab if Chrome is already open).",
+                        "description": "Browser only -- a web address (or search words) to open (a new tab if the Browser is already open).",
                     },
                     "content": {
                         "type": "string",
-                        "description": "Optional draft text for Notepad, Chat, or Video Generation.",
+                        "description": "Optional: for To-do, each line becomes a task; draft text for Chat or Video Generation.",
                     },
                 },
                 "required": ["name"],
@@ -678,63 +879,6 @@ TOOL_SCHEMAS = [
                         "type": "string",
                         "description": "Which panel to close, or 'all'.",
                     }
-                },
-                "required": ["which"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "type_in_app",
-            "description": (
-                "Types text into the active tab of an already-open "
-                "Notepad panel at the current cursor position -- direct "
-                "and fully reliable, since Notepad is Friday's own "
-                "built-in editor widget now."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "which": {
-                        "type": "string",
-                        "description": "Which open panel to type into.",
-                    },
-                    "text": {
-                        "type": "string",
-                        "description": "The text to type.",
-                    },
-                },
-                "required": ["which", "text"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "save_app_file",
-            "description": (
-                "Saves an open Notepad panel's real, current content to "
-                "a real file on the user's PC. Call this whenever the "
-                "user asks to save/export what's in Notepad."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "which": {
-                        "type": "string",
-                        "description": "Which open panel to save (currently only 'notepad').",
-                    },
-                    "path": {
-                        "type": "string",
-                        "description": (
-                            "Where to save it, e.g. 'notes.txt' or "
-                            "'Desktop/notes.txt' (resolved against the "
-                            "user's home directory if relative). Leave "
-                            "blank to reuse the tab's existing save path, "
-                            "or let Friday pick a sensible default."
-                        ),
-                    },
                 },
                 "required": ["which"],
             },
@@ -1232,7 +1376,7 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "ide_open_in_browser",
-            "description": "Open the current HTML file, or the IDE's currently running dev server, in the system's default web browser, same as Run > Open in Browser (Agent Mode must be on).",
+            "description": "Open the current HTML file, or the IDE's currently running dev server, in Friday's own Browser panel (a new tab), same as Run > Open in Browser (Agent Mode must be on). Then test or read the page there with the browser_* tools.",
             "parameters": {"type": "object", "properties": {}},
         },
     },
@@ -1510,6 +1654,132 @@ TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
+            "name": "ide_list_frontend_skills",
+            "description": "List Friday's frontend skill folder (frontend_skill/: appearance, interface, workflow): the INDEX (the compulsory step-by-step sequence, steps 1-15, and the tools) and every skill file in step order. Use it to find the name of a skill to load with ide_get_frontend_skill_doc.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "include_source": {
+                        "type": "boolean",
+                        "description": "Also list the upstream taste-skill originals (loadable as source/<name>)."
+                    }
+                }
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "ide_get_frontend_skill_doc",
+            "description": "Load ONE file from Friday's frontend skill folder, when you reach its step (not the whole folder up front). Accepts PROJECT_TYPE (step 1 selector), a path (appearance/02_layout_geometry/02_heroes, interface/01_component_states/02_state_matrix), a short name (heroes, state matrix, feedback, forms, controls, routing, project setup, build sequence, finish gate), a pillar (appearance, interface, workflow), a classic style (brutalist, minimalist, stitch), an upstream original (source/motion, source/sections-library) or a library file (palettes.json, type.json, heroes.json).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "The skill to load."
+                    }
+                },
+                "required": [
+                    "name"
+                ]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "ide_frontend_deal",
+            "description": "Deal the design system from Friday's curated library: three trade-fit palettes, three type pairings, radius and button look, plus (landing/marketing) the hero, section parts (nav, footer, close, rhythm, mark) and motion moment(s), away from this workspace's history. Returns the ready <head> block (font link + :root tokens). Take the FIRST palette and pairing; never pick colours or fonts by taste.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "kind": {
+                        "type": "string",
+                        "description": "software | gaming | tech | product | service | place (aliases like saas, ai, cafe, clinic, shop work)."
+                    },
+                    "trade": {
+                        "type": "string",
+                        "description": "What the business is in plain words, e.g. 'bakery', 'law firm', 'developer tools'."
+                    },
+                    "has": {
+                        "type": "string",
+                        "description": "Comma-separated material the brief really has: photo, ui, film, object, setting."
+                    },
+                    "long_page": {
+                        "type": "boolean",
+                        "description": "True for 8+ sections (two moments)."
+                    },
+                    "dark": {
+                        "type": "boolean",
+                        "description": "Ask for a dark page (tech kinds only)."
+                    },
+                    "record": {
+                        "type": "boolean",
+                        "description": "Save the deal to the workspace history (default true)."
+                    },
+                    "project_type": {
+                        "type": "string",
+                        "description": "landing | marketing | spa | web app (PROJECT_TYPE.md). SPA and web app get palette, type, radius and buttons only."
+                    }
+                },
+                "required": [
+                    "kind"
+                ]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "ide_frontend_install_kit",
+            "description": "Copy the frontend CSS/JS system (system.css/js, starter.html, ui cards and fragments, motion, layout, icons, backgrounds, moments, diagrams) into the open workspace so the classes the frontend skills use exist. Never edit the copied kit files.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "folder": {
+                        "type": "string",
+                        "description": "Workspace-relative folder (default 'assets')."
+                    },
+                    "overwrite": {
+                        "type": "boolean",
+                        "description": "Replace files that already exist (default false)."
+                    },
+                    "include_effects": {
+                        "type": "boolean",
+                        "description": "Also copy effects, fx components and scenes: software, gaming and tech pages ONLY."
+                    }
+                }
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "ide_frontend_check_page",
+            "description": "Statically check a built page against the frontend skills: head tags, lang, alt, labels, heading order, tabindex, link targets, copy slop, banned fonts, violet, effects on non-tech kinds, scroll reveals, carousels, image sizing and weight. Returns CHECK: PASS or each FAIL/WARN with its fix and what still needs a visual check. Fix every FAIL and re-run.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Workspace-relative page path (default 'index.html')."
+                    },
+                    "kind": {
+                        "type": "string",
+                        "description": "software, gaming, tech, product, service, place, or 'app' for an application."
+                    },
+                    "project_type": {
+                        "type": "string",
+                        "description": "landing | marketing | spa | web app. SPA and web app skip the website-only rules."
+                    }
+                }
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "ide_get_backend_skill",
             "description": (
                 "Load Friday's professional backend operating standard "
@@ -1542,6 +1812,31 @@ TOOL_SCHEMAS = [
                 "until it is."
             ),
             "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "ide_progress_update",
+            "description": (
+                "Tell the user in the IDE chat what you're doing right now: "
+                "1-3 plain first-person sentences -- what you're about to do "
+                "and why, what you noticed in the last results (an error, a "
+                "missing tool, a surprise), and how you'll check it. Call it "
+                "in the SAME turn as the action calls it describes, never on "
+                "a turn of its own. No code, no file lists -- each action "
+                "already shows under your message."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "message": {
+                        "type": "string",
+                        "description": "The update, in plain sentences.",
+                    },
+                },
+                "required": ["message"],
+            },
         },
     },
     {
@@ -1779,4 +2074,224 @@ TOOL_SCHEMAS = [
             },
         },
     },
+    # -- follow-up 14: background research + Friday's access to his panels --
+    {'type': 'function',
+      'function': {'name': 'read_webpage',
+                   'description': "Read a web page's text in the hidden background browser (nothing "
+                                  'opens on screen). Use it for research: open the results web_search '
+                                  'found, documentation, articles. JavaScript-heavy pages work.',
+                   'parameters': {'type': 'object',
+                                  'properties': {'url': {'type': 'string',
+                                                         'description': 'The page address.'},
+                                                 'max_chars': {'type': 'integer',
+                                                               'description': 'How much text to return '
+                                                                              '(default 8000).'}},
+                                  'required': ['url']}}},
+     {'type': 'function',
+      'function': {'name': 'get_profile',
+                   'description': 'Everything in Settings -> Profile that Friday may use, without any '
+                                  "secret: the user's name, bio, interests, goals, links, connected "
+                                  "apps and GitHub identities; Friday's own email addresses; and the "
+                                  'websites with saved logins (account names only).',
+                   'parameters': {'type': 'object', 'properties': {}, 'required': []}}},
+     {'type': 'function',
+      'function': {'name': 'update_profile',
+                   'description': "Change one field of the user's profile in Settings -> Profile -- "
+                                  'only when the user asks you to (e.g. "add photography to my '
+                                  'interests", "my website is now ada.dev").',
+                   'parameters': {'type': 'object',
+                                  'properties': {'field': {'type': 'string',
+                                                           'description': 'name, dev_names, bio, '
+                                                                          'interests, goals, photo, '
+                                                                          'connected_apps '
+                                                                          '(comma-separated), or '
+                                                                          'links.<site> e.g. '
+                                                                          'links.github, '
+                                                                          'links.website, '
+                                                                          'links.linkedin.'},
+                                                 'value': {'type': 'string',
+                                                           'description': 'The new value (replaces the '
+                                                                          'old one; "" clears it).'}},
+                                  'required': ['field', 'value']}}},
+     {'type': 'function',
+      'function': {'name': 'check_email',
+                   'description': "Check Friday's own inbox (the email in Settings -> Profile -> "
+                                  "Friday's email), spam folder included -- e.g. for a verification "
+                                  'code or a "confirm your email" link after signing up to a site. '
+                                  'Codes and verification links are pulled out for you.',
+                   'parameters': {'type': 'object',
+                                  'properties': {'search': {'type': 'string',
+                                                            'description': 'Only messages mentioning '
+                                                                           'this (a site name, sender '
+                                                                           'or word).'},
+                                                 'address': {'type': 'string',
+                                                             'description': "Which of Friday's "
+                                                                            'addresses (default: the '
+                                                                            'first).'},
+                                                 'unread_only': {'type': 'boolean',
+                                                                 'description': 'Only unread '
+                                                                                'messages.'},
+                                                 'since_hours': {'type': 'integer',
+                                                                 'description': 'How far back to look '
+                                                                                '(default 48).'},
+                                                 'limit': {'type': 'integer',
+                                                           'description': 'How many messages at most '
+                                                                          '(default 8).'}},
+                                  'required': []}}},
+     {'type': 'function',
+      'function': {'name': 'read_email',
+                   'description': "Read one message from Friday's inbox in full (ids come from "
+                                  'check_email).',
+                   'parameters': {'type': 'object',
+                                  'properties': {'message_id': {'type': 'string',
+                                                                'description': 'The id shown in '
+                                                                               'brackets by '
+                                                                               'check_email.'}},
+                                  'required': ['message_id']}}},
+     {'type': 'function',
+      'function': {'name': 'send_email',
+                   'description': "Send an email from Friday's own address (Settings -> Profile -> "
+                                  "Friday's email). Only when the user asks for it or a task clearly "
+                                  'needs it.',
+                   'parameters': {'type': 'object',
+                                  'properties': {'to': {'type': 'string',
+                                                        'description': 'Recipient address(es), '
+                                                                       'comma-separated.'},
+                                                 'subject': {'type': 'string',
+                                                             'description': 'Subject line.'},
+                                                 'body': {'type': 'string',
+                                                          'description': 'Plain-text message.'},
+                                                 'from_address': {'type': 'string',
+                                                                  'description': "Which of Friday's "
+                                                                                 'addresses (default: '
+                                                                                 'the first).'}},
+                                  'required': ['to', 'subject', 'body']}}},
+     {'type': 'function',
+      'function': {'name': 'create_web_account',
+                   'description': 'Sign Friday up for an account on a website, in his visible Browser. '
+                                  "Uses Friday's own email (Settings -> Profile -> Friday's email) and "
+                                  'a strong password he makes up; the login is saved to Profile -> Web '
+                                  'passwords BEFORE the form is sent, and you never see the password. '
+                                  "Opens the site's sign-up page if needed and fills email / username "
+                                  '/ password (+ confirm). It does NOT submit: it tells you which '
+                                  'other fields to fill (name, birthday, terms...) with browser_fill / '
+                                  'browser_click and which button to press. Then use check_email for '
+                                  'the verification code or link. Afterwards browser_login signs in '
+                                  'with it.',
+                   'parameters': {'type': 'object',
+                                  'properties': {'site': {'type': 'string',
+                                                          'description': 'The website, e.g. '
+                                                                         '"github.com" (empty = the '
+                                                                         "site in Friday's tab)."},
+                                                 'username': {'type': 'string',
+                                                              'description': 'A username to register, '
+                                                                             'if the site asks for '
+                                                                             'one.'},
+                                                 'email': {'type': 'string',
+                                                           'description': "Which of Friday's addresses "
+                                                                          '(default: the first).'},
+                                                 'new_password': {'type': 'boolean',
+                                                                  'description': 'Make a fresh '
+                                                                                 'password instead of '
+                                                                                 'reusing the one '
+                                                                                 'already saved for '
+                                                                                 'this site and email '
+                                                                                 '(e.g. the site '
+                                                                                 'rejected it).'}},
+                                  'required': []}}},
+     {'type': 'function',
+      'function': {'name': 'list_ai_models',
+                   'description': 'List the AI models and service keys in Settings -> Keys & Connect, '
+                                  'by kind (Thinking, Coding, Image Generation, Research ...), with '
+                                  "each one's last connection check. Keys are never shown.",
+                   'parameters': {'type': 'object',
+                                  'properties': {'kind': {'type': 'string',
+                                                          'description': 'Only this kind (default: '
+                                                                         'all).'}},
+                                  'required': []}}},
+     {'type': 'function',
+      'function': {'name': 'check_ai_models',
+                   'description': 'Run the live connection check on the models in Keys & Connect (like '
+                                  'its "Check all" button) and report which work.',
+                   'parameters': {'type': 'object',
+                                  'properties': {'kind': {'type': 'string',
+                                                          'description': 'Only this kind (default: '
+                                                                         'all).'}},
+                                  'required': []}}},
+     {'type': 'function',
+      'function': {'name': 'add_ai_model',
+                   'description': 'Add an AI model / API key to Settings -> Keys & Connect (when the '
+                                  'user gives you a key and asks you to add it), then check it.',
+                   'parameters': {'type': 'object',
+                                  'properties': {'api_key': {'type': 'string',
+                                                             'description': 'The key the user gave '
+                                                                            'you.'},
+                                                 'kind': {'type': 'string',
+                                                          'description': 'Thinking, Coding, Planning, '
+                                                                         'Review, Image Generation, '
+                                                                         'Research, Embedding ... '
+                                                                         '(default Thinking).'},
+                                                 'model': {'type': 'string',
+                                                           'description': 'Model id (default: the '
+                                                                          "provider's suggested "
+                                                                          'model).'},
+                                                 'base_url': {'type': 'string',
+                                                              'description': "The provider's API "
+                                                                             'address -- needed only '
+                                                                             "when the key's provider "
+                                                                             "can't be recognised from "
+                                                                             'its shape.'},
+                                                 'name': {'type': 'string',
+                                                          'description': 'Display name (default: the '
+                                                                         "provider's name)."}},
+                                  'required': ['api_key']}}},
+     {'type': 'function',
+      'function': {'name': 'remove_ai_model',
+                   'description': 'Remove a model from Settings -> Keys & Connect (when the user '
+                                  'asks).',
+                   'parameters': {'type': 'object',
+                                  'properties': {'model': {'type': 'string',
+                                                           'description': 'Its name or model id, as '
+                                                                          'list_ai_models shows it.'},
+                                                 'kind': {'type': 'string',
+                                                          'description': 'Its kind, if the same model '
+                                                                         'is under several.'}},
+                                  'required': ['model']}}},
+     {'type': 'function',
+      'function': {'name': 'generate_image',
+                   'description': "Make an image with the Image Generation panel's engine (the "
+                                  "provider chosen there, or Friday's local art renderer) and save it "
+                                  "to the panel's output folder.",
+                   'parameters': {'type': 'object',
+                                  'properties': {'prompt': {'type': 'string',
+                                                            'description': 'What to draw, in detail.'},
+                                                 'aspect': {'type': 'string',
+                                                            'description': '1:1, 16:9, 9:16, 4:3 or '
+                                                                           '3:4.'}},
+                                  'required': ['prompt']}}},
+     {'type': 'function',
+      'function': {'name': 'generate_video',
+                   'description': "Make a short motion clip with the Video Generation panel's local "
+                                  'renderer (title + animated art; not an AI video model) and save it.',
+                   'parameters': {'type': 'object',
+                                  'properties': {'prompt': {'type': 'string',
+                                                            'description': 'The title/brief shown in '
+                                                                           'the clip.'},
+                                                 'seconds': {'type': 'number', 'description': '1-10.'},
+                                                 'style': {'type': 'string',
+                                                           'description': 'Mist, Glass, Paper or '
+                                                                          'Ember.'},
+                                                 'aspect': {'type': 'string',
+                                                            'description': '16:9, 1:1 or 9:16.'},
+                                                 'motion': {'type': 'string',
+                                                            'description': 'Still, Push in, Pan right, '
+                                                                           'Orbit or Drift.'}},
+                                  'required': ['prompt']}}},
+     {'type': 'function',
+      'function': {'name': 'set_app_theme',
+                   'description': "Switch Friday's whole look (every panel): grey, black or white.",
+                   'parameters': {'type': 'object',
+                                  'properties': {'theme': {'type': 'string',
+                                                           'description': 'grey, black or white.'}},
+                                  'required': ['theme']}}},
 ]

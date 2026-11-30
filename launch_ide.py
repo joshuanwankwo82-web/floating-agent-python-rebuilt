@@ -34,7 +34,7 @@ def main():
               '    python -m pip install -r requirements-ide.txt\n\n'+str(error),file=sys.stderr)
         return 1
     app=IDEApp(str(folder),show_chat=not args.no_chat)
-    app.mainloop()
+    app.run()
     # Empty temporary scratch folders can go away; preserve anything
     # actually created there (the editor worked on real files).
     if not args.folder:

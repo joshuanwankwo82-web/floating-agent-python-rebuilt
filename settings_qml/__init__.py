@@ -19,6 +19,11 @@ _style_set = False
 def _ensure_style():
     """Controls style must be chosen before the first QML engine loads."""
     global _style_set
+    try:
+        import qt_panel_bridge
+        qt_panel_bridge.prepare_qt_libraries()   # Windows DLL search fix
+    except Exception:  # noqa: BLE001
+        pass
     if not _style_set:
         from PySide6.QtQuickControls2 import QQuickStyle
         QQuickStyle.setStyle("Basic")

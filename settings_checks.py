@@ -18,9 +18,8 @@ entries) the check now performs a REAL MINIMAL GENERATION -- a 1-token
 "this entry can answer", not merely "this key authenticates". A bare
 model-listing check showed "Connected" for an account that was out of
 balance: its key was valid for listing, and every real build call
-against it failed with 402. The ping is CAPPED (see SPEND-SAFE CHECKING
-below) and "Check all" verifies through free catalog/account lookups,
-so checking no longer drains the balance it is trying to verify. Checks that carry a different, still
+against it failed with 402. The token this burns per click is fractions
+of a cent and it buys the truth. Checks that carry a different, still
 honest claim say so in their own wording: embed checkers do a real
 1-item embed; image checkers verify credentials/balance/endpoint
 without rendering (rendering costs real credits -- read each one's
@@ -30,7 +29,7 @@ endpoint -- see check_tavily's own docstring.
 
 All of these do real network I/O and so are meant to be called from a
 background thread, never directly on the Tk main thread -- see
-settings_panel.py's `_run_check` for the threading/callback wiring.
+settings_panel/backend.py's `check` for the threading/callback wiring.
 """
 import os
 import re
@@ -71,6 +70,7 @@ _TRANSIENT_TEXT = re.compile(
     r"aborted|refused)|max retries", re.IGNORECASE)
 
 
+
 def check_gemini(entry):
     api_key = entry.get("api_key", "")
     if not api_key:
@@ -85,13 +85,17 @@ def check_gemini(entry):
         # genuinely answer. Billing-only failures (e.g. HTTP 402) never
         # show green: the generation itself is what gets verified, not
         # a free "list models" that any valid key passes.
-        model = (entry.get("model") or "").strip() or "gemini-2.0-flash"
-        _one_token_generation(
+        model = (entry.get("model") or "").strip()
+        if not model:
+            # No built-in model names: the entry must say what to call.
+            return False, "No model name set -- add the model to call in this entry."
+        response = _one_token_generation(
             lambda: client.models.generate_content(
                 model=model, contents="ping",
                 config={"max_output_tokens": 1}),
             lambda: client.models.generate_content(model=model,
                                                    contents="ping"))
+        _meter(entry, model, response)
         return True, f"Generated a reply with {model} -- this entry can chat."
     except Exception as exc:  # noqa: BLE001
         return False, _short(exc)
@@ -112,7 +116,7 @@ def check_gemini_embed(entry):
     try:
         client = genai.Client(api_key=api_key)
         model = (entry.get("model") or "").strip() or "text-embedding-004"
-        client.models.embed_content(model=model, contents="ping")
+        _meter(entry, model, client.models.embed_content(model=model, contents="ping"))
         return True, f"Embedded text with {model} -- this entry can embed."
     except Exception as exc:  # noqa: BLE001
         return False, _short(exc)
@@ -131,13 +135,14 @@ def check_groq(entry):
         # Real 1-token chat completion (see check_gemini's comment:
         # billing/quota failures can only surface through a real
         # generation, never through listing models).
-        model = (entry.get("model") or "").strip() or "openai/gpt-oss-120b"
-        # ^ Groq retired the llama-3.x ids 2026-08-16; gpt-oss-120b is
-        #   their recommended replacement (see GROQ_MODEL in agent_overlay).
-        client.chat.completions.create(
+        model = (entry.get("model") or "").strip()
+        if not model:
+            # No built-in model names: the entry must say what to call.
+            return False, "No model name set -- add the model to call in this entry."
+        _meter(entry, model, client.chat.completions.create(
             model=model,
             messages=[{"role": "user", "content": "ping"}],
-            max_tokens=1)
+            max_tokens=1))
         return True, f"Generated a reply with {model} -- this entry can chat."
     except Exception as exc:  # noqa: BLE001
         return False, _short(exc)
@@ -155,11 +160,14 @@ def check_mistral(entry):
         client = Mistral(api_key=api_key)
         # Real 1-token chat completion (same justification as
         # check_gemini / check_groq above).
-        model = (entry.get("model") or "").strip() or "mistral-small-latest"
-        client.chat.complete(
+        model = (entry.get("model") or "").strip()
+        if not model:
+            # No built-in model names: the entry must say what to call.
+            return False, "No model name set -- add the model to call in this entry."
+        _meter(entry, model, client.chat.complete(
             model=model,
             messages=[{"role": "user", "content": "ping"}],
-            max_tokens=1)
+            max_tokens=1))
         return True, f"Generated a reply with {model} -- this entry can chat."
     except Exception as exc:  # noqa: BLE001
         return False, _short(exc)
@@ -179,7 +187,7 @@ def check_mistral_embed(entry):
     try:
         client = Mistral(api_key=api_key)
         model = (entry.get("model") or "").strip() or "mistral-embed"
-        client.embeddings.create(model=model, inputs="ping")
+        _meter(entry, model, client.embeddings.create(model=model, inputs="ping"))
         return True, f"Embedded text with {model} -- this entry can embed."
     except Exception as exc:  # noqa: BLE001
         return False, _short(exc)
@@ -189,7 +197,7 @@ def check_tavily(entry):
     """Tavily has no free "ping" endpoint, so confirming a key for real
     unavoidably means spending one real (tiny) search call against it --
     unlike the other checks here, this one is deliberately never run
-    automatically; see settings_panel.py, where it's only triggered by
+    automatically; see settings_panel/backend.py, where it's only triggered by
     an explicit user click (right after adding/editing the key, or a
     manual recheck), same as every other check, but worth calling out
     here since it's the one exception to the "check calls are free"
@@ -227,6 +235,55 @@ def check_local_piper(entry):
     except Exception:  # noqa: BLE001
         pass  # overlay_speech not importable here (e.g. in a test) -- not fatal
     return True, "Installed and ready (fully offline, no API key needed)."
+
+
+def check_local_kokoro(entry):
+    """Kokoro (Friday's voice) runs fully offline: check an engine
+    (kokoro-onnx, or sherpa-onnx on Python 3.15+), the downloaded model +
+    voice pack, and that the chosen voice exists -- without loading the
+    300 MB model."""
+    import importlib.util
+
+    def has(module):
+        try:
+            return importlib.util.find_spec(module) is not None
+        except Exception:  # noqa: BLE001
+            return False
+
+    try:
+        import overlay_speech as speech
+    except Exception:  # noqa: BLE001
+        speech = None
+    if speech is not None and speech._sherpa_model_ready() and has("sherpa_onnx") and not (
+            has("kokoro_onnx") and has("onnxruntime") and speech._kokoro_model_path()):
+        if speech.KOKORO_VOICE not in speech._SHERPA_SPEAKERS:
+            return False, f"No voice named {speech.KOKORO_VOICE!r} in the voice pack."
+        note = "" if has("phonemizer") and has("espeakng_loader") else (
+            " (install phonemizer + espeakng-loader so names and numbers are "
+            "spoken -- python setup_kokoro_voice.py)")
+        return True, (f"Ready \u2014 {speech.KOKORO_VOICE} (sherpa-onnx), "
+                      f"fully offline, no API key needed.{note}")
+    try:
+        import kokoro_onnx  # noqa: F401
+    except Exception as exc:  # noqa: BLE001
+        return False, (f"kokoro-onnx isn't installed ({exc}) -- run "
+                       "python setup_kokoro_voice.py")
+    if speech is None:
+        return True, "Installed (fully offline, no API key needed)."
+    model = speech._kokoro_model_path()
+    if model is None or not os.path.isfile(speech.KOKORO_VOICES_FILE):
+        return False, (f"Voice model not downloaded to {speech.KOKORO_DIR} -- run "
+                       "python setup_kokoro_voice.py")
+    try:
+        import numpy as np
+        with np.load(speech.KOKORO_VOICES_FILE) as pack:
+            voices = set(pack.files)
+    except Exception as exc:  # noqa: BLE001
+        return False, f"The voice pack couldn't be read: {exc}"
+    if speech.KOKORO_VOICE not in voices:
+        return False, f"No voice named {speech.KOKORO_VOICE!r} in the voice pack."
+    return True, (f"Ready \u2014 {speech.KOKORO_VOICE} ({os.path.basename(model)}), "
+                  "fully offline, no API key needed.")
 
 
 def check_local_whisper(entry):
@@ -342,6 +399,71 @@ def check_openai_image(entry):
         return False, _short(exc)
 
 
+def check_openai_embed(entry):
+    """A real one-word embedding against an OpenAI-compatible /embeddings
+    endpoint -- cheap, and proof this entry can embed."""
+    base_url = (entry.get("base_url") or "").strip().rstrip("/")
+    model = (entry.get("model") or "").strip()
+    if not base_url:
+        return False, "No API base URL configured to check."
+    if not model:
+        return False, "No model name set -- add the embedding model's id."
+    try:
+        import requests
+    except Exception as exc:  # noqa: BLE001
+        return False, f"The 'requests' package isn't installed: {exc}"
+    import provider_autodetect
+    headers = provider_autodetect.headers_for(
+        provider_autodetect.OPENAI_API_STYLE, entry.get("api_key", ""))
+    try:
+        resp = requests.post(f"{base_url}/embeddings", headers=headers,
+                             json={"model": model, "input": "ping"}, timeout=15)
+    except Exception as exc:  # noqa: BLE001
+        return False, _short(exc)
+    code = resp.status_code
+    if 200 <= code < 300:
+        _meter(entry, model, resp)
+        return True, f"Embedded text with {model} -- this entry can embed."
+    if code in (401, 403):
+        return False, f"Key rejected (HTTP {code}) -- update this entry's API key."
+    if code == 402:
+        return False, "No usable balance on this account (HTTP 402)."
+    if code == 404:
+        return False, (f"Not found (HTTP 404) -- '{model}' or the embeddings "
+                       "endpoint doesn't exist at this base URL.")
+    if code == 429:
+        return True, (f"Key authenticates and {model} is recognised -- currently "
+                      "rate-limited (HTTP 429).")
+    return False, f"Embedding failed (HTTP {code})."
+
+
+_KIND_NOUN = {"audio": "audio", "video": "video", "transcription": "transcript",
+              "image": "image"}
+
+
+def check_catalog_listed(entry):
+    """For models whose real use costs credits (speech, music, video,
+    transcription): ask the provider's catalog, with this entry's key,
+    whether it serves this model. Nothing is generated."""
+    model = (entry.get("model") or "").strip()
+    if not model:
+        return False, "No model name set -- add the model's id."
+    result = fetch_model_list(entry)
+    if not result.get("ok"):
+        error = result.get("error") or "unknown error"
+        if error.startswith(("HTTP 401", "HTTP 403")):
+            return False, f"Key rejected ({error.split(' --')[0]})."
+        return False, f"Couldn't read the provider's catalog: {error}"
+    kinds = result.get("kinds") or {}
+    if model not in kinds and model not in (result.get("ids") or []):
+        return False, (f"The provider's catalog doesn't list '{model}' -- "
+                       "check the model id (Fetch models shows the real ones).")
+    noun = _KIND_NOUN.get((kinds.get(model) or {}).get("kind"), "output")
+    return True, (f"{model} is in the provider's catalog for this key. Nothing was "
+                  f"generated (a real {noun} would spend credits) -- the first real "
+                  "use is the full confirmation.")
+
+
 def check_ideogram_image(entry):
     """Best-effort Ideogram check: generate costs credits, so this only
     confirms the endpoint is reachable and the key isn't rejected."""
@@ -432,6 +554,7 @@ def check_generic_http(entry):
         return False, _short(exc)
     code = resp.status_code
     if 200 <= code < 300:
+        _meter(entry, model, resp)
         detail = f"Generated a reply with {model} -- this entry can chat."
         info = openrouter_key_info(base_url, entry.get("api_key", ""))
         verdict = _credit_verdict(info, model)
@@ -670,6 +793,8 @@ def check_many(items, on_result, should_stop=lambda: False,
                 pass
 
 
+
+
 def fetch_model_list(entry, limit=64):
     """The 'Fetch models' button's engine: ask the provider for its REAL
     model catalog using the same URL/headers discipline as the check and
@@ -694,6 +819,7 @@ def fetch_model_list(entry, limit=64):
         return {"ok": False, "ids": [],
                 "error": "I don't know the model-listing URL for this base."}
     headers = provider_autodetect.headers_for(style, entry.get("api_key", ""))
+    url = _catalog_list_url(url)
     try:
         resp = requests.get(url, headers=headers, timeout=8)
     except Exception as exc:  # noqa: BLE001
@@ -728,14 +854,147 @@ def fetch_model_list(entry, limit=64):
             normalized = dict(item)
             normalized["id"] = str(model_id)
             items.append(normalized)
-    ids = [item["id"] for item in items]
-    if not ids:
+    if not items:
         return {"ok": False, "ids": [], "tiers": None,
                 "error": "The provider answered but listed no models."}
+    items = _merge_catalog_extras(items, base_url, headers,
+                                  entry.get("api_key", ""), requests)
+    ids = [item["id"] for item in items]
+    import model_kinds
+    if any(isinstance(i, dict) and i.get("benchmarks") for i in items):
+        # OpenRouter's catalog carries the quality scores the lists rank by;
+        # a fetch from it doubles as a free refresh of model_rank's table.
+        try:
+            import model_rank
+            model_rank.update_from_catalog(items)
+        except Exception:  # noqa: BLE001
+            pass
     import provider_autodetect as _pa2
     tiers = _pa2.classify_model_tiers(items)
     return {"ok": True, "ids": ids[:limit], "tiers": tiers,
-            "error": None}
+            "kinds": model_kinds.classify_items(items), "error": None}
+
+
+# -- where each provider keeps its model labels -------------------------------
+# The plain model list is enough for most providers (model_kinds reads their
+# labels). These few keep the labels elsewhere; every extra request here is
+# best-effort -- a failure just leaves the name-based guess in place.
+def _host(url):
+    from urllib.parse import urlsplit
+    return (urlsplit(url).hostname or "").lower()
+
+
+def _catalog_list_url(url):
+    """Query tweaks that make the main list carry (or include) the labels."""
+    host = _host(url)
+    sep = "&" if "?" in url else "?"
+    if host == "openrouter.ai":          # image/video/speech/embedding models too
+        return url + sep + "output_modalities=all"
+    if host.endswith("nebius.com"):      # adds architecture.modality
+        return url + sep + "verbose=true"
+    return url
+
+
+def _catalog_extras(base_url, api_key):
+    """[(url, headers_or_None, list_key, kind_or_None)] -- extra lists whose
+    items are merged by id. kind tags every item from that list."""
+    host = _host(base_url)
+    root = base_url.rstrip("/")
+    plan = []
+    if host == "nano-gpt.com":
+        for path, kind in (("image-models", "image"), ("video-models", "video"),
+                           ("audio-models", None), ("embedding-models", "embedding")):
+            plan.append((f"{root}/{path}", None, "data", kind))
+    elif host == "api.x.ai":
+        for path, kind in (("language-models", "text"), ("image-generation-models", "image"),
+                           ("video-generation-models", "video"),
+                           ("embedding-models", "embedding")):
+            plan.append((f"https://api.x.ai/v1/{path}", None, "models", kind))
+    elif host == "generativelanguage.googleapis.com":
+        plan.append(("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
+                     {"x-goog-api-key": api_key}, "models", None))
+    elif host.startswith("api.siliconflow."):
+        base = f"https://{host}/v1/models"
+        # type=audio first (speech + transcription), then the finer sub_types
+        for query, kind in (("type=audio", "audio"), ("sub_type=speech-to-text", "transcription"),
+                            ("sub_type=embedding", "embedding"), ("sub_type=reranker", "other"),
+                            ("sub_type=text-to-image", "image"),
+                            ("sub_type=image-to-image", "image"),
+                            ("sub_type=text-to-video", "video")):
+            plan.append((f"{base}?{query}", None, "data", kind))
+    elif host == "api.cohere.com":
+        plan.append(("https://api.cohere.com/v1/models?page_size=1000", None, "models", None))
+    elif host == "api.cloudflare.com" and "/ai/" in root:
+        plan.append((root.split("/ai/", 1)[0] + "/ai/models/search?per_page=1000",
+                     None, "result", None))
+    elif host in ("localhost", "127.0.0.1") and root.endswith("/v1"):
+        origin = root[:-3]
+        plan.append((origin + "/api/v0/models", None, "data", None))   # LM Studio
+        plan.append((origin + "/api/tags", None, "models", None))      # Ollama
+    return plan
+
+
+def _merge_catalog_extras(items, base_url, headers, api_key, requests):
+    plan = _catalog_extras(base_url, api_key)
+    if not plan:
+        return items
+    import concurrent.futures
+
+    def fetch(step):
+        url, own_headers, key, kind = step
+        try:
+            resp = requests.get(url, headers=own_headers or headers, timeout=6)
+            if resp.status_code >= 400:
+                return step, []
+            body = resp.json()
+            rows = body.get(key) if isinstance(body, dict) else None
+            return step, rows if isinstance(rows, list) else []
+        except Exception:  # noqa: BLE001
+            return step, []
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(fetch, plan))     # keeps plan order
+
+    by_id = {}
+    for item in items:
+        by_id.setdefault(item["id"], item)
+        if item["id"].startswith("models/"):          # Google's compat ids
+            by_id.setdefault(item["id"][7:], item)
+    for (_url, _h, _key, kind), rows in results:
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            model_id = str(row.get("id") or row.get("name") or row.get("model") or "")
+            if not model_id:
+                continue
+            short = model_id[7:] if model_id.startswith("models/") else model_id
+            target = by_id.get(model_id) or by_id.get(short)
+            if target is None:
+                target = dict(row)
+                target["id"] = model_id
+                items.append(target)
+                by_id[model_id] = by_id[short] = target
+            else:
+                for k, v in row.items():
+                    target.setdefault(k, v)
+            if kind:
+                target["_kind"] = kind
+    return items
+
+
+def _meter(entry, model, response):
+    """A check is a real (tiny) generation -- count its tokens too. Takes an
+    SDK reply or a requests.Response (its JSON is read). Never raises."""
+    try:
+        import token_meter
+        if hasattr(response, "status_code") and hasattr(response, "json"):
+            try:
+                response = response.json()
+            except Exception:  # noqa: BLE001
+                response = None
+        token_meter.record_entry(entry, model, response, prompt_text="ping")
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _one_token_generation(*attempts):
@@ -748,15 +1007,12 @@ def _one_token_generation(*attempts):
     first_error = None
     for attempt in attempts:
         try:
-            attempt()
-            return
+            return attempt()
         except Exception as exc:  # noqa: BLE001
-            # Any failure means "try the next argument shape": an SDK
-            # that rejects the config dict can raise ValueError/
-            # InvalidArgument/HTTP-400 rather than TypeError, and only
-            # retrying on TypeError turned perfectly healthy entries red.
-            # Auth/quota failures repeat identically across variants, so
-            # keeping the FIRST error loses nothing about the real cause.
+            # Any failure means "try the next argument shape": an SDK that
+            # rejects the config dict can raise ValueError/
+            # InvalidArgument/HTTP-400 rather than TypeError, and only retrying
+            # on TypeError turned perfectly healthy entries red.
             if first_error is None:
                 first_error = exc
             continue
@@ -777,12 +1033,15 @@ CHECKERS = {
     "mistral_embed": check_mistral_embed,
     "tavily": check_tavily,
     "local_piper": check_local_piper,
+    "local_kokoro": check_local_kokoro,
     "local_whisper": check_local_whisper,
     "generic_http": check_generic_http,
     "cloudflare_image": check_cloudflare_image,
     "stability_image": check_stability_image,
     "openai_image": check_openai_image,
     "ideogram_image": check_ideogram_image,
+    "openai_embed": check_openai_embed,
+    "catalog_listed": check_catalog_listed,
 }
 
 

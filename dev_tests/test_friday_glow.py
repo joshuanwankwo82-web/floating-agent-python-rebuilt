@@ -6,7 +6,9 @@ push-based (not polled) architecture:
    (BORDER_COLOR_RESPONDING) regardless of whether the reply was an
    error, which is misleading. _last_was_error now tracks that, and
    paintEvent's border-color choice (exercised indirectly here through
-   the same attribute it reads) must pick red for errors.
+   the same attribute it reads) must pick red for errors. (The circle
+   itself is drawn by friday_overlay/qml/Circle.qml now, fed by the
+   same flag.)
 
 2. The IDE's own window-border "glow" (ide.py's IDEApp.set_friday_status)
    must map (state, error) -> the right color, and the window's real
@@ -123,7 +125,6 @@ def run_circle_overlay_checks():
     circle._push_ide_status()
     check("_push_ide_status is a safe no-op with no IDE open", True)
 
-    circle._anim_timer.stop()
     circle._command_timeout_timer.stop()
     circle.close()
     circle.deleteLater()
@@ -135,31 +136,31 @@ def run_ide_glow_checks():
     app = ide_mod.IDEApp(None, agent_controlled=True)
 
     check("agent-controlled window gets a thicker glow ring",
-          app._glow_thickness > 1)
+          app._st["glowThickness"] > 1)
     check("the window starts life colored idle (pushed once at startup)",
-          app.cget("highlightbackground") == app._GLOW_IDLE)
+          app.status_border_color() == app._GLOW_IDLE)
 
     app.set_friday_status("idle", False)
     check("idle maps to the idle (white/grey) color",
-          app.cget("highlightbackground") == app._GLOW_IDLE)
+          app.status_border_color() == app._GLOW_IDLE)
 
     app.set_friday_status("listening", False)
     check("listening maps to blue",
-          app.cget("highlightbackground") == app._GLOW_BUSY)
+          app.status_border_color() == app._GLOW_BUSY)
 
     app.set_friday_status("loading", False)
     check("loading (thinking) also maps to blue",
-          app.cget("highlightbackground") == app._GLOW_BUSY)
+          app.status_border_color() == app._GLOW_BUSY)
 
     app.set_friday_status("responding", False)
     check("a successful answer maps to green",
-          app.cget("highlightbackground") == app._GLOW_OK)
+          app.status_border_color() == app._GLOW_OK)
 
     app.set_friday_status("responding", True)
     check("an error maps to red",
-          app.cget("highlightbackground") == app._GLOW_ERR)
+          app.status_border_color() == app._GLOW_ERR)
 
-    app.update()
+    app.process_events()
 
     app.destroy()
     sys.modules.pop("ide", None)
@@ -227,12 +228,13 @@ def run_app_panel_glow_checks():
     root.update_idletasks()
     root.destroy()
 
-    import notepad_panel
+    import todo_panel
     import settings_panel
     import conversation_panels
+    import friday_chat
     for panel_class in (
-            notepad_panel.CustomNotepadPanel, settings_panel.SettingsPanel,
-            conversation_panels.ChatPanel, conversation_panels.ProfilePanel,
+            todo_panel.TodoPanel, settings_panel.SettingsPanel,
+            friday_chat.ChatPanel, conversation_panels.ProfilePanel,
             conversation_panels.ImageGenPanel, conversation_panels.VideoGenPanel):
         check(f"{panel_class.__name__} exposes Friday state border updates",
               callable(getattr(panel_class, "set_friday_status", None)))
@@ -242,11 +244,11 @@ def run_standalone_has_no_glow_ring():
     import ide as ide_mod
     app = ide_mod.IDEApp(None, agent_controlled=False)
     check("a plain (non-agent) run keeps the old thin 1px outline",
-          app._glow_thickness == 1)
+          app._st["glowThickness"] == 1)
     check("a plain (non-agent) run never touches the glow color at startup",
-          app.cget("highlightbackground") != app._GLOW_BUSY
-          and app.cget("highlightbackground") != app._GLOW_OK
-          and app.cget("highlightbackground") != app._GLOW_ERR)
+          app.status_border_color() != app._GLOW_BUSY
+          and app.status_border_color() != app._GLOW_OK
+          and app.status_border_color() != app._GLOW_ERR)
     app.destroy()
     sys.modules.pop("ide", None)
 

@@ -45,7 +45,6 @@ their pre-IDE-integration state:
 - `overlay_speech.py`
 - `settings_panel.py`
 - `settings_store.py`
-- `notepad_panel.py`
 - `panel_ui.py`
 
 Tool scoping stays the same: Friday's IDE tools are active through Agent

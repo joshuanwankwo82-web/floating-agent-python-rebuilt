@@ -40,16 +40,17 @@ def main():
             assert tools._run_on_main(inspect)
             # Native work panels can still render beside the separate
             # IDE interpreter and their unchanged registry contract.
-            assert 'Opened Chat' in manager.open('chat')
-            assert manager._bridge.call(lambda:manager._panels['chat']['frame'].chat_view.tk is manager._root.tk)
-            assert 'Closed Chat' in manager.close('chat')
+            # (Chat is a QML window now; Video Generation is a Tk work panel.)
+            assert 'Opened Video Generation' in manager.open('video_gen')
+            assert manager._bridge.call(lambda:manager._panels['video_gen']['frame'].video_view.tk is manager._root.tk)
+            assert 'Closed Video Generation' in manager.close('video_gen')
             assert 'a clear thought' in tools.ide_get_active_tab_content()
             assert len(tools.IDE_CHAT_TOOL_NAMES)==64
             assert len(tools.TOOL_FUNCTIONS)==104
             assert 'Agent Mode is off' in tools.agent_mode_off()
         finally:
             tools.agent_mode_off();manager.shutdown();memory.set_memory_dir(None)
-    print('PASS — app-panel-first/IDE-second images, editor, Chat panel and 64/104 tool parity')
+    print('PASS — app-panel-first/IDE-second images, editor, Video panel and 64/104 tool parity')
 
 
 if __name__=='__main__':main()

@@ -13,7 +13,7 @@ import math
 import customtkinter as ctk
 from PIL import Image, ImageDraw, ImageTk
 
-from friday_chat.icons import _PanelImage
+from quiet_tk.icons import _PanelImage
 
 
 @lru_cache(maxsize=256)

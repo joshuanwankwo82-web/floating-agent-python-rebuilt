@@ -569,15 +569,15 @@ class TestCrossFileSeamPins(unittest.TestCase):
                         idx)
 
     def test_view_badge(self):
-        src = _src(os.path.join("friday_chat", "view.py"))
-        self.assertIn("_PRESENCE_VIEWS = []", src)
-        self.assertIn("def refresh_presence():", src)
-        self.assertIn("def refresh_presence(self):", src)
-        self.assertIn("self._presence_badge", src)
-        # the badge decodes a 26px avatar through the interpreter-safe seam
-        self.assertIn("avatar_photoimage(", src)
-        self.assertIn("size=26", src)
-        self.assertIn("master=self", src)
+        # The QML Chat shows the Profile name/photo in its header and
+        # re-reads it whenever Settings announces a saved Profile.
+        src = _src(os.path.join("friday_chat", "backend.py"))
+        self.assertIn("def refreshPresence(self):", src)
+        self.assertIn("user_profile.display_name(profile)", src)
+        self.assertIn("hub.profileChanged.connect(self.refreshPresence)", src)
+        qml = _src(os.path.join("friday_chat", "qml", "Main.qml"))
+        self.assertIn('objectName: "presenceBadge"', qml)
+        self.assertIn("backend.presencePhoto", qml)
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@ class EncryptedChatStore:
         import memory
 
         # A corrupt existing record is not an empty first-run store. Refuse
-        # to overwrite it; ChatView will keep a clearly labelled temporary
+        # to overwrite it; the Chat panel keeps a clearly labelled temporary
         # session instead, just like the original Quiet Chat UI did.
         path = memory._kv_path(self.KEY)
         record = memory._read_encrypted(path)
@@ -34,3 +34,47 @@ class EncryptedChatStore:
         import memory
 
         memory.kv_set(self.KEY, encode_state(conversations, active_id))
+
+    # Small, non-conversation preferences (the model picker's choice).
+    PREFS_KEY = "chat_panel_prefs:v1"
+
+    def load_prefs(self) -> dict:
+        import memory
+
+        try:
+            value = memory.kv_get(self.PREFS_KEY, {})
+        except Exception:  # noqa: BLE001
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    def save_prefs(self, prefs: dict) -> None:
+        import memory
+
+        memory.kv_set(self.PREFS_KEY, dict(prefs))
+
+    # Attached files' contents (extracted text, model-ready images), one
+    # encrypted record per attachment so saving the conversation list stays
+    # small and fast.
+    ATTACHMENT_PREFIX = "chat_attachment:v1:"
+
+    def save_attachment(self, attachment_id: str, payload: dict) -> None:
+        import memory
+
+        memory.kv_set(self.ATTACHMENT_PREFIX + attachment_id, payload)
+
+    def load_attachment(self, attachment_id: str):
+        import memory
+
+        try:
+            value = memory.kv_get(self.ATTACHMENT_PREFIX + attachment_id, None)
+        except Exception:  # noqa: BLE001
+            return None
+        return value if isinstance(value, dict) else None
+
+    def delete_attachment(self, attachment_id: str) -> None:
+        import memory
+
+        try:
+            memory.kv_delete(self.ATTACHMENT_PREFIX + attachment_id)
+        except Exception:  # noqa: BLE001
+            pass

@@ -20,14 +20,15 @@ Item {
             id: subRow
             anchors { fill: parent; leftMargin: 14; rightMargin: 12 }
             Text {
-                text: "Keys are masked. Check performs a real API call. IDE chat uses Coding; Friday chat uses Voice. Act Script uses its named faculties without cross-section fallback."
+                text: "Keys are masked. New models are checked automatically as you add them (the others keep their status). Check sends one tiny capped ping; Check all reads each provider\u2019s free model list first. Friday picks the best model for each step automatically (fast ones for quick replies, the strongest for planning, coding and review) and moves to the next best if one fails."
                 color: theme.fg_dim
                 font.pixelSize: 11
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true
             }
+            AutoCheckChip { objectName: "autoCheckChip" }
             TokenMeter {}
-            FButton { text: "Check all"; variant: "primary"; onClicked: backend.checkAll() }
+            FButton { objectName: "checkAllButton"; text: backend.checkingAll ? "Checking\u2026" : "Check all"; variant: "primary"; enabled: !backend.checkingAll; onClicked: backend.checkAll() }
         }
     }
 

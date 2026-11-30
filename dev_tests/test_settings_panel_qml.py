@@ -240,10 +240,11 @@ class BackendTests(unittest.TestCase):
     def test_each_tab_counts_its_models_and_filters_the_list(self):
         self.seed_tabs()
         counts = self.backend.categoryCounts
-        # defaults: Piper, Tavily, two embeddings, faster-whisper
-        self.assertEqual(counts, {"all": 8, "text": 2, "image": 1, "video": 0,
-                                  "audio": 1, "transcription": 1, "embedding": 2})
-        self.assertEqual(self.model.rowCount(), 8)
+        # defaults: Kokoro (Friday's voice), Piper, Tavily, two embeddings,
+        # faster-whisper
+        self.assertEqual(counts, {"all": 9, "text": 2, "image": 1, "video": 0,
+                                  "audio": 2, "transcription": 1, "embedding": 2})
+        self.assertEqual(self.model.rowCount(), 9)
         self.backend.setCategory("text")
         self.assertEqual(sorted(r["name"] for r in self.model.rows()), ["Coder", "Groq"])
         self.assertEqual((self.backend.connectedCount, self.backend.notConnectedCount,
@@ -257,7 +258,7 @@ class BackendTests(unittest.TestCase):
         self.backend.setCategory("nonsense")              # ignored
         self.assertEqual(self.backend.category, "video")
         self.backend.setCategory("all")
-        self.assertEqual(self.model.rowCount(), 8)
+        self.assertEqual(self.model.rowCount(), 9)
         self.assertEqual(self.backend.notConnectedCount, 2)
 
     def test_remove_not_connected_only_touches_the_open_tab(self):
@@ -341,17 +342,17 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(backend.maskSecret("x"), backend.maskSecret("a much longer one"))
 
     def test_profile_save_refreshes_open_chat_badges(self):
-        import types
+        # Open Chat windows listen on the shared panel event hub.
+        import qt_panel_bridge
         calls = []
-        fake = types.ModuleType("friday_chat.view")
-        fake.refresh_presence_from_any_thread = lambda: calls.append(True)
-        sys.modules["friday_chat.view"] = fake
+        slot = lambda: calls.append(True)  # noqa: E731
+        qt_panel_bridge.events().profileChanged.connect(slot)
         try:
             SettingsBackend().saveProfile({"name": "Ada"})
             pump(until=lambda: calls, timeout=2000)
             self.assertEqual(calls, [True])
         finally:
-            sys.modules.pop("friday_chat.view", None)
+            qt_panel_bridge.events().profileChanged.disconnect(slot)
 
     def test_edge_autoscroll_glides_near_the_list_edges(self):
         from PySide6.QtCore import QEvent, QPointF
@@ -409,7 +410,7 @@ class WindowTests(unittest.TestCase):
         lst = item("keysList")
         tab = item("tab_image")
         self.assertIsNotNone(tab)
-        self.assertEqual(lst.property("count"), 6)
+        self.assertEqual(lst.property("count"), 7)
         p = tab.mapToScene(QPointF(tab.width() / 2, tab.height() / 2)).toPoint()
         QTest.mouseClick(win, Qt.LeftButton, Qt.NoModifier, p)
         pump(until=lambda: lst.property("count") == 1)

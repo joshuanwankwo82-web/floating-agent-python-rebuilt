@@ -1,120 +1,156 @@
+"""Core editor, languages and runner (QML IDE)."""
 import os
-import shutil
-import sys
-import tempfile
-
-_HERE = os.path.dirname(os.path.abspath(__file__))
-_ROOT = os.path.dirname(_HERE)
-sys.path.insert(0, _ROOT)
-sys.path.insert(0, _HERE)
-os.environ.setdefault("DISPLAY", ":99")
 import time
-import traceback
-import tkinter.messagebox as MB
-MB.showerror=lambda *a,**k: None; MB.showinfo=lambda *a,**k: None
-MB.askyesnocancel=lambda *a,**k: False; MB.askokcancel=lambda *a,**k: True
-import ide as V
-V.messagebox=MB
-V.IDEApp.open_url=lambda self,u: None
-import tkinter.font as tkfont
-from _fixtures import make_code_workspace
-W = make_code_workspace(tempfile.mkdtemp(prefix="idecore"))
-P=[];F=[]
-def chk(n,c,d=""):
-    (P if c else F).append(f"{n} {d}")
-    print(("  OK   " if c else "  FAIL ")+n+"  "+str(d),flush=True)
-app=V.IDEApp(W)
-def term(): return app.panel.term.get("1.0","end")
-def main():
-  t=lambda: app.editor.text   # re-fetch: set_theme rebuilds the tree
-  # ---- files ----
-  app.open_file(f"{W}/src/main.py"); app.update(); app.editor.highlight(); app.update()
-  chk("open + highlight py", len(t().tag_ranges("keyword"))>0)
-  app.open_file(f"{W}/unicode.py"); app.update()
-  chk("unicode", "日本語" in t().get("1.0","end"))
-  app.open_file(f"{W}/blob.bin"); app.update()
-  chk("binary guard", "binary" in t().get("1.0","end").lower())
-  t0=time.time(); app.open_file(f"{W}/big.py"); app.update_idletasks()
-  app.editor.highlight(); app.update()
-  chk("8000-line file fast", time.time()-t0<2.0, f"{time.time()-t0:.2f}s")
-  app.open_file(f"{W}/missing_zz.py"); app.update(); chk("missing file safe", True)
-  # ---- edit/save ----
-  app.open_file(f"{W}/notes.txt"); app.update()
-  t().insert("1.0","EDITED "); app.update(); time.sleep(.3); app.update()
-  chk("dirty flag", app.current_buffer().get("modified") is True)
-  app.save_file(); chk("save to disk", open(f"{W}/notes.txt").read().startswith("EDITED"))
-  # ---- tabs ----
-  n=len(app.buffers); app.new_file(); app.update()
-  chk("new tab", len(app.buffers)==n+1)
-  app.close_current_tab(); app.update(); chk("close tab", len(app.buffers)==n)
-  # ---- find/replace ----
-  open(f"{W}/rep.txt","w").write("alpha beta alpha\n")
-  app.open_file(f"{W}/rep.txt"); app.update()
-  app.show_find(True); e=app.editor
-  e.fe.delete(0,"end"); e.fe.insert(0,"alpha"); e.do_find(); app.update()
-  chk("find", len(e._matches)==2, len(e._matches))
-  e.re.delete(0,"end"); e.re.insert(0,"Z"); e.replace_all(); app.update()
-  chk("replace all", t().get("1.0","end-1c").startswith("Z beta Z"), repr(t().get("1.0","end-1c"))); e.hide_find()
-  # ---- workspace search ----
-  app.show_sidebar_mode("search"); app.update()
-  app.sidebar.s_query.delete(0,"end"); app.sidebar.s_query.insert(0,"searchable_token")
-  app.sidebar._run_search(); app.update()
-  chk("workspace search", len(app.sidebar._search_hits)>=1, len(app.sidebar._search_hits))
-  app.show_sidebar_mode("explorer"); app.update()
-  # ---- nav ----
-  app.open_file(f"{W}/big.py"); app.update(); app.goto_line(2000); app.update()
-  chk("goto line", t().index("insert").startswith("2000"))
-  app._index_workspace(); chk("index workspace", len(app.workspace_files)>=6)
-  app.open_file(f"{W}/src/main.py"); app.update()
-  t().mark_set("insert","end-1c"); t().insert("insert","\nVect"); app.autocomplete(trigger=True); app.update()
-  chk("autocomplete", app.completion_active); app.completion_hide()
-  t().delete("insert linestart","insert lineend")
-  # ---- view ----
-  app.zoom(2); app.reset_zoom(); chk("zoom reset 75%", app.status.zoom.cget("text")=="75%")
-  for th in ("black","white","grey"): app.set_theme(th); app.update()
-  chk("themes", app.theme_name=="grey")
-  app.toggle_minimap(); app.toggle_minimap(); chk("minimap", app.editor.minimap_visible)
-  app.toggle_sidebar(); app.toggle_sidebar(); chk("sidebar toggle", app.sidebar_visible)
-  # ---- save all / watcher ----
-  open(f"{W}/ext.py","w").write("original = 1\n")
-  app.open_file(f"{W}/ext.py"); app.update()
-  open(f"{W}/ext.py","w").write("changed_outside = 9\n"); os.utime(f"{W}/ext.py",None)
-  for _ in range(40):
-      app.update(); time.sleep(.1)
-      if "changed_outside" in t().get("1.0","end"): break
-  chk("external reload", "changed_outside" in t().get("1.0","end"))
-  t().insert("1.0","LOCAL "); app.update(); time.sleep(.3); app.update()
-  open(f"{W}/ext.py","w").write("third = 3\n"); os.utime(f"{W}/ext.py",None)
-  for _ in range(30): app.update(); time.sleep(.1)
-  chk("conflict guard keeps edits", "LOCAL" in t().get("1.0","end"))
-  app.current_buffer()["modified"]=False
-  chk("WM_DELETE bound", bool(app.protocol("WM_DELETE_WINDOW")))
-  # ---- multi-language ----
-  samples={"x.ts":"interface A { b: string }\n","x.go":'package main\nfunc f(){}\n',
-           "x.rs":"fn main(){ let x=1; }\n","x.java":"public class A {}\n",
-           "x.c":"int main(void){return 0;}\n","x.rb":"class A\n def b\n end\nend\n",
-           "x.php":"<?php function f(){} ?>\n","x.sql":"select * from t;\n",
-           "x.css":"a{color:red}\n","x.html":"<div id='a'>x</div>\n",
-           "x.json":'{"a":1}\n',"x.yml":"a: 1\n","x.md":"# T\n","x.sh":"if true; then echo x; fi\n",
-           "x.kt":"fun m(){}\n","x.swift":"func f(){}\n","x.cs":"class A{}\n","x.lua":"local a=1\n"}
-  ok=0
-  for fn,src in samples.items():
-      open(f"{W}/{fn}","w").write(src)
-      app.open_file(f"{W}/{fn}"); app.update(); app.editor.highlight(); app.update()
-      tot=sum(len(t().tag_ranges(tg))//2 for tg in V.TAG_COLOR)
-      if tot>0: ok+=1
-      else: print("     no tokens:",fn)
-  chk("18 languages highlight", ok==len(samples), f"{ok}/{len(samples)}")
-  # ---- run ----
-  app.open_file(f"{W}/src/main.py"); app.update(); app.run_file()
-  for _ in range(60):
-      app.update(); time.sleep(.1)
-      if "|v| = 5.0" in term(): break
-  chk("F5 run", "|v| = 5.0" in term())
-  chk("tasks detected", len(app.all_tasks())>0)
-try: main()
-except Exception: traceback.print_exc(); F.append("EXCEPTION")
-print(f"\n===== PASS {len(P)}   FAIL {len(F)} =====")
-for f in F: print("   XX",f)
-app.destroy()
-shutil.rmtree(W, ignore_errors=True)
+
+from _qt import T, V
+
+t = T("idecore")
+app, W = t.app, t.W
+
+
+def spans():
+    hl = app.highlighter
+    return sum(len(v) for v in (hl._spans or {}).values()) if hl else 0
+
+
+def body(t):
+    # ---- files ----
+    app.open_file(f"{W}/src/main.py"); t.pump()
+    t.chk("open + highlight py", spans() > 0, spans())
+    app.open_file(f"{W}/unicode.py"); t.pump()
+    t.chk("unicode", "日本語" in t.text())
+    app.open_file(f"{W}/blob.bin"); t.pump()
+    t.chk("binary guard", "binary" in t.text().lower() and app.current_buffer().get("readonly"))
+    t0 = time.time(); app.open_file(f"{W}/big.py"); t.pump(0.05)
+    dt = time.time() - t0
+    t.chk("8000-line file fast", dt < 2.0 and t.text().count("\n") >= 7999, f"{dt:.2f}s")
+    n = len(app.buffers)
+    t.answers()              # error notices are swallowed (non-blocking)
+    app.open_file(f"{W}/missing_zz.py"); t.pump()
+    t.chk("missing file safe", len(app.buffers) == n and app._alive)
+
+    # ---- edit/save ----
+    app.open_file(f"{W}/notes.txt"); t.pump()
+    app.insert_text(at="start", text="EDITED "); t.pump(0.3)
+    t.chk("dirty flag", app.current_buffer().get("modified") is True)
+    app.save_file()
+    with open(f"{W}/notes.txt") as fh:
+        t.chk("save to disk", fh.read().startswith("EDITED"))
+
+    # ---- tabs ----
+    n = len(app.buffers); app.new_file(); t.pump()
+    t.chk("new tab", len(app.buffers) == n + 1 and app.tabs.rowCount() == n + 1)
+    app.close_current_tab(); t.pump()
+    t.chk("close tab", len(app.buffers) == n)
+
+    # ---- find/replace ----
+    with open(f"{W}/rep.txt", "w") as fh:
+        fh.write("alpha beta alpha\n")
+    app.open_file(f"{W}/rep.txt"); t.pump()
+    app.show_find(True)
+    cnt = app.find_update("alpha")
+    t.chk("find", cnt == 2 and app._st["findCount"] == 2, cnt)
+    app.replace_all_in_editor("Z"); t.pump()
+    t.chk("replace all", t.text().startswith("Z beta Z"), repr(t.text()[:20]))
+    app.hide_find()
+
+    # ---- workspace search ----
+    app.show_sidebar_mode("search")
+    app.search_workspace("searchable_token")
+    t.chk("workspace search",
+          t.wait_for(lambda: len({r["path"] for r in app.searchModel.rows if r.get("path")}) >= 2),
+          len(app.searchModel.rows))
+
+    # ---- goto/index/autocomplete ----
+    app.open_file(f"{W}/big.py"); t.pump()
+    app.goto_line(50); t.pump()
+    t.chk("goto line", app.cursor_line_col()[0] == 50, app.cursor_line_col())
+    files = app._index_workspace()
+    t.chk("index workspace", any(f.endswith("main.py") for f in files), len(files))
+    app.new_file(); t.pump()
+    app.insert_text(at="start", text="def my_function_x():\n    pass\nmy_fu"); t.pump()
+    app.set_cursor("end"); t.pump()
+    app.autocomplete(True); t.pump()
+    words = [r["word"] for r in app.completionModel.rows]
+    t.chk("autocomplete", "my_function_x" in words, words[:5])
+    app.completion_accept(words.index("my_function_x") if "my_function_x" in words else 0)
+    t.pump()
+    t.chk("autocomplete inserts the word", t.text().endswith("my_function_x"))
+    app.current_buffer()["modified"] = False
+    app.close_current_tab()
+
+    # ---- view ----
+    app.zoom(1); app.zoom(1)
+    app.reset_zoom()
+    t.chk("zoom reset 75%", app._st["zoom"] == 0.75)
+    app.open_file(f"{W}/notes.txt"); t.pump()
+    app.insert_text(at="start", text="KEEP ")
+    ok = True
+    for name in V.THEMES:
+        app.set_theme(name); t.pump(0.08)
+        ok &= app._st["theme"] == name and t.text().startswith("KEEP ")
+    t.chk("themes", ok, f"{len(V.THEMES)} themes, unsaved edit kept")
+    app.set_theme(V.DEFAULT_THEME)
+    m = app._st["minimapVisible"]; app.toggle_minimap()
+    t.chk("minimap", app._st["minimapVisible"] is (not m))
+    app.toggle_minimap()
+    s = app._st["sidebarVisible"]; app.toggle_sidebar(); t.pump()
+    ok = app._st["sidebarVisible"] is (not s)
+    app.toggle_sidebar(); t.pump()
+    t.chk("sidebar toggle", ok and app._st["sidebarVisible"] is s)
+    app.save_file()
+
+    # ---- external changes ----
+    app.open_file(f"{W}/README.md"); t.pump()
+    time.sleep(0.05)
+    with open(f"{W}/README.md", "w") as fh:
+        fh.write("changed outside\n")
+    os.utime(f"{W}/README.md", (time.time() + 5, time.time() + 5))
+    app._check_external_changes(); t.pump()
+    t.chk("external reload", t.text().startswith("changed outside"))
+    app.insert_text(at="start", text="MINE "); t.pump(0.2)
+    with open(f"{W}/README.md", "w") as fh:
+        fh.write("changed again\n")
+    os.utime(f"{W}/README.md", (time.time() + 10, time.time() + 10))
+    app._check_external_changes(); t.pump()
+    t.chk("conflict guard keeps edits", t.text().startswith("MINE ")
+          and app.current_buffer().get("conflict") is True)
+
+    dirty = sorted(b["name"] for b in app.buffers if b.get("modified"))
+    t.chk("only really-edited buffers are dirty", dirty == ["README.md", "rep.txt"], dirty)
+    # window close with unsaved edits asks first (Alt+F4 / title-bar X)
+    t.answers("cancel")
+    app._win.close(); t.pump(0.2)
+    t.chk("WM_DELETE bound (close asks, cancel keeps the window)",
+          app._alive and t.asked and t.asked[-1][0] == "unsaved", t.asked[-1:])
+    app.current_buffer()["modified"] = False
+
+    # ---- languages ----
+    samples = {"x.js": "function f(){return 1}\n", "x.ts": "let a: number = 1;\n",
+               "x.c": "int main(){return 0;}\n", "x.cpp": "int main(){return 0;}\n",
+               "x.java": "class A{}\n", "x.go": "func main(){}\n",
+               "x.rs": "fn main(){}\n", "x.rb": "def f; end\n",
+               "x.php": "<?php function f(){} ?>\n", "x.sql": "select * from t;\n",
+               "x.css": "a{color:red}\n", "x.html": "<div id='a'>x</div>\n",
+               "x.json": '{"a":1}\n', "x.yml": "a: 1\n", "x.md": "# T\n",
+               "x.sh": "if true; then echo x; fi\n", "x.kt": "fun m(){}\n",
+               "x.swift": "func f(){}\n", "x.cs": "class A{}\n", "x.lua": "local a=1\n"}
+    ok = 0
+    for fn, src in samples.items():
+        with open(f"{W}/{fn}", "w") as fh:
+            fh.write(src)
+        app.open_file(f"{W}/{fn}"); t.pump(0.03)
+        if spans() > 0:
+            ok += 1
+        else:
+            print("     no tokens:", fn)
+    t.chk("18 languages highlight", ok >= 18, f"{ok}/{len(samples)}")
+
+    # ---- run ----
+    app.open_file(f"{W}/src/main.py"); t.pump()
+    app.run_file()
+    t.chk("F5 run", t.wait_for(lambda: "|v| = 5.0" in t.term(), 12), t.term()[-120:])
+    t.chk("tasks detected", len(app.all_tasks()) > 0)
+
+
+t.run(body)

@@ -40,31 +40,26 @@ judges a piece of work always differs from whichever model produced it
 -- see next_provider()'s `exclude` argument, used at every single one of
 those handoffs below.
 
-### Model diversity, honestly
-Every chat task can use every configured, callable chat model. Entries
-formerly assigned to a matching task are tried first, with the remaining
-compatible models available as fallbacks. Separate entries remain
-independent rotation slots, including multiple credentials for one
-provider. If only one real model is configured overall, the "reviewer
-differs from producer" rule cannot be satisfied; next_provider()
-reports that honestly instead of pretending the review is independent.
+### Models: Settings only, routed automatically
+The ONLY models Act Script calls are the ones the user added in Settings
+-> Keys & Connect. There are no built-in model names, no per-provider
+fallback models and no .env keys. Every step names a role ("classify",
+"thinking", "planning", "coding", "verify", "reasoning", "writing"), never
+a model; model_router.py ranks the configured chat models for that role
+(capability, score, health, balanced cost/speed, independence) and the
+step uses the best fit. If a model fails, call_model() moves on to the
+next best one and leaves a short note in the progress messages. If only
+one model is configured, every step still runs, and the run says plainly
+that reviews could not be independent.
 
 ### Where the real API calls live
-The three builtin dispatchers (_dispatch_gemini/_dispatch_groq/
-_dispatch_mistral) call each settings_store entry's own api_key/model --
-never a single hardcoded global key -- so two different entries of the
-same provider kind (e.g. two separate Gemini keys, added under two
-different faculties) are genuinely independent rotation slots.
-_dispatch_generic_http is the one broadly-applicable call Friday can
-make for a user-added custom provider it has no dedicated integration
-for (OpenAI-compatible POST .../chat/completions -- see its own
-docstring). GEMINI_MODEL/GROQ_MODEL/MISTRAL_MODEL/API key constants
-below are still sourced from agent_overlay.py when importable (same
-reasoning as before: agent_overlay.py pulls in PySide6, so the import is
-best-effort, with a hand-copied env-var fallback for when it truly can't
-be imported) -- they only matter now as settings_store.py's own
-first-run default seed values and call_model()'s per-kind fallback-model
-lists, not as the dispatchers' key source anymore.
+The three provider dispatchers (_dispatch_gemini/_dispatch_groq/
+_dispatch_mistral) call each settings_store entry's own api_key and own
+model -- never a global key, never a substitute model -- so two entries
+of the same provider kind are genuinely independent rotation slots.
+_dispatch_generic_http is the call Friday makes for any other provider
+the user added (OpenAI-compatible POST .../chat/completions -- see its
+own docstring).
 """
 import json
 import os
@@ -78,168 +73,66 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 
-def _load_env_file(path=None):
-    """Same tiny KEY=VALUE loader as agent_overlay.py's own
-    _load_env_file -- duplicated here (not imported) for exactly the
-    reason explained in this module's docstring: importing
-    agent_overlay.py at all drags in PySide6."""
-    path = path or os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
-    if not os.path.exists(path):
-        return
-    with open(path, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            key, _, value = line.partition("=")
-            key = key.strip()
-            value = value.strip().strip('"').strip("'")
-            if key:
-                os.environ.setdefault(key, value)
-
-
+# One model call's read timeout -- the same number the harness uses.
 try:
-    import agent_overlay as _overlay  # noqa: E402  (see module docstring)
-    GEMINI_MODEL = _overlay.GEMINI_MODEL
-    GEMINI_FALLBACK_MODELS = _overlay.FALLBACK_MODELS
-    GROQ_MODEL = _overlay.GROQ_MODEL
-    GROQ_FALLBACK_MODELS = _overlay.GROQ_FALLBACK_MODELS
-    MISTRAL_MODEL = _overlay.MISTRAL_MODEL
-    MISTRAL_FALLBACK_MODELS = _overlay.MISTRAL_FALLBACK_MODELS
-    REQUEST_TIMEOUT_SECONDS = _overlay.AI_REQUEST_TIMEOUT_SECONDS
-except Exception:  # noqa: BLE001 -- PySide6 missing, or any other import snag
-    _load_env_file()
-    GEMINI_MODEL = "gemini-3.8-flash"
-    GEMINI_FALLBACK_MODELS = ["gemini-flash-latest", "gemini-flash-lite-latest"]
-    GROQ_MODEL = "openai/gpt-oss-120b"  # llama-3.3-70b-versatile retired 2026-08-16
-    GROQ_FALLBACK_MODELS = ["openai/gpt-oss-20b"]  # llama-3.1-8b-instant retired same day
-    MISTRAL_MODEL = "mistral-small-latest"
-    MISTRAL_FALLBACK_MODELS = ["ministral-8b-latest"]
-    REQUEST_TIMEOUT_SECONDS = 30
+    from harness.adapters import READ_TIMEOUT_S as REQUEST_TIMEOUT_SECONDS  # noqa: E402
+except Exception:  # noqa: BLE001
+    REQUEST_TIMEOUT_SECONDS = 90
 
 import memory  # noqa: E402 -- plain stdlib-ish module, no Qt, safe to import eagerly
-import settings_store  # noqa: E402 -- plain module, no Qt; single source of truth for region pools
+import settings_store  # noqa: E402 -- plain module, no Qt; the only source of models and keys
+import model_router  # noqa: E402 -- plain module, no Qt; ranks Settings models per step
 
 
 # ---------------------------------------------------------------------------
 # Provider plumbing
 #
-# Every Act Script task draws from the shared, callable chat-model pool
-# in settings_store.py. ROLE_FACULTY is retained as a task preference:
-# entries previously assigned to that task are tried first, followed by
-# every other compatible model, so existing settings stay useful without
-# isolating keys into separate pools.
+# Every Act Script step draws from one pool: every callable chat model in
+# settings_store, whichever Settings bucket it was saved in. A step names
+# its role; model_router ranks the pool for that role. There is no
+# role -> faculty table any more -- the user never assigns models to jobs.
 # ---------------------------------------------------------------------------
 
-ROLE_FACULTY = {
-    "thinking": "Thinking",
-    "planning": "Planning",
-    "coding": "Coding",
-    "reasoning": "Review",      # review / critic / adjudicator / aggregator / fan-out review
-    "verify": "Verify",         # per-step acceptance evaluation (real-file evidence)
-    "writing": "Text Generation",  # debate's Author
-    "voice": "Voice",           # not used internally here -- agent_overlay.AIWorker's own chain
-}
+def _harness_call(entry, system_prompt, user_prompt, model_name, kind=None):
+    """One plain text call (no tools) through the harness adapter that
+    speaks this entry's dialect -- the same provider layer Friday's chat
+    and IDE turns use, so there is exactly one implementation of each
+    wire format. Raises on failure with the provider's own reason;
+    call_model() turns that into a clean CallResult."""
+    from harness import adapters
+
+    if model_name and model_name != entry.get("model"):
+        entry = dict(entry, model=model_name)
+    if kind and entry.get("check_kind") != kind:
+        entry = dict(entry, check_kind=kind)   # the dispatcher picked the dialect
+    try:
+        return adapters.simple_completion(entry, system_prompt, user_prompt,
+                                          read_timeout=REQUEST_TIMEOUT_SECONDS,
+                                          stop_check=_stop_requested)
+    except adapters.ProviderError as exc:
+        status = f"HTTP {exc.status}" if exc.status else exc.kind
+        raise RuntimeError(f"{status} -- {exc.detail[:220]}" if exc.detail else status) from None
+    except adapters.Stopped:
+        raise RuntimeError("stopped by the user") from None
 
 
 def _dispatch_gemini(entry, system_prompt, user_prompt, model_name):
-    """Real call against one settings_store entry. Raises on failure --
-    call_model() is what turns that into a clean (ok, error) result."""
-    from google import genai
-    from google.genai import types
-
-    client = genai.Client(
-        api_key=entry.get("api_key", ""),
-        http_options=types.HttpOptions(timeout=int(REQUEST_TIMEOUT_SECONDS * 1000)),
-    )
-    config = types.GenerateContentConfig(system_instruction=system_prompt)
-    response = client.models.generate_content(
-        model=model_name, contents=user_prompt, config=config,
-    )
-    return (getattr(response, "text", None) or "").strip()
+    return _harness_call(entry, system_prompt, user_prompt, model_name, "gemini")
 
 
 def _dispatch_groq(entry, system_prompt, user_prompt, model_name):
-    import groq
-
-    client = groq.Groq(api_key=entry.get("api_key", ""), timeout=REQUEST_TIMEOUT_SECONDS)
-    response = client.chat.completions.create(
-        model=model_name,
-        messages=[
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-    )
-    return (response.choices[0].message.content or "").strip()
+    return _harness_call(entry, system_prompt, user_prompt, model_name, "groq")
 
 
 def _dispatch_mistral(entry, system_prompt, user_prompt, model_name):
-    from mistralai.client import Mistral
-
-    client = Mistral(
-        api_key=entry.get("api_key", ""),
-        timeout_ms=int(REQUEST_TIMEOUT_SECONDS * 1000),
-    )
-    response = client.chat.complete(
-        model=model_name,
-        messages=[
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-    )
-    return (response.choices[0].message.content or "").strip()
+    return _harness_call(entry, system_prompt, user_prompt, model_name, "mistral")
 
 
 def _dispatch_generic_http(entry, system_prompt, user_prompt, model_name):
-    """POST to a user-added "+ Add Model" entry in ITS provider dialect
-    -- the one broadly-applicable real call Friday makes for any
-    provider it has no dedicated SDK integration for. Two dialects are
-    spoken natively (see provider_autodetect's module docstring for the
-    whole design): OpenAI-compatible .../chat/completions (OpenAI,
-    OpenRouter, Groq, Together, Ollama, LM Studio, vLLM -- the large
-    majority) and Anthropic's /v1/messages. The dialect comes from
-    provider_autodetect.entry_api_style (explicit "api_style" on the
-    entry first, recognized URL second). Everything else -- the no-
-    max_tokens shape parity with the settings check, the honest error
-    surfacing below -- stays identical across dialects, which is the
-    point: a runtime build and its Settings check see the same gate."""
-    import requests
-    import provider_autodetect
-
-    base = (entry.get("base_url") or "").strip()
-    if not base:
-        raise RuntimeError("no API base URL configured for this custom model.")
-    style = provider_autodetect.entry_api_style(entry)
-    url = provider_autodetect.chat_url(base, style)
-    headers = provider_autodetect.headers_for(style, entry.get("api_key", ""))
-    payload = provider_autodetect.chat_payload(
-        style, model_name, system_prompt, user_prompt)
-    resp = requests.post(url, json=payload, headers=headers, timeout=REQUEST_TIMEOUT_SECONDS)
-    if resp.status_code >= 400:
-        # Surface the server's OWN reason (OpenRouter/z.ai/Anthropic
-        # style bodies carry the useful detail: "Insufficient credits",
-        # "model not found", ...), not just the bare HTTP status.
-        snippet = ""
-        try:
-            body = resp.json()
-            snippet = (body.get("error", {}) or {}).get("message", "") or str(body)
-        except Exception:  # noqa: BLE001 -- body wasn't JSON at all
-            snippet = (resp.text or "").strip()
-        snippet = snippet.replace("\n", " ").strip()
-        raise RuntimeError(
-            f"HTTP {resp.status_code}"
-            + (f" -- {snippet[:220]}" if snippet else ""))
-    try:
-        data = resp.json()
-    except ValueError:
-        # "Expecting value: line 1 column 1" only confused people: an
-        # empty/HTML body means a gateway/guard answered instead of the
-        # model (dead credits, wrong URL, WAF) -- say so, plainly.
-        raise RuntimeError(
-            f"the provider answered with an empty or non-JSON body "
-            f"(HTTP {resp.status_code}) -- check this entry's credits and "
-            f"base URL; the model itself never replied.")
-    return provider_autodetect.extract_reply_text(style, data)
+    """"+ Add Model" entries in their own dialect (OpenAI-compatible
+    .../chat/completions or Anthropic /v1/messages, settled by
+    provider_autodetect.entry_api_style)."""
+    return _harness_call(entry, system_prompt, user_prompt, model_name, "generic_http")
 
 
 # check_kind -> callable(entry, system_prompt, user_prompt, model_name) ->
@@ -255,18 +148,6 @@ _DISPATCH = {
     "mistral": _dispatch_mistral,
     "generic_http": _dispatch_generic_http,
 }
-
-# The known fallback-model lists for Friday's three original builtin
-# kinds -- tried, in order, after an entry's own configured "model"
-# string, same resilience behavior this had before per-region pools
-# existed. Custom (generic_http) entries have no such list -- Friday
-# can't know a truly arbitrary provider's alternate model names.
-_BUILTIN_FALLBACK_MODELS = {
-    "gemini": GEMINI_FALLBACK_MODELS,
-    "groq": GROQ_FALLBACK_MODELS,
-    "mistral": MISTRAL_FALLBACK_MODELS,
-}
-
 
 @dataclass
 class CallResult:
@@ -306,15 +187,12 @@ def _chat_capable_entries(data, faculty):
     ]
 
 
-def _ordered_chat_pool(data, role):
-    preferred = ROLE_FACULTY.get(role, "Thinking")
-    faculties = [preferred] + [
-        faculty for faculty in settings_store.FACULTIES
-        if faculty != preferred
-    ]
-    pool = []
-    seen_ids = set()
-    for faculty in faculties:
+def _all_chat_entries(data):
+    """Every callable chat model in Settings, in the order the user added
+    them (bucket order, then position), each id once. The bucket a model
+    sits in carries no meaning for routing."""
+    pool, seen_ids = [], set()
+    for faculty in settings_store.FACULTIES:
         for entry in _chat_capable_entries(data, faculty):
             entry_id = entry.get("id")
             if entry_id in seen_ids:
@@ -324,94 +202,114 @@ def _ordered_chat_pool(data, role):
     return pool
 
 
-def region_pool(role):
-    """Return all callable chat models, preferring entries previously
-    assigned to this task before other compatible connections. The
-    legacy function name is retained for existing call sites."""
-    return _ordered_chat_pool(_settings_data(), role)
+def region_pool(role, needs=()):
+    """Every callable chat model in Settings, best fit for `role` first
+    (see model_router.rank). `needs` adds capability wishes such as
+    "image_input". The name is kept for existing call sites."""
+    return model_router.rank(role, _all_chat_entries(_settings_data()), needs)
+
+
+def chat_model_count():
+    """How many callable chat models Settings has right now."""
+    return len(_all_chat_entries(_settings_data()))
 
 
 def provider_label(role, provider_id):
-    """Human-friendly display name for a provider id within `role`'s
-    pool -- a user-added custom entry's own name (e.g. "My OpenRouter
-    key") rather than its opaque internal id. Falls back to the raw id
-    if the entry can't be found (e.g. removed from Settings mid-run).
-    Display only -- callers must keep comparing/rotating on the raw id."""
+    """Human-friendly display name for a provider id -- a user-added
+    entry's own name (e.g. "My OpenRouter key") rather than its opaque
+    internal id. Falls back to the raw id if the entry can't be found
+    (e.g. removed from Settings mid-run). Display only -- callers keep
+    comparing/rotating on the raw id. `role` is accepted for existing
+    call sites; every role shares one pool."""
     if not provider_id:
         return "(none)"
-    for e in region_pool(role):
+    for e in _all_chat_entries(_settings_data()):
         if e["id"] == provider_id:
             return e.get("name") or provider_id
     return provider_id
 
 
 def available_providers(role):
-    """Ids of every real, callable model currently configured for
-    the shared pool, ordered with models preferred for `role` first."""
+    """Ids of every callable chat model in Settings, best fit for `role`
+    first."""
     return [e["id"] for e in region_pool(role)]
 
 
 def next_provider(role, after=None, exclude=None):
-    """Round-robins over the shared pool, starting just after `after`
-    (if present in this pool -- otherwise starts from the top,
-    which is the expected, harmless outcome when `after` belongs to a
-    different role's pool entirely). `exclude` is the "must differ from
-    the producer" set -- skipped if at all possible. Returns
-    (provider_id_or_None, degraded): degraded is True only when there
-    was truly no way to honor `exclude` (e.g. a single model configured
-    for this role at all) and a repeat had to be returned anyway --
-    callers should surface that plainly rather than silently pretending
-    the review was independent."""
-    data = _settings_data()
-    pool = _ordered_chat_pool(data, role)
-    ids = [e["id"] for e in pool]
-    if not ids:
-        return None, True
-    exclude = exclude or set()
-    preferred = ROLE_FACULTY.get(role, "Thinking")
-    preferred_ids = [
-        e["id"] for e in _chat_capable_entries(data, preferred)
-        if e.get("id") in ids
-    ]
-    if preferred_ids:
-        start_idx = ((preferred_ids.index(after) + 1) % len(preferred_ids)
-                     if after in preferred_ids else 0)
-        ordered_preferred = (preferred_ids[start_idx:]
-                             + preferred_ids[:start_idx])
-        for pid in ordered_preferred:
-            if pid not in exclude:
-                return pid, False
-        fallback_ids = [pid for pid in ids if pid not in preferred_ids]
-    else:
-        fallback_ids = ids
-    start_idx = (fallback_ids.index(after) + 1) % len(fallback_ids) \
-        if after in fallback_ids else 0
-    ordered = fallback_ids[start_idx:] + fallback_ids[:start_idx]
-    for pid in ordered:
-        if pid not in exclude:
-            return pid, False
-    start_idx = (ids.index(after) + 1) % len(ids) if after in ids else 0
-    degraded_order = ids[start_idx:] + ids[:start_idx]
-    return degraded_order[0], True
+    """The best model for `role` that is not in `exclude` (the "must
+    differ from the producer" set) and, where possible, not `after` (the
+    previous holder of this step, so repeated steps rotate between the
+    strongest models). Returns (provider_id_or_None, degraded): degraded
+    is True only when there was truly no way to honor `exclude` (e.g. a
+    single model configured at all) and a repeat had to be returned --
+    callers say that plainly rather than pretending the review was
+    independent."""
+    return model_router.pick(available_providers(role), after=after, exclude=exclude)
+
+
+# Per-thread "should I stop?" check, set by a worker whose user can cancel
+# (the Chat panel's Stop button -> AIWorker.requestInterruption). When it
+# returns True, call_model stops rotating to further models.
+import threading as _threading
+_STOP = _threading.local()
+
+
+def set_stop_check(check):
+    """Install (or clear, with None) this thread's stop check."""
+    _STOP.check = check
+
+
+def _stop_requested():
+    check = getattr(_STOP, "check", None)
+    try:
+        return bool(check and check())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+# Where "switched models" notes go. A worker with its own progress feed
+# (the Chat panel's status line) installs a per-thread sink; otherwise the
+# note becomes a progress line in the IDE chat, like every Act Script step.
+_ROUTE = _threading.local()
+
+
+def set_route_note_sink(sink):
+    """Install (or clear, with None) this thread's route-note sink: a
+    callable taking one short plain-text line."""
+    _ROUTE.sink = sink
+
+
+def note_route(text):
+    """One short progress note about routing (a model failed and Friday
+    moved on, or reviews can't be independent). Never raises."""
+    text = str(text or "").strip()
+    if not text:
+        return
+    sink = getattr(_ROUTE, "sink", None)
+    try:
+        if sink is not None:
+            sink(text)
+            return
+        import agent_tools  # lazy: act_script is itself imported lazily
+        agent_tools.report_ide_task_step(
+            "tool", text[:150], "done", step_id=f"route:{time.time_ns()}")
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def call_model(role, provider_id, system_prompt, user_prompt, exclude=None):
-    """Try the selected Settings model, then rotate through other
-    compatible models for this task when it fails. Each entry also gets
-    its known builtin model fallbacks. Never raises -- coordinators can
-    apply their documented failure route instead of losing the run to
-    one exhausted or unavailable provider."""
+    """Call the chosen Settings model; if it fails, move on to the next
+    best model for this role (model_router order) and leave a short note
+    in the progress messages. Each entry is called with its OWN model
+    only -- there are no substitute model names. Never raises --
+    coordinators apply their documented failure route instead of losing
+    the run to one exhausted or unavailable provider."""
     pool = region_pool(role)
     if not pool:
-        return CallResult(ok=False, provider=provider_id,
-                           error=f"{provider_id} isn't a configured chat model.")
+        return CallResult(ok=False, provider=provider_id, error=_NO_PROVIDER_MSG)
 
-    ids = [entry["id"] for entry in pool]
-    start = ids.index(provider_id) if provider_id in ids else -1
-    if start >= 0:
-        candidates = pool[start:] + pool[:start]
-    else:
-        candidates = pool
+    chosen = [e for e in pool if e["id"] == provider_id]
+    candidates = chosen + [e for e in pool if e["id"] != provider_id]
 
     excluded = set(exclude or ())
     eligible = [entry for entry in candidates if entry["id"] not in excluded]
@@ -422,35 +320,36 @@ def call_model(role, provider_id, system_prompt, user_prompt, exclude=None):
         eligible = candidates[:1]
 
     errors = []
+    failed_names = []
     for entry in eligible:
+        if _stop_requested():
+            errors.append("stopped by the user")
+            break
         entry_id = entry["id"]
+        name = model_router.label(entry)
         dispatch = _DISPATCH.get(entry.get("check_kind"))
-        if dispatch is None:
-            errors.append(
-                f"{entry.get('name', entry_id)} has no runnable chat integration")
+        model_name = entry.get("model") or ""
+        if dispatch is None or not model_name:
+            errors.append(f"{name} has no runnable chat integration")
             continue
-
-        primary_model = entry.get("model") or ""
-        extra_models = [
-            model for model in _BUILTIN_FALLBACK_MODELS.get(
-                entry.get("check_kind"), [])
-            if model and model != primary_model
-        ]
-        models_to_try = ([primary_model] if primary_model else []) + extra_models
-        last_error = None
-        for model_name in models_to_try:
-            try:
-                text = dispatch(entry, system_prompt, user_prompt, model_name)
-                return CallResult(ok=True, text=text or "(empty response)",
-                                  provider=entry_id, model=model_name)
-            except Exception as exc:  # noqa: BLE001
-                last_error = exc
-        errors.append(
-            f"{entry.get('name', entry_id)} error: {last_error or 'no model configured'}")
+        if failed_names:
+            note_route(f"{failed_names[-1][0]} didn't answer "
+                       f"({model_router.short_error(failed_names[-1][1], 60)}) "
+                       f"— switched to {name}")
+        try:
+            text = dispatch(entry, system_prompt, user_prompt, model_name)
+        except Exception as exc:  # noqa: BLE001
+            model_router.record_failure(entry_id, exc)
+            failed_names.append((name, str(exc)))
+            errors.append(f"{name} error: {exc}")
+            continue
+        model_router.record_success(entry_id)
+        return CallResult(ok=True, text=text or "(empty response)",
+                          provider=entry_id, model=model_name)
 
     return CallResult(
         ok=False, provider=provider_id,
-        error="No compatible model answered: " + "; ".join(errors))
+        error="No model in Settings answered: " + "; ".join(errors))
 
 
 # ---------------------------------------------------------------------------
@@ -670,9 +569,15 @@ def _log_evidence(run_id, kind, payload):
 
 
 # Evidence-kind -> (step-kind, label-prefix) for narrating a deep build
-# mode run live into the IDE chat panel's task-steps card -- the same
+# mode run live into the IDE chat's progress messages -- the same
 # row feed the normal chat-panel tool loop already reports into. All
 # best-effort: a panel that isn't listening changes nothing here.
+# Phases told as narration (a new progress message in the chat) rather
+# than as an action line under one.
+_ACT_NARRATION = {
+    "thinking": "Here's how I read the task: ",
+    "planning": "My approach: ",
+}
 _ACT_STEP_PREFIX = {
     "thinking": ("thought", "Thought"),
     "planning": ("phase", "Plan"),
@@ -687,16 +592,42 @@ _ACT_STEP_PREFIX = {
 }
 
 
+def _step_model_label(payload):
+    """The display name of the model that did a step, from its evidence
+    payload's "provider" id, or "" when the step had no single model."""
+    provider = (payload or {}).get("provider")
+    if not provider or not isinstance(provider, str):
+        return ""
+    try:
+        return str(provider_label("", provider))[:40]
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def _report_act_step(run_id, kind, payload):
-    """Best-effort live row in the IDE chat panel's task-steps card for
-    one Act Script evidence event. Spins up each pipeline phase as a
+    """Best-effort live progress in the IDE chat for one Act Script
+    evidence event (thinking/planning become Friday's narration, the rest
+    action lines under it). Spins up each pipeline phase as a
     visible row so a long multi-model run narrates itself step by step,
     exactly like the ordinary chat-panel tool loop does."""
     try:
         import agent_tools  # lazy: act_script is itself imported lazily
         step_kind, prefix = _ACT_STEP_PREFIX.get(kind, ("tool", kind.title()))
         summary = str((payload or {}).get("summary") or "").strip().replace("\n", " ")
+        if kind in _ACT_NARRATION:
+            # Friday's own words in the chat (a new progress message):
+            # how he reads the task / the approach he's taking.
+            if summary:
+                who = _step_model_label(payload)
+                tail = f" ({who})" if who else ""
+                agent_tools.report_ide_task_step(
+                    "thought", _ACT_NARRATION[kind] + summary[:900] + tail, "done")
+            return
         label = f"{prefix} — {summary}" if summary else prefix
+        who = _step_model_label(payload)
+        if who:
+            # Which model did this step -- kept inside the row's 150 chars.
+            label = f"{label[:150 - len(who) - 3]} · {who}"
         status = "done"
         if kind == "step" and payload.get("verify_passed") is False:
             status = "blocked"
@@ -733,15 +664,29 @@ def _read_file_or_note(path):
         return f"(couldn't read {path}: {exc})"
 
 
+def _ide_write(path, content):
+    """One real write through agent_tools.call_tool (IDE-scoped), so it
+    shows up live in the IDE chat as a progress line ("Wrote `app.js` —
+    84 lines") and lands in the task's work log -- the closing summary
+    then lists it like any other edit. Permission refusals come back as
+    an "Error: ..." string so callers treat them as failed writes."""
+    import agent_tools
+    result = str(agent_tools.call_tool(
+        "ide_write_file", {"path": path, "content": content}, ide_scoped=True))
+    if result.startswith("Permission denied") or result == getattr(
+            agent_tools._permissions, "PROTECTED_MESSAGE", None):
+        return "Error: " + result
+    return result
+
+
 def _write_files(file_blocks):
     """Writes every (path, content) pair for real via agent_tools'
     actual ide_write_file -- the same function a normal IDE-chat tool
     call would use, so these edits show up live in the IDE exactly like
     any other agent edit. Returns the list of paths actually written."""
-    import agent_tools
     written = []
     for path, content in file_blocks:
-        result = agent_tools.ide_write_file(path, content)
+        result = _ide_write(path, content)
         if not result.startswith("Error"):
             written.append(path)
     return written
@@ -801,7 +746,7 @@ def _apply_edit_blocks(edit_blocks):
                                  f"({hits} matches) -- needs more "
                                  "surrounding context to be unique")
             content = content.replace(anchor, repl, 1)
-        result = agent_tools.ide_write_file(path, content)
+        result = _ide_write(path, content)
         if result.startswith("Error"):
             return applied, f"{path}: {result}"
         applied.append(path)
@@ -840,8 +785,9 @@ Respond with ONLY a JSON object, no prose before or after:
 _VALID_ROUTES = {"sequential", "fan_out", "debate", "single"}
 
 
-def thinking_classify(user_request, provider):
-    result = call_model("thinking", provider, CLASSIFY_SYSTEM, user_request)
+def thinking_classify(user_request, provider=None):
+    provider = provider or next(iter(available_providers("classify")), None)
+    result = call_model("classify", provider, CLASSIFY_SYSTEM, user_request)
     if not result.ok:
         return "single", result
     data = _extract_json(result.text)
@@ -1140,6 +1086,19 @@ def _sequential_review(user_request, contract, evidence_log, provider):
     return data
 
 
+def _single_model_notice():
+    """With only one chat model in Settings, say plainly -- once per run,
+    up front -- that reviews can't be independent. Returns True then."""
+    try:
+        if chat_model_count() == 1:
+            note_route("Only one model is set up in Settings, so the same "
+                       "model reviews its own work — reviews aren't independent.")
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
 def run_sequential(user_request):
     run_id = uuid.uuid4().hex[:8]
 
@@ -1152,6 +1111,7 @@ def run_sequential(user_request):
     providers = available_providers("thinking")
     if not providers:
         return _NO_PROVIDER_MSG
+    _single_model_notice()
 
     thinking_provider = providers[0]
     thinking_data, think_result = _sequential_thinking(
@@ -1304,7 +1264,7 @@ def run_sequential(user_request):
     header = (
         f"**Act Script -- Sequential Rotation** (run `{run_id}`, {len(steps)} step(s); "
         f"reviewed by {provider_label('reasoning', review_provider)}"
-        + (" -- only one model configured, so review could not be independent"
+        + (" -- every configured model worked on this, so the review could not be independent"
            if review_degraded else f" after {provider_label('coding', coder_provider)} coded the last step")
         + ")\n\n"
     )
@@ -1443,6 +1403,7 @@ def run_fan_out(user_request):
     providers = available_providers("thinking")
     if not providers:
         return _NO_PROVIDER_MSG
+    _single_model_notice()
 
     thinking_provider = providers[0]
     think_result = call_model("thinking", thinking_provider, FAN_OUT_THINKING_SYSTEM, user_request)
@@ -1613,6 +1574,7 @@ def run_debate(user_request):
     providers = available_providers("thinking")
     if not providers:
         return _NO_PROVIDER_MSG
+    _single_model_notice()
 
     thinking_provider = providers[0]
     think_result = call_model("thinking", thinking_provider, DEBATE_THINKING_SYSTEM, user_request)
@@ -1630,9 +1592,10 @@ def run_debate(user_request):
 
     # Author draws from the Text Generation region (whole-artifact
     # writing); Adjudicator/Critic/final read draw from Review
-    # (judgment work) -- see ROLE_FACULTY.
+    # (judgment work) -- model_router ranks each role's best fit.
     author_provider, _ = next_provider("writing", after=thinking_provider)
-    adjudicator_provider, _ = next_provider("reasoning", after=author_provider, exclude={author_provider})
+    adjudicator_provider, adjudicator_degraded = next_provider(
+        "reasoning", after=author_provider, exclude={author_provider})
     _log_evidence(run_id, "planning", {
         "summary": f"{max_rounds} round(s) max, author={author_provider}, adjudicator={adjudicator_provider}",
     })
@@ -1718,7 +1681,7 @@ def run_debate(user_request):
     else:
         note = note or "Reached the round cap without the Adjudicator saying DONE -- declaring done-at-best."
 
-    final_reader, _ = next_provider(
+    final_reader, final_degraded = next_provider(
         "reasoning", after=last_critic_provider, exclude={author_provider, last_critic_provider, adjudicator_provider},
     )
     final_check = call_model(
@@ -1742,7 +1705,11 @@ def run_debate(user_request):
         f"**Act Script -- Debate** (run `{run_id}`, {round_num} round(s); "
         f"author={provider_label('writing', author_provider)}, "
         f"adjudicator={provider_label('reasoning', adjudicator_provider)}, "
-        f"final read by {provider_label('reasoning', final_reader)})\n\n"
+        f"final read by {provider_label('reasoning', final_reader)}"
+        + (" -- not enough models configured, so the critique and final read "
+           "could not be fully independent" if (adjudicator_degraded or final_degraded
+                                    or final_reader == author_provider) else "")
+        + ")\n\n"
     )
     tail = (
         f"\n\n---\nFinal cold read ({provider_label('reasoning', final_reader)}): "
@@ -1767,7 +1734,7 @@ def run_act_script(user_request, mode="auto"):
 
     route = mode if mode in ("sequential", "fan_out", "debate") else None
     if route is None:
-        route, _ = thinking_classify(user_request, providers[0])
+        route, _ = thinking_classify(user_request)
 
     if route == "sequential":
         return run_sequential(user_request)
@@ -1776,7 +1743,8 @@ def run_act_script(user_request, mode="auto"):
     if route == "debate":
         return run_debate(user_request)
 
-    result = call_model("thinking", providers[0], "Answer directly and concisely.", user_request)
+    chat_first = next(iter(available_providers("chat")), providers[0])
+    result = call_model("chat", chat_first, "Answer directly and concisely.", user_request)
     if result.ok:
         return result.text
     return f"Couldn't get an answer: {result.error}"

@@ -1,9 +1,9 @@
 """Proof that Friday's "real app panels" feature (app_panels.py, plus
 its wiring into agent_tools.py's open_app/list_open_apps/minimize_app/
-restore_app/close_app/type_in_app) works end to end:
+restore_app/close_app) works end to end:
 
   - opening a real app launches it (via an injectable launcher, so this
-    never actually spawns a real Chrome/Notepad/Calculator) and tracks
+    never actually spawns a real Chrome/Calculator) and tracks
     it as one of Friday's own panels;
   - minimizing one shows a real pill under a fake circle (a real Tk
     Toplevel, on this module's own dedicated panel-host thread) and
@@ -14,7 +14,7 @@ restore_app/close_app/type_in_app) works end to end:
   - the IDE itself merges into the very same "panel" vocabulary
     (list_open_apps/minimize_app("all")/close_app("ide")) without the
     two subsystems' lifetimes getting tangled together (closing the IDE
-    must not touch a separately-tracked Chrome/Notepad, and vice versa).
+    must not touch a separately-tracked Chrome/Scratchpad, and vice versa).
 
 Part A exercises app_panels.AppPanelManager directly with fakes, no IDE
 involved at all. Part B exercises it through agent_tools.py's thin
@@ -30,6 +30,8 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import app_panels as ap  # noqa: E402
+import _native_test_apps  # noqa: E402  -- stand-in native apps (Chrome/Calculator panels were removed)
+_native_test_apps.install()
 
 CHECKS = []
 
@@ -172,13 +174,25 @@ def wait_for(predicate, timeout=3.0):
 def part_a():
     # ---- resolve_app_key / known_app_labels ----
     check("resolve_app_key: exact key", ap.resolve_app_key("chrome") == "chrome")
-    check("resolve_app_key: alias", ap.resolve_app_key("google chrome") == "chrome")
+    check("resolve_app_key: alias", ap.resolve_app_key("calc") == "calculator")
+    check("resolve_app_key: 'google chrome' is Friday's own Browser (Chrome panel removed)",
+          ap.resolve_app_key("google chrome") == "browser")
     check("resolve_app_key: case/whitespace insensitive",
-          ap.resolve_app_key("  NOTEPAD  ") == "notepad")
+          ap.resolve_app_key("  TO-DO LIST  ") == "todo")
+    check("resolve_app_key: 'notepad' now opens the To-do panel (Notepad replaced)",
+          ap.resolve_app_key("notepad") == "todo" and ap.resolve_app_key("my notes") == "todo")
     check("resolve_app_key: calc alias", ap.resolve_app_key("calc") == "calculator")
     check("resolve_app_key: unknown -> None", ap.resolve_app_key("photoshop") is None)
-    check("known_app_labels lists all three",
-          all(x in ap.known_app_labels() for x in ("Chrome", "Notepad", "Calculator")))
+    check("known_app_labels lists To-do and the stand-ins, and no Notepad",
+          all(x in ap.known_app_labels() for x in ("Chrome", "To-do", "Calculator", "Scratchpad"))
+          and "Notepad" not in ap.known_app_labels())
+    check("To-do is a custom panel backed by todo_panel.TodoPanel",
+          "todo" in ap.CUSTOM_PANEL_APPS
+          and ap._CUSTOM_PANEL_CLASSES["todo"].__module__ == "todo_panel"
+          and "notepad" not in ap.CUSTOM_PANEL_APPS)
+    check("the Notepad-only type_text/save_file manager methods are gone",
+          not hasattr(ap.AppPanelManager, "type_text")
+          and not hasattr(ap.AppPanelManager, "save_file"))
 
     launcher = FakeLauncher()
     backend = FakeWindowBackend()
@@ -204,27 +218,22 @@ def part_a():
     check("still only one tracked Chrome panel", mgr.list_panels().count("Chrome") == 1)
     check("launcher was actually called a second time", len(launcher.calls) == 2)
 
-    # ---- open() notepad with content builds Friday's own custom panel
-    # immediately -- no external process, no launcher call, no hwnd at
-    # all (see CustomNotepadPanel's own docstring for why Notepad moved
-    # off the old SetParent-embedding path entirely) ----
+    # ---- open() a custom panel builds Friday's own panel immediately --
+    # no external process, no launcher call, no hwnd at all (Scratchpad is
+    # the suites' Tk stand-in; see _native_test_apps) ----
     launcher_calls_before = len(launcher.calls)
-    msg = mgr.open("notepad", content="hello world")
-    check("open() notepad with content succeeds", "Opened Notepad" in msg)
-    check("opening notepad never launches any real external process",
+    msg = mgr.open("scratchpad", content="hello world")
+    check("open() scratchpad with content succeeds", "Opened Scratchpad" in msg)
+    check("opening scratchpad never launches any real external process",
           len(launcher.calls) == launcher_calls_before)
-    notepad_rec = mgr._panels["notepad"]
-    check("notepad has no real OS process or window at all -- it's Friday's own panel",
-          notepad_rec.get("proc") is None and notepad_rec.get("hwnd") is None)
+    scratchpad_rec = mgr._panels["scratchpad"]
+    check("scratchpad has no real OS process or window at all -- it's Friday's own panel",
+          scratchpad_rec.get("proc") is None and scratchpad_rec.get("hwnd") is None)
     check("the panel manager marks it embedded/custom (reuses the same "
           "minimize/restore/maximize machinery as a real embedded panel)",
-          notepad_rec.get("embedded") is True and notepad_rec.get("custom") is True)
-    active_text = mgr._bridge.call(lambda: notepad_rec["frame"].get_active_text())
-    check("the requested content is actually sitting in the new tab's text widget",
-          active_text == "hello world")
-    check("new content isn't auto-saved to disk -- stays unsaved until Save/"
-          "save_app_file is used",
-          mgr._bridge.call(lambda: notepad_rec["frame"]._active_tab["path"]) is None)
+          scratchpad_rec.get("embedded") is True and scratchpad_rec.get("custom") is True)
+    check("the panel was built with the requested content",
+          mgr._bridge.call(lambda: scratchpad_rec["frame"].initial_content) == "hello world")
 
     # ---- minimize with no circle available at all ----
     no_circle_mgr = ap.AppPanelManager(launcher=FakeLauncher(),
@@ -283,7 +292,7 @@ def part_a():
     # ---- minimize_all / restore_all across multiple simultaneous panels ----
     msg = mgr.minimize("all")
     check("minimize('all') reports every panel", "Chrome" in msg and "Calculator" in msg
-          and "Notepad" in msg)
+          and "Scratchpad" in msg)
     check("everything is actually minimized", mgr.list_panels().count("(minimized)") == 3)
     msg = mgr.minimize("all")
     check("minimizing again when already all-minimized is a clean no-op message",
@@ -293,15 +302,15 @@ def part_a():
 
     # ---- close ----
     closed_count_before = len(backend.closed)
-    notepad_frame_ref = mgr._panels["notepad"]["frame"]
-    msg = mgr.close("notepad")
-    check("close() reports success", "Closed Notepad" in msg)
-    check("notepad is no longer tracked", "Notepad" not in mgr.list_panels())
-    check("closing Friday's own built-in notepad needs no backend window-close "
+    scratchpad_frame_ref = mgr._panels["scratchpad"]["frame"]
+    msg = mgr.close("scratchpad")
+    check("close() reports success", "Closed Scratchpad" in msg)
+    check("scratchpad is no longer tracked", "Scratchpad" not in mgr.list_panels())
+    check("closing Friday's own built-in scratchpad needs no backend window-close "
           "call at all -- there's no foreign window to ask",
           len(backend.closed) == closed_count_before)
     check("its custom panel frame was actually destroyed",
-          not mgr._bridge.call(notepad_frame_ref.winfo_exists))
+          not mgr._bridge.call(scratchpad_frame_ref.winfo_exists))
 
     # ---- close() falls back to terminate() if the graceful close fails
     # (still exercised against Calculator -- the one remaining app that
@@ -337,40 +346,9 @@ def part_a():
     check("a failed launch isn't tracked as a panel",
           broken_mgr.list_panels() == "No app panels are open right now.")
 
-    # ---- type_text: now routes directly into Friday's own custom
-    # Notepad panel -- synchronous, no hwnd/pywinauto involved at all
-    # any more (see CustomNotepadPanel.type_text_into_active) ----
-    typer_mgr = ap.AppPanelManager(launcher=FakeLauncher(),
-                                    window_backend=FakeWindowBackend(),
-                                    agent_host=host)
-    typer_mgr.open("calculator")
-    msg = typer_mgr.type_text("calculator", "2+2")
-    check("typing into a non-Notepad app is refused with an explanation",
-          "only Notepad supports that" in msg)
-
-    typer_mgr.open("notepad")
-    msg = typer_mgr.type_text("notepad", "typed live")
-    check("typing into notepad succeeds immediately -- no hwnd/pywinauto "
-          "wait needed any more", "Typed that into Notepad" in msg)
-    notepad_rec2 = typer_mgr._panels["notepad"]
-    check("...and the text actually landed in the active tab",
-          typer_mgr._bridge.call(lambda: notepad_rec2["frame"].get_active_text())
-          == "typed live")
-
-    msg = typer_mgr.type_text("notepad", " and more")
-    check("typing again appends at the cursor rather than overwriting",
-          "Typed that into Notepad" in msg)
-    check("...confirmed by the tab's actual content",
-          typer_mgr._bridge.call(lambda: notepad_rec2["frame"].get_active_text())
-          == "typed live and more")
-
-    msg = typer_mgr.type_text("nope_nothing_like_this", "x")
-    check("typing into a name matching nothing says so", "No open app panel matches" in msg)
-
     # ---- embedding: successful embed wraps Calculator in a real frame
-    # (Calculator is now the one remaining app that actually uses the
-    # real SetParent-based EmbeddedAppPanel path -- Notepad moved to
-    # CustomNotepadPanel entirely, see above) ----
+    # (Calculator is the stand-in for the real SetParent-based
+    # EmbeddedAppPanel path) ----
     embed_backend = FakeWindowBackend(embed_supported=True, embed_succeeds=True)
     embed_mgr = ap.AppPanelManager(launcher=FakeLauncher(), window_backend=embed_backend,
                                     agent_host=host)
@@ -495,10 +473,12 @@ def part_b():
     check("agent mode starts off", not at.is_agent_mode_on())
     active_off = {f.__name__ for f in at.get_active_gemini_tools()}
     for name in ("open_app", "list_open_apps", "minimize_app", "restore_app",
-                 "close_app", "type_in_app"):
+                 "close_app", "add_task", "list_tasks", "complete_task"):
         check(f"{name} is active even while Agent Mode is off", name in active_off)
+    check("Notepad's type_in_app/save_app_file/read_app_text are gone",
+          not {"type_in_app", "save_app_file", "read_app_text"} & active_off)
     check("ide_create_file still hidden while off", "ide_create_file" not in active_off)
-    check("39 tools active while off (17 original + 7 new memory/task tools + 15 new general-purpose browser_* tools)", len(active_off) == 39)
+    check("57 tools active while off (17 original + 9 memory/to-do tools + 16 general-purpose browser_* tools incl. browser_search + 2 web-login tools + browser_run_task (the Browser Act Script) + 12 access tools: read_webpage, profile, email, Keys & Connect, media, theme)", len(active_off) == 57)
 
     # Swap in fakes for the shared singleton -- same spirit as every other
     # dev_tests file reaching into at._ide_app directly; reuses the real
@@ -523,35 +503,36 @@ def part_b():
     # active before, automatically, to make room (replaces the old
     # "several small side-slot panels share the screen at once" model)
     # ----
-    msg = at.open_app("notepad", content="note!")
-    check("open_app('notepad', content=...) works", "Opened Notepad" in msg)
+    msg = at.open_app("scratchpad", content="note!")
+    check("open_app('scratchpad', content=...) works", "Opened Scratchpad" in msg)
     check("...and says chrome was minimized to make room for it",
           "Chrome was minimized" in msg)
     listing = at.list_open_apps()
-    check("notepad is now the one active/visible panel, chrome got minimized",
-          "Notepad (open" in listing and "Chrome (minimized)" in listing)
+    check("scratchpad is now the one active/visible panel, chrome got minimized",
+          "Scratchpad (open" in listing and "Chrome (minimized)" in listing)
 
     # ---- turn Agent Mode on: the IDE merges into the same listing, and
     # (same single-active-panel rule) becomes the new active one,
-    # minimizing notepad in turn ----
+    # minimizing scratchpad in turn ----
     msg = at.agent_mode_on()
     check("agent_mode_on() still works normally", "Agent Mode is on" in msg)
-    check("...and says notepad was minimized to make room for it",
-          "Notepad was minimized" in msg)
+    check("...and says scratchpad was minimized to make room for it",
+          "Scratchpad was minimized" in msg)
     listing = at.list_open_apps()
     check("list_open_apps now also shows the IDE, as the active panel",
           "IDE (open)" in listing)
-    check("...with chrome and notepad both minimized (only one panel is ever visible)",
-          "Chrome (minimized)" in listing and "Notepad (minimized)" in listing)
+    check("...with chrome and scratchpad both minimized (only one panel is ever visible)",
+          "Chrome (minimized)" in listing and "Scratchpad (minimized)" in listing)
 
     active_on = {f.__name__ for f in at.get_active_gemini_tools()}
-    check("104 tools active while Agent Mode is on (64 original + 12 new IDE "
+    check("128 tools active while Agent Mode is on (64 original + 12 new IDE "
           "tools + 7 new memory/task tools + 2 new frontend-skill tools + "
           "3 new Build Protocol tools + 15 new general-purpose browser_* tools + "
-          "1 new ide_run_act_script tool)",
-          len(active_on) == 104)
+          "1 new ide_run_act_script tool + 2 web-login tools + 15 access tools + "
+          "1 ide_progress_update tool + 5 frontend skills-folder tools)",
+          len(active_on) == 128)
     for name in ("open_app", "list_open_apps", "minimize_app", "restore_app",
-                 "close_app", "type_in_app"):
+                 "close_app", "add_task"):
         check(f"{name} still active while on", name in active_on)
 
     # ---- minimize_app('all') covers the IDE AND the external apps ----
@@ -581,8 +562,8 @@ def part_b():
     msg = at.restore_app("chrome")
     check("restore_app('chrome') restores just chrome", "Restored Chrome" in msg)
     listing = at.list_open_apps()
-    check("chrome is open/active again, notepad and the IDE are still minimized",
-          "Chrome (open)" in listing and "Notepad (minimized)" in listing
+    check("chrome is open/active again, scratchpad and the IDE are still minimized",
+          "Chrome (open)" in listing and "Scratchpad (minimized)" in listing
           and "IDE (minimized)" in listing)
 
     # ---- restore_app('ide') promotes the IDE to active, minimizing
@@ -593,9 +574,9 @@ def part_b():
           "Chrome was minimized" in msg)
     wait_for(lambda: not ide_is_minimized())
     listing = at.list_open_apps()
-    check("IDE is the active panel again, chrome and notepad are minimized",
+    check("IDE is the active panel again, chrome and scratchpad are minimized",
           "IDE (open)" in listing and "Chrome (minimized)" in listing
-          and "Notepad (minimized)" in listing)
+          and "Scratchpad (minimized)" in listing)
 
     # ---- restore_app('all'): since at most one panel can ever be
     # visible at once, "restore everything" is reinterpreted as
@@ -608,29 +589,7 @@ def part_b():
     listing = at.list_open_apps()
     check("...making it the new active panel, minimizing the IDE back down",
           "Chrome (open)" in listing and "IDE (minimized)" in listing
-          and "Notepad (minimized)" in listing)
-
-    # ---- type_in_app routes through to the panel manager, straight into
-    # Friday's own custom Notepad panel -- no pywinauto/hwnd involved ----
-    msg = at.type_in_app("notepad", "more")
-    check("type_in_app routes through agent_tools and succeeds immediately",
-          "Typed that into Notepad" in msg)
-
-    # ---- save_app_file routes through to the panel manager and writes
-    # a real file to disk ----
-    scratch_dir = tempfile.mkdtemp(prefix="friday-agent-tools-notepad-")
-    try:
-        target = os.path.join(scratch_dir, "agent-saved.txt")
-        msg = at.save_app_file("notepad", target)
-        check("save_app_file routes through agent_tools and reports success",
-              "Saved Notepad" in msg and target in msg)
-        check("...and the file genuinely exists with the real content in it",
-              os.path.isfile(target))
-        with open(target, encoding="utf-8") as fh:
-            check("...matching exactly what was typed/opened into it",
-                  "more" in fh.read())
-    finally:
-        shutil.rmtree(scratch_dir, ignore_errors=True)
+          and "Scratchpad (minimized)" in listing)
 
     # ---- close_app('ide') only closes the IDE, external apps untouched
     # (the IDE was minimized, not active, going into this -- closing a
@@ -640,13 +599,13 @@ def part_b():
     check("close_app('ide') turns Agent Mode off", "Agent Mode is off" in msg)
     check("is_agent_mode_on() is false again", not at.is_agent_mode_on())
     listing = at.list_open_apps()
-    check("chrome/notepad are untouched by closing the IDE",
-          "Chrome (open)" in listing and "Notepad (minimized)" in listing
+    check("chrome/scratchpad are untouched by closing the IDE",
+          "Chrome (open)" in listing and "Scratchpad (minimized)" in listing
           and "IDE" not in listing)
 
     # ---- close_app on a specific external app / ambiguous / no-match ----
-    msg = at.close_app("notepad")
-    check("close_app('notepad') closes just notepad", "Closed Notepad" in msg)
+    msg = at.close_app("scratchpad")
+    check("close_app('scratchpad') closes just scratchpad", "Closed Scratchpad" in msg)
     check("chrome survives", "Chrome (open)" in at.list_open_apps())
 
     at.open_app("calculator")
@@ -661,7 +620,7 @@ def part_b():
           or at.list_open_apps() == "No panels are open right now — nothing to list.")
 
     active_after = {f.__name__ for f in at.get_active_gemini_tools()}
-    check("back to 39 tools after closing everything (17 original + 7 new memory/task tools + 15 new general-purpose browser_* tools)", len(active_after) == 39)
+    check("back to 57 tools after closing everything (the same set as before Agent Mode)", len(active_after) == 57)
 
 
 def part_c():
@@ -725,181 +684,49 @@ def part_c():
 
 
 def part_d():
-    """CustomNotepadPanel: Friday's own fully-native CustomTkinter notepad --
-    tabs, a small Markdown-style formatting toolbar, and real save-to-
-    disk -- built to retire the fragile SetParent-based real-Notepad
-    embedding path for good (see IDE_CAPABILITY_AUDIT.md Part 11).
-    There is no foreign window here at all, so none of the ctypes-
-    prototype bugs documented in Parts 7/8/10 can recur for Notepad
-    specifically ever again, by construction."""
-    host = FakeAgentHost()
-    import tkinter as tk
-    import customtkinter as ctk
+    """To-do (it replaced Notepad): the manager's todo key, its aliases, and
+    content handling. The real TodoPanel is QML and needs Friday's Qt app
+    (dev_tests/test_todo_panel.py covers it); here a Tk stand-in with the
+    same add_text() hook takes its place in _CUSTOM_PANEL_CLASSES."""
+    import _native_test_apps
 
-    mgr = ap.AppPanelManager(launcher=FakeLauncher(), window_backend=FakeWindowBackend(),
-                              agent_host=host)
-    tmp_home = tempfile.mkdtemp(prefix="friday-notepad-home-")
-    real_base_dir = ap.CustomNotepadPanel.DEFAULT_SAVE_BASE_DIR
-    ap.CustomNotepadPanel.DEFAULT_SAVE_BASE_DIR = tmp_home
+    class FakeTodoPanel(_native_test_apps.ScratchPanel):
+        added = []
+
+        def add_text(self, text):
+            lines = [ln for ln in str(text).splitlines() if ln.strip()]
+            FakeTodoPanel.added.extend(lines)
+            return len(lines)
+
+    real_cls = ap._CUSTOM_PANEL_CLASSES["todo"]
+    ap._CUSTOM_PANEL_CLASSES["todo"] = FakeTodoPanel
     try:
-        mgr.open("notepad", content="first tab content")
-        rec = mgr._panels["notepad"]
-        frame = rec["frame"]
-        bridge = mgr._bridge
-        check("Notepad uses CustomTkinter chrome on a native Tk panel",
-              bridge.call(lambda: isinstance(frame, tk.Toplevel) and
-                          isinstance(frame._titlebar, ctk.CTkFrame)))
-        check("Notepad keeps its native Tk Text editor for editing semantics",
-              bridge.call(lambda: isinstance(frame._active_tab["text"], tk.Text)))
-
-        check("a freshly-opened notepad starts with exactly one tab",
-              bridge.call(lambda: len(frame._tabs)) == 1)
-
-        # ---- new_tab() actually adds a real second tab and switches to it ----
-        bridge.call(lambda: frame.new_tab(content="second tab"))
-        check("new_tab() actually adds another tab", bridge.call(lambda: len(frame._tabs)) == 2)
-        check("the newly-created tab becomes the active one",
-              bridge.call(frame.get_active_text) == "second tab")
-
-        # ---- switching tabs actually swaps the active content ----
-        bridge.call(lambda: frame._select_tab(frame._tabs[0]))
-        check("selecting the first tab makes it active again",
-              bridge.call(frame.get_active_text) == "first tab content")
-
-        # ---- formatting toolbar: Bold/Italic/Strikethrough wrap the selection ----
-        def _select_all():
-            t = frame._active_tab["text"]
-            t.tag_add("sel", "1.0", "end-1c")
-
-        bridge.call(lambda: (_select_all(), frame.apply_bold()))
-        check("Bold wraps the selected text in ** markers (plain Markdown, "
-              "stays a real .txt)", bridge.call(frame.get_active_text) == "**first tab content**")
-
-        bridge.call(lambda: frame.new_tab(content="plain line"))
-        bridge.call(lambda: (_select_all(), frame.apply_italic()))
-        check("Italic wraps the selection in _ markers",
-              bridge.call(frame.get_active_text) == "_plain line_")
-
-        bridge.call(lambda: frame.new_tab(content="plain line"))
-        bridge.call(lambda: (_select_all(), frame.apply_strikethrough()))
-        check("Strikethrough wraps the selection in ~~ markers",
-              bridge.call(frame.get_active_text) == "~~plain line~~")
-
-        bridge.call(lambda: frame.new_tab(content="a line of text"))
-        bridge.call(lambda: frame.toggle_bullet_list())
-        check("the bullet-list button prefixes the current line with '- '",
-              bridge.call(frame.get_active_text) == "- a line of text")
-        bridge.call(lambda: frame.toggle_bullet_list())
-        check("toggling it again removes the prefix instead of doubling it",
-              bridge.call(frame.get_active_text) == "a line of text")
-
-        bridge.call(lambda: frame.new_tab(content="a heading"))
-        bridge.call(lambda: frame._apply_heading("Heading 1"))
-        check("the H1 dropdown adds a leading '# ' Markdown heading",
-              bridge.call(frame.get_active_text) == "# a heading")
-        bridge.call(lambda: frame._apply_heading("Heading 2"))
-        check("switching heading level replaces, rather than stacks, the prefix",
-              bridge.call(frame.get_active_text) == "## a heading")
-        bridge.call(lambda: frame._apply_heading("Body text"))
-        check("'Body text' strips the heading prefix back off entirely",
-              bridge.call(frame.get_active_text) == "a heading")
-
-        # ---- type_text_into_active: the new type_in_app path ----
-        bridge.call(lambda: frame.new_tab(content="hello"))
-        bridge.call(lambda: frame.type_text_into_active(" world"))
-        check("typing into the active tab appends at the cursor (no pywinauto "
-              "needed any more)", bridge.call(frame.get_active_text) == "hello world")
-
-        # ---- dirty tracking ----
-        bridge.call(lambda: frame.new_tab(content="untouched"))
-        check("a brand new tab isn't marked dirty until actually edited further",
-              bridge.call(lambda: frame._active_tab["dirty"]) is False)
-        bridge.call(lambda: frame.type_text_into_active("!"))
-        check("editing a tab marks it dirty",
-              bridge.call(lambda: frame._active_tab["dirty"]) is True)
-
-        # ---- save_app_file: an explicit path is honored exactly ----
-        target = os.path.join(tmp_home, "my notes.txt")
-        msg = mgr.save_file("notepad", target)
-        check("save_app_file saves the active tab's real content to the exact "
-              "path given", "Saved Notepad" in msg and target in msg)
-        with open(target, encoding="utf-8") as fh:
-            saved = fh.read()
-        check("the saved file is a real file with the actual tab content in it",
-              saved == "untouched!")
-        check("the tab is no longer dirty after a successful save",
-              bridge.call(lambda: frame._active_tab["dirty"]) is False)
-        check("the tab now remembers the path it was saved to (so a later "
-              "plain Save reuses it)",
-              bridge.call(lambda: frame._active_tab["path"]) == target)
-
-        # ---- save_app_file: no path given yet at all -> a sensible default
-        # location is used automatically, not an error ----
-        bridge.call(lambda: frame.new_tab(content="auto-saved note"))
-        msg = mgr.save_file("notepad", None)
-        check("save_app_file with no path still actually saves somewhere "
-              "sensible by default", "Saved Notepad" in msg)
-        default_path = bridge.call(lambda: frame._active_tab["path"])
-        check("...and remembers exactly where it put it",
-              bool(default_path) and os.path.isfile(default_path))
-        check("...inside the expected default base directory",
-              default_path.startswith(os.path.join(tmp_home, "Friday Notes")))
-        with open(default_path, encoding="utf-8") as fh:
-            check("...with the real content actually in it", fh.read() == "auto-saved note")
-
-        # ---- save_app_file: re-saving with no path reuses the known path ----
-        bridge.call(lambda: frame.type_text_into_active(" (edited)"))
-        msg = mgr.save_file("notepad", None)
-        check("a plain re-save (no path) overwrites the same remembered file, "
-              "not a new one", default_path in msg)
-        with open(default_path, encoding="utf-8") as fh:
-            check("the overwrite actually landed on disk",
-                  fh.read() == "auto-saved note (edited)")
-
-        # ---- File > Open equivalent: loading a real file from disk ----
-        opened_path = os.path.join(tmp_home, "preexisting.txt")
-        with open(opened_path, "w", encoding="utf-8") as fh:
-            fh.write("already on disk")
-        bridge.call(lambda: frame.open_file_path(opened_path))
-        check("opening an existing real file loads its real content into a new tab",
-              bridge.call(frame.get_active_text) == "already on disk")
-        check("...and remembers that file's path (so Save reuses it, not Save As)",
-              bridge.call(lambda: frame._active_tab["path"]) == opened_path)
-
-        # ---- save_app_file against a non-notepad panel is refused plainly ----
-        mgr.open("calculator")
-        msg = mgr.save_file("calculator", None)
-        check("save_app_file on a non-notepad panel is refused with a clear "
-              "explanation", "only Notepad supports" in msg)
-
-        # ---- closing the very last tab resets it to blank instead of
-        # leaving the panel with zero tabs ----
-        while bridge.call(lambda: len(frame._tabs)) > 1:
-            bridge.call(lambda: frame.close_tab(frame._tabs[-1]))
-        check("exactly one tab is left", bridge.call(lambda: len(frame._tabs)) == 1)
-        bridge.call(lambda: frame.close_tab(frame._tabs[0]))
-        check("closing the very last tab clears it back to a blank Untitled "
-              "tab instead of leaving zero tabs",
-              bridge.call(lambda: len(frame._tabs)) == 1
-              and bridge.call(frame.get_active_text) == "")
-
-        # ---- maximize/restore use the exact same contract as a real
-        # SetParent-embedded panel, with no changes needed anywhere else ----
-        check("CustomNotepadPanel starts not maximized", frame.is_maximized is False)
-        bridge.call(lambda: frame.maximize_to(5, 6, 700, 500))
-        geom = bridge.call(lambda: (frame.winfo_x(), frame.winfo_y(),
-                                     frame.winfo_width(), frame.winfo_height()))
-        check("maximize_to() resizes/repositions the real Tk window",
-              geom == (5, 6, 700, 500))
-        check("maximize_to() flags it maximized", frame.is_maximized is True)
-        bridge.call(frame.restore_default)
-        check("restore_default() clears the maximized flag", frame.is_maximized is False)
-
-        mgr.close("notepad")
-        mgr.close("calculator")
+        mgr = ap.AppPanelManager(launcher=FakeLauncher(), window_backend=FakeWindowBackend(),
+                                 agent_host=FakeAgentHost())
+        msg = mgr.open("notepad", content="- milk\n- eggs")
+        check("'open notepad' opens the To-do panel", "Opened To-do" in msg)
+        rec = mgr._panels["todo"]
+        check("To-do is Friday's own panel (no process/window, custom)",
+              rec.get("proc") is None and rec.get("custom") is True)
+        check("first open hands the content to the panel as its initial tasks",
+              mgr._bridge.call(lambda: rec["frame"].initial_content) == "- milk\n- eggs")
+        msg = mgr.open("to-do list", content="call the bank\npay rent")
+        check("opening it again with content adds those lines as tasks",
+              "already open" in msg and "Added 2 tasks" in msg
+              and FakeTodoPanel.added == ["call the bank", "pay rent"])
+        msg = mgr.open("todo")
+        check("opening it again without content just says it's open",
+              msg == "To-do is already open.")
+        mgr.minimize("todo")
+        msg = mgr.open("my tasks", content="water plants")
+        check("content while minimized restores it and still adds the task",
+              "minimized" in msg and "Added 1 task." in msg
+              and not mgr._panels["todo"].get("minimized"))
+        check("still exactly one To-do panel", mgr.list_panels().count("To-do") == 1)
+        mgr.close("todo")
+        check("close('todo') closes it", "To-do" not in mgr.list_panels())
     finally:
-        ap.CustomNotepadPanel.DEFAULT_SAVE_BASE_DIR = real_base_dir
-        shutil.rmtree(tmp_home, ignore_errors=True)
+        ap._CUSTOM_PANEL_CLASSES["todo"] = real_cls
 
 
 def part_e_shutdown_cleanup():
@@ -908,7 +735,7 @@ def part_e_shutdown_cleanup():
         window_backend=FakeWindowBackend(),
         agent_host=None,
     )
-    manager.open("notepad")
+    manager.open("scratchpad")
     host_thread = manager._thread
     check("shutdown test opened a live Tk-hosted panel",
           host_thread is not None and host_thread.is_alive())

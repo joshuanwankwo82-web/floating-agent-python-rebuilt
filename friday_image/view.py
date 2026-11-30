@@ -19,7 +19,7 @@ from tkinter import filedialog, font as tkfont, messagebox
 import customtkinter as ctk
 from PIL import Image
 
-from friday_chat.widgets import PanelButton, PanelTextbox
+from quiet_tk.widgets import PanelButton, PanelTextbox
 from .backend import ImageBackend
 from .icons import ImageIconBank, PanelImage
 from .model import (ASPECT_CHOICES, COMPOSITION_CHOICES, FORMAT_CHOICES,

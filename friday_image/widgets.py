@@ -6,7 +6,7 @@ from collections.abc import Callable, Sequence
 
 import customtkinter as ctk
 
-from friday_chat.widgets import PanelButton, PanelScrollFrame, _OwnedTimers
+from quiet_tk.widgets import PanelButton, PanelScrollFrame, _OwnedTimers
 
 
 class PanelLabel(_OwnedTimers, ctk.CTkLabel):

@@ -24,9 +24,16 @@ Field map (and the decisions above them, all user-picked):
   the same Fernet blob, shown ONLY as masks in the UI, never injected
   into any prompt.
 
-  The operating model for these (user spec, F39):
-  - "Log in to <site> I've added" -> Friday drives the login with the
-    stored username/password (aloud-confirmed first, always).
+  The operating model for these (user spec, F39; login flow revised by
+  the user in follow-up 13):
+  - A task that needs a site login -> Friday signs in by himself in his
+    Browser panel with the stored username/password (browser_login,
+    friday_browser/logins.py). The password goes straight from this
+    vault into the page -- never into a prompt, a tool result or a log.
+  - No saved login for that site (or it stopped working) -> Friday asks
+    the user to sign in right there in the Browser panel, and saves what
+    they typed here via add_web_credential() (a "Save to Profile" box on
+    the sign-in bar, on by default, lets them opt out).
   - "Sign up" (or a task that needs an account) -> Friday uses the
     Email section's address and a generated password suggestion
     (suggest_password), and ONCE the account exists, auto-upserts the
@@ -51,8 +58,38 @@ Field map (and the decisions above them, all user-picked):
   only in the UI and never prompted.
 """
 import os
+import threading
 
 import memory
+
+# Callbacks fn(kind, site) run after the credential vault changes outside
+# the Settings page (Friday saving a login) -- the Settings panel listens
+# so an open Profile page shows the new row instead of overwriting it on
+# its next Save. Called on whichever thread made the change.
+_listeners = []
+_listeners_lock = threading.Lock()
+
+
+def add_listener(fn):
+    with _listeners_lock:
+        if fn not in _listeners:
+            _listeners.append(fn)
+
+
+def remove_listener(fn):
+    with _listeners_lock:
+        if fn in _listeners:
+            _listeners.remove(fn)
+
+
+def _notify(kind, site):
+    with _listeners_lock:
+        listeners = list(_listeners)
+    for fn in listeners:
+        try:
+            fn(kind, site)
+        except Exception:  # noqa: BLE001 -- a listener never breaks a save
+            pass
 
 _PROFILE_FILENAME = "user_profile.json.enc"
 
@@ -186,6 +223,7 @@ def add_web_credential(site, username, password, email=""):
                  "password": str(password or "")})
     profile["credentials"] = live
     save(profile)
+    _notify("saved", site)
     return profile
 
 
@@ -236,6 +274,12 @@ def prompt_summary(profile=None, max_chars=600):
     answers in the user's context, and precisely one thing more --
     nothing sensitive. Credentials are structurally absent. Empty when
     the profile is empty (no noise injected)."""
+    try:
+        import permissions
+        if not permissions.is_allowed("profile"):
+            return ""            # the user switched "Know your profile" off
+    except Exception:  # noqa: BLE001
+        pass
     profile = profile if profile is not None else load()
     name = (profile.get("name") or "").strip()
     dev_names = (profile.get("dev_names") or "").strip()
@@ -267,9 +311,8 @@ def prompt_summary(profile=None, max_chars=600):
                               links.items())
         lines.append("- Their links: " + formatted + ".")
     if addrs:
-        suffix = "s" if len(addrs) != 1 else ""
-        lines.append("- Their email" + suffix + ": "
-                     + ", ".join(addrs) + ".")
+        lines.append("- Friday's OWN email (for signing up to websites -- not the "
+                     "user's): " + ", ".join(addrs) + ".")
     authors = [a["username"] for a in profile.get("github_authors", [])]
     if authors:
         lines.append("- Their GitHub commit identities (chose at push "

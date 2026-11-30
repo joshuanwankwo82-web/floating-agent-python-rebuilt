@@ -18,7 +18,11 @@ ApplicationWindow {
     flags: Qt.Tool | Qt.FramelessWindowHint
     font.family: "Segoe UI"
 
-    property string page: typeof initialPage === "string" ? initialPage : "keys"
+    property string page: typeof initialPage === "string" && initialPage.length ? initialPage : "profile"
+    // page order, left to right (the switch and the slide direction use it)
+    readonly property var pageOrder: ["profile", "permissions", "keys"]
+    readonly property int pageIndex: Math.max(0, pageOrder.indexOf(page))
+    readonly property var pageTitles: ({ profile: "Profile", permissions: "Permissions", keys: "AI Models" })
     property bool isClosing: false
     readonly property bool managed: typeof host !== "undefined" && host !== null
     // Minimized panels become a pill under Friday's circle; standalone there
@@ -157,7 +161,7 @@ ApplicationWindow {
             Text {
                 id: titleText
                 anchors { left: parent.left; leftMargin: 14; verticalCenter: parent.verticalCenter }
-                text: "Settings \u2014 AI Models"
+                text: "Settings \u2014 " + (win.pageTitles[win.page] || "Profile")
                 color: theme.fg
                 font.pixelSize: 12
                 font.bold: true
@@ -175,7 +179,7 @@ ApplicationWindow {
         Rectangle {
             id: seg
             anchors { top: titlebar.bottom; topMargin: 10; horizontalCenter: parent.horizontalCenter }
-            width: 260; height: 34; radius: 17
+            width: 384; height: 34; radius: 17
             color: theme.panel
             border.color: theme.border
 
@@ -183,8 +187,8 @@ ApplicationWindow {
                 id: slider
                 objectName: "pageSlider"
                 y: 3; height: parent.height - 6
-                width: parent.width / 2 - 3
-                x: win.page === "keys" ? 3 : parent.width / 2
+                width: parent.width / 3 - 4
+                x: 3 + win.pageIndex * (parent.width - 6) / 3 + (win.pageIndex === 2 ? 1 : 0)
                 radius: 14
                 color: theme.accent
                 Behavior on x { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
@@ -192,10 +196,10 @@ ApplicationWindow {
             Row {
                 anchors.fill: parent
                 Repeater {
-                    model: [["keys", "Keys & Connect"], ["profile", "Profile"]]
+                    model: [["profile", "Profile"], ["permissions", "Permissions"], ["keys", "Keys & Connect"]]
                     delegate: Item {
                         required property var modelData
-                        width: seg.width / 2; height: seg.height
+                        width: seg.width / 3; height: seg.height
                         Text {
                             anchors.centerIn: parent
                             text: modelData[1]
@@ -224,7 +228,20 @@ ApplicationWindow {
                 fieldDialog: fieldDialog
                 confirm: confirm
                 readonly property bool shown: win.page === "keys"
-                x: shown ? 0 : -48
+                x: shown ? 0 : 48 * (win.pageIndex > 2 ? -1 : 1)
+                opacity: shown ? 1 : 0
+                visible: opacity > 0.01
+                enabled: shown
+                Behavior on x { NumberAnimation { duration: 300; easing.type: Easing.OutCubic } }
+                Behavior on opacity { NumberAnimation { duration: 220 } }
+            }
+            PermissionsPage {
+                id: permissionsPage
+                objectName: "permissionsPage"
+                width: pages.width; height: pages.height
+                confirm: confirm
+                readonly property bool shown: win.page === "permissions"
+                x: shown ? 0 : 48 * (win.pageIndex > 1 ? -1 : 1)
                 opacity: shown ? 1 : 0
                 visible: opacity > 0.01
                 enabled: shown
@@ -233,10 +250,11 @@ ApplicationWindow {
             }
             ProfilePage {
                 id: profilePage
+                objectName: "profilePage"
                 width: pages.width; height: pages.height
                 confirm: confirm
                 readonly property bool shown: win.page === "profile"
-                x: shown ? 0 : 48
+                x: shown ? 0 : -48
                 opacity: shown ? 1 : 0
                 visible: opacity > 0.01
                 enabled: shown

@@ -71,8 +71,9 @@ def part_a():
               key not in ap.EMBEDDABLE_APPS)
 
     import conversation_panels as cpm
-    check("_CUSTOM_PANEL_CLASSES maps chat to ChatPanel",
-          ap._CUSTOM_PANEL_CLASSES["chat"] is cpm.ChatPanel)
+    import friday_chat
+    check("_CUSTOM_PANEL_CLASSES maps chat to the QML ChatPanel (friday_chat)",
+          ap._CUSTOM_PANEL_CLASSES["chat"] is friday_chat.ChatPanel)
     check("_CUSTOM_PANEL_CLASSES maps profile to ProfilePanel",
           ap._CUSTOM_PANEL_CLASSES["profile"] is cpm.ProfilePanel)
     check("_CUSTOM_PANEL_CLASSES maps image_gen to ImageGenPanel",
@@ -116,8 +117,9 @@ def part_b():
         # F33: "profile" is NOT in this loop anymore -- the standalone
         # Profile panel merged into Settings. The redirect contract is
         # pinned by its own check block right after this loop.
-        for key, label in (("chat", "Chat"),
-                            ("image_gen", "Image Generation"),
+        # Chat is a QML window now (friday_chat, needs Friday's Qt app);
+        # its manager lifecycle is covered by dev_tests/test_friday_chat_qml.py.
+        for key, label in (("image_gen", "Image Generation"),
                             ("video_gen", "Video Generation")):
             msg = mgr.open(key)
             check(f"open({key!r}) succeeds", f"Opened {label}" in msg)

@@ -18,7 +18,7 @@ from tkinter import filedialog, font as tkfont, messagebox
 import customtkinter as ctk
 from PIL import Image
 
-from friday_chat.widgets import PanelButton, PanelTextbox
+from quiet_tk.widgets import PanelButton, PanelTextbox
 from .backend import LocalMotionBackend, VideoBackend
 from .icons import PanelImage, VideoIconBank
 from .model import (AppSettings, FORMAT_CHOICES, FPS_CHOICES, IMAGE_EXTENSIONS,

@@ -12,11 +12,11 @@ built primitives (`_ensure_folder`/`_write_encrypted`/`_read_encrypted`/
 `_lock_down`) directly -- this file only owns the *shape* of the data
 (faculties, model entries, defaults), not how it's stored on disk.
 
-The persisted faculty keys are retained for compatibility and task
-preference ordering (see act_script.py's ROLE_FACULTY), but the Settings
-panel presents one flat connection list and chat-capable entries are
-shared across chat tasks. Entries formerly matched to a task are tried
-first; other compatible chat models are fallbacks. Non-chat services
+The persisted faculty keys are retained only as storage buckets for
+compatibility with existing settings files. They carry no routing
+meaning: the Settings panel shows one Text list, and model_router.py
+ranks every callable chat model in every text bucket together for each
+step (classify, chat, plan, code, review, write). Non-chat services
 remain available only through their supported integrations.
 Image Generation entries are now genuinely callable: the first usable
 entry carrying an API token powers the native Image panel through
@@ -62,10 +62,6 @@ def _settings_path():
     return os.path.join(folder, _SETTINGS_FILENAME)
 
 
-def _env(name):
-    return os.environ.get(name, "") or ""
-
-
 def _entry(id_, name, model, check_kind, api_key="", builtin=True, base_url=""):
     return {
         "id": id_,
@@ -83,13 +79,14 @@ def _entry(id_, name, model, check_kind, api_key="", builtin=True, base_url=""):
 
 def _default_data():
     """Faculties start EMPTY: every key Friday ever uses is one the user
-    deliberately added in the Settings panel -- the .env file is never
-    mirrored, pre-seeded, or consulted for model calls anywhere. This is
-    what makes 'the agent provably uses the settings-panel keys' true by
-    construction. (Local, key-less capabilities that don't dial a provider
-    -- Piper/faster-whisper -- are the only pre-seeded entries; Research/
-    Embedding keep their own service keys as before, separate from the
-    shared chat-model pool.)"""
+    deliberately added in the Settings panel. There is no .env file and
+    no environment-variable key anywhere -- not for chat models, not for
+    Tavily, not for embeddings. (Local, key-less capabilities that don't
+    dial a provider -- Kokoro/Piper/faster-whisper -- are pre-seeded; the
+    Tavily and embedding rows are pre-seeded as empty slots for the user
+    to paste a key into.) The text buckets below are storage only: the
+    model router (model_router.py) ranks every chat model in all of them
+    together, so which bucket a model sits in never affects routing."""
     return {
         "Voice": [],
         "Thinking": [],
@@ -99,19 +96,21 @@ def _default_data():
         "Coding": [],
         "Image Generation": [],
         "Audio Generation": [
+            _entry("kokoro", "Kokoro (local) \u00b7 Friday's voice", "bm_daniel",
+                   "local_kokoro"),
             _entry("piper", "Piper (local)",
                    "en_GB-northern_english_male-medium", "local_piper"),
         ],
         "Video Generation": [],
         "Research": [
             _entry("tavily", "Tavily", "search",
-                   "tavily", _env("TAVILY_API_KEY")),
+                   "tavily"),
         ],
         "Embedding": [
             _entry("gemini_embed", "Google Gemini", "text-embedding-004",
-                   "gemini_embed", _env("GEMINI_API_KEY")),
+                   "gemini_embed"),
             _entry("mistral_embed", "Mistral", "mistral-embed",
-                   "mistral_embed", _env("MISTRAL_API_KEY")),
+                   "mistral_embed"),
         ],
         "Text Generation": [],
         "Transcription": [
@@ -136,7 +135,7 @@ def load():
     if "Review" not in data and "Reasoning" in data:
         # "Reasoning" was renamed to "Review" (it was always only ever
         # used for review/critic/adjudicator/aggregator-review work --
-        # see act_script.py's ROLE_FACULTY -- so the old name was just
+        # buckets no longer affect routing anyway -- so the old name was just
         # a mislabel, not a different capability). Carry an existing
         # user's models straight over under the new name rather than
         # losing them or leaving an orphaned "Reasoning" section no
@@ -149,9 +148,44 @@ def load():
             # any entries already saved by an earlier version.
             data[fac] = []
             changed = True
+    audio = data.get("Audio Generation")
+    kinds = [e.get("check_kind") for e in audio if isinstance(e, dict)] \
+        if isinstance(audio, list) else []
+    if "local_piper" in kinds and "local_kokoro" not in kinds:
+        # Saved from the older defaults (Piper only), before Kokoro became
+        # Friday's voice -- list Kokoro first so Settings shows and checks it.
+        audio.insert(0, _entry("kokoro", "Kokoro (local) \u00b7 Friday's voice",
+                               "bm_daniel", "local_kokoro"))
+        changed = True
     if changed:
         save(data)
     return data
+
+
+_listeners = []
+
+
+def add_listener(fn):
+    """fn() runs (on the caller's thread) when something other than the
+    Settings panel changed the models -- Friday's add_ai_model /
+    check_ai_models tools -- so an open Keys & Connect page reloads."""
+    if fn not in _listeners:
+        _listeners.append(fn)
+
+
+def remove_listener(fn):
+    try:
+        _listeners.remove(fn)
+    except ValueError:
+        pass
+
+
+def notify_changed():
+    for fn in list(_listeners):
+        try:
+            fn()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def save(data):
@@ -177,6 +211,10 @@ def _new_custom_model_entry(faculty, name, model, api_key, base_url):
             }.get(detect_image_provider({"base_url": base_url}), "generic_http")
         except Exception:  # noqa: BLE001 -- plain reachability stays honest
             check_kind = "generic_http"
+    elif faculty == "Embedding":
+        check_kind = "openai_embed"          # one-word embedding, near-free
+    elif faculty in ("Audio Generation", "Video Generation", "Transcription"):
+        check_kind = "catalog_listed"        # real use costs credits: catalog only
     return _entry(f"custom-{uuid.uuid4().hex[:10]}", name, model,
                   check_kind, api_key, builtin=False, base_url=base_url)
 
@@ -232,14 +270,17 @@ def remove_model(data, faculty, model_id):
     save(data)
 
 
-def connection_counts(data):
+def connection_counts(data, faculties=None):
     """Count configured entries by their most recent connectivity state.
 
     Unknown and in-progress checks stay separate from confirmed failures;
-    they are not safe to classify or bulk-remove as disconnected.
+    they are not safe to classify or bulk-remove as disconnected. With
+    `faculties`, only those buckets are counted (one Settings tab).
     """
     counts = {"connected": 0, "not_connected": 0, "not_checked": 0}
-    for entries in data.values():
+    for faculty, entries in data.items():
+        if faculties is not None and faculty not in faculties:
+            continue
         for entry in entries:
             status = entry.get("status")
             if status == "connected":
@@ -251,14 +292,17 @@ def connection_counts(data):
     return counts
 
 
-def remove_disconnected_models(data):
+def remove_disconnected_models(data, faculties=None):
     """Remove only entries with a failed connectivity check and save once.
 
-    Entries that are unchecked or currently checking are retained.
+    Entries that are unchecked or currently checking are retained. With
+    `faculties` (the open Settings tab), only those buckets are touched.
     Returns the number of removed entries.
     """
     removed = 0
-    for faculty, entries in data.items():
+    for faculty, entries in list(data.items()):
+        if faculties is not None and faculty not in faculties:
+            continue
         remaining = [entry for entry in entries
                      if entry.get("status") != "error"]
         removed += len(entries) - len(remaining)

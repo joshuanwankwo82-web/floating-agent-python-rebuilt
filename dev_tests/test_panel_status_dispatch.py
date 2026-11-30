@@ -3,18 +3,10 @@ report_panel_status()/is_panel_minimized() -- exercised end to end
 against a REAL ide/ide.py IDEApp, the same way test_agent_tools_ide.py
 exercises the rest of agent_tools.py's IDE-facing surface.
 
-Kept in its own file/process on purpose: agent_tools.agent_mode_on()
-builds its IDEApp on a dedicated background Tcl/Tk worker thread (see
-agent_tools._tk_worker_loop), and mixing that with a bare, main-thread
-`ide_mod.IDEApp(...)` construction (as dev_tests/test_ide_minimize_pill.py
-and dev_tests/test_panel_status_notifications.py's Parts A/B do) in the
-same process corrupts Tcl's global async-handler state and crashes the
-interpreter outright (confirmed by direct reproduction -- "Tcl_AsyncDelete:
-async handler deleted by the wrong thread"). Same reason those two Tk
-access patterns are already split across separate files elsewhere in
-this suite.
+agent_mode_on() builds the QML IDE on this (the Qt GUI) thread, so
+every wait below keeps Qt's event loop turning (see _pump_qt).
 
-Requires a display (Tkinter): run with
+Run with:
     DISPLAY=:99 python3 dev_tests/test_panel_status_dispatch.py
 """
 import os
@@ -40,17 +32,28 @@ def on_ide_thread(fn):
     return at._run_on_main(fn)
 
 
+def _pump_qt():
+    """The IDE is a QML window on this (the Qt GUI) thread: waiting must
+    keep Qt's event loop turning so its animations and timers progress."""
+    from PySide6.QtCore import QCoreApplication
+    if QCoreApplication.instance() is not None:
+        QCoreApplication.processEvents()
+
+
 def wait_for(predicate, timeout=3.0):
     deadline = time.time() + timeout
     while time.time() < deadline:
+        _pump_qt()
         if predicate():
             return True
         time.sleep(0.03)
+    _pump_qt()
     return predicate()
 
 
 def pill_outline(pill):
-    return pill.canvas.itemcget(pill._pill_shape, "outline")
+    # pills are drawn in QML now; this is the colour they're told to show
+    return pill.outline_color()
 
 
 def _safe_call(fn):

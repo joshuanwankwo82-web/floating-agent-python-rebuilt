@@ -35,10 +35,17 @@ FALLBACK_THEME = {
 
 
 def theme_colors():
-    """Friday's live palette if the IDE module is already loaded, else the default."""
+    """Friday's current theme (grey/black/white -- Friday's circle -> Theme),
+    from the IDE's live palette if that module is loaded."""
     import sys
+    try:
+        import friday_theme
+        colors = friday_theme.qml_colors()
+    except Exception:  # noqa: BLE001
+        colors = dict(FALLBACK_THEME)
     ide = sys.modules.get("ide")
-    colors = dict(FALLBACK_THEME)
+    if ide is not None and getattr(ide, "active_theme", None) is not None:
+        return colors           # qml_colors() already used ide.THEMES
     if ide is not None and isinstance(getattr(ide, "C", None), dict):
         colors.update({k: v for k, v in ide.C.items()
                        if k in colors and isinstance(v, str)})

@@ -3,7 +3,7 @@
 Why this exists, honestly: every "open settings"/"open notepad" the user
 typed at the circle used to spin up a full AIWorker (classify, a real
 model call, an open_app tool call -- seconds of latency) for what is a
-purely local UI action needing zero intelligence. Now three local fast
+purely local UI action needing zero intelligence. Now two local fast
 paths open panels instantly, with the AI path intact for everything
 that is genuinely a conversation:
 
@@ -11,14 +11,17 @@ that is genuinely a conversation:
   recognized locally in CircleOverlay._on_query_submitted, BEFORE any
   AIWorker is constructed;
 * CircleOverlay._build_context_menu() -- right-click "Open panel"
-  submenu listing every known panel;
-* PanelLauncherPopup -- Ctrl+K type-to-filter launcher.
+  submenu listing every known panel.
+
+(The Ctrl+K "Quick launcher" was removed at the user's request -- the
+right-click menu is now "Open panel", "Theme" and "Quit"; Part D checks
+it stays gone.)
 
 These tests verify real behavior only: the recognizer's accept/reject
 table (pure function, no GUI), the real submission path (real
 CircleOverlay, real state machine -- with agent_tools.open_app and
 AIWorker replaced by recorders, the same clean seam every other battery
-uses), the real menu object, and the real launcher widget filtering.
+uses) and the real menu object.
 """
 import os
 import sys
@@ -51,20 +54,24 @@ def part_a_recognizer():
         "open settings": "settings",
         "Open Settings.": "settings",          # punctuation + case
         "open the settings panel": "settings",  # filler words stripped
-        "please open notepad": "notepad",
-        "open notepad": "notepad",
+        "please open notepad": "todo",         # Notepad was replaced by To-do
+        "open notepad": "todo",
+        "open my to-do list": "todo",
+        "open todo": "todo",
+        "show my tasks": "todo",
         "launch image generation": "image_gen",
         "open video gen": "video_gen",
         "show my profile": "profile",
-        "open browser": "chrome",
-        "show calculator app": "calculator",
+        "open browser": "browser",             # Friday's own Browser panel
+        "open chrome": "browser",              # the Chrome panel was removed
+        "open google chrome": "browser",
         "open chat": "chat",
         "open new chat": "chat",
-        "bring up notepad": "notepad",
+        "bring up notepad": "todo",
         "pull up settings": "settings",
         "open ai models": "settings",
         "launch image generator": "image_gen",
-        "show text editor": "notepad",
+        "show the todo list": "todo",
         "open ide": "ide",
         "open the ide": "ide",
         "open the code editor": "ide",
@@ -86,6 +93,8 @@ def part_a_recognizer():
         "describe the browser's history panel",  # no leading verb
         "open code",       # plain "code" must NOT hijack the IDE
         "start coding",    # an action request -- belongs to the AI
+        "open calculator",  # the Calculator panel was removed
+        "open calc",
     ]
     for text in cases_reject:
         got = ov._resolve_panel_open_command(text)
@@ -207,9 +216,12 @@ def part_c_context_menu():
               "source as the AI's open_app tool)",
               [a.text() for a in sub] ==
               [m["label"] for m in app_panels.KNOWN_APPS.values()])
-        texts = [a.text() for a in top]
-        check("the Quick launcher entry is advertised with its Ctrl+K "
-              "shortcut", any("Ctrl+K" in t for t in texts))
+        texts = [a.text() for a in top if not a.isSeparator()]
+        check("the menu is exactly 'Open panel' + 'Theme' + 'Quit' (no Quick launcher)",
+              len(texts) == 3 and "Open panel" in texts[0] and texts[1] == "Theme"
+              and texts[2] == "Quit")
+        check("nothing in the menu mentions the removed launcher",
+              not any("launcher" in t.lower() or "Ctrl+K" in t for t in texts))
         check("Quit is still the last action (existing behavior preserved)",
               texts[-1] == "Quit")
 
@@ -218,78 +230,28 @@ def part_c_context_menu():
         sub[idx].trigger()
         check("clicking the Settings menu action opens the panel instantly "
               "(no worker, no exec)", opened == ["settings"])
-
-        # The launcher menu action really surfaces the launcher.
-        launcher_act = next(a for a in top if "Quick launcher" in a.text())
-        shown = []
-        real_show_near = ov.PanelLauncherPopup.show_near
-        ov.PanelLauncherPopup.show_near = lambda self, geo: shown.append(True)
-        try:
-            launcher_act.trigger()
-            check("the Quick launcher menu action pops the Ctrl+K launcher",
-                  shown == [True])
-        finally:
-            ov.PanelLauncherPopup.show_near = real_show_near
     finally:
         agent_tools.open_app = real_open_app
 
 
 # -----------------------------------------------------------------------
-# Part D: the Ctrl+K type-to-filter launcher widget itself
+# Part D: the Ctrl+K Quick launcher is gone
 # -----------------------------------------------------------------------
-def part_d_launcher_popup():
-    print("\n--- Part D: PanelLauncherPopup (Ctrl+K launcher) ---")
+def part_d_launcher_removed():
+    print("\n--- Part D: Quick launcher removed ---")
     import agent_overlay as ov
     from PySide6.QtWidgets import QApplication
-    from PySide6.QtCore import QEvent, QRect
-    from PySide6.QtGui import QKeyEvent
-    from PySide6.QtCore import Qt
-    import app_panels
+    from PySide6.QtGui import QShortcut
     app = QApplication.instance() or QApplication(sys.argv)
 
-    popup = ov.PanelLauncherPopup()
-    check("the launcher lists every known panel when freshly shown",
-          popup.list.count() == len(app_panels.KNOWN_APPS))
-    popup._refilter("sett")
-    check("typing 'sett' filters to exactly the Settings panel",
-          popup.list.count() == 1
-          and popup.list.item(0).data(Qt.UserRole) == "settings")
-    popup._refilter("generation")
-    check("typing 'generation' offers both generation panels",
-          popup.list.count() == 2)
-    popup._refilter("video gen")
-    check("multi-word filter narrows to the video panel",
-          popup.list.count() == 1
-          and popup.list.item(0).data(Qt.UserRole) == "video_gen")
-    popup._refilter("zz nothing matches zz")
-    check("a no-match filter leaves an empty list gracefully",
-          popup.list.count() == 0)
-    popup._commit_current()  # empty list -- must not crash
-    check("Enter on an empty list is a harmless no-op", True)
-
-    opened = []
-    popup2 = ov.PanelLauncherPopup()
-    popup2.opened.connect(opened.append)
-    popup2._refilter("sett")
-    popup2._commit_current()
-    check("Enter commits the filter's top result and emits its panel key",
-          opened == ["settings"])
-    check("...and the launcher dismisses itself after opening", not popup2.isVisible())
-
-    popup3 = ov.PanelLauncherPopup()
-    popup3.show_near(QRect(10, 10, 60, 60))
-    check("show_near() positions + shows the popup near the circle",
-          popup3.isVisible())
-    esc = QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier)
-    popup3.keyPressEvent(esc)
-    check("Esc closes the launcher without opening anything",
-          not popup3.isVisible())
-
+    check("the PanelLauncherPopup widget no longer exists",
+          not hasattr(ov, "PanelLauncherPopup"))
     circle = ov.CircleOverlay()
-    shortcuts = [c for c in circle.findChildren(ov.QShortcut)]
-    bound = ",".join(s.key().toString() for s in shortcuts)
-    check("Ctrl+K is a real registered shortcut on the circle",
-          "Ctrl+K" in bound)
+    check("the circle has no launcher method or widget any more",
+          not hasattr(circle, "show_panel_launcher")
+          and not hasattr(circle, "panel_launcher"))
+    bound = ",".join(sc.key().toString() for sc in circle.findChildren(QShortcut))
+    check("Ctrl+K is no longer bound on the circle", "Ctrl+K" not in bound)
 
 
 # -----------------------------------------------------------------------
@@ -336,23 +298,24 @@ def part_e_ide_first_class():
           intercept < manager_call)
 
     import agent_overlay as ov
+    import app_panels
     from PySide6.QtWidgets import QApplication
-    from PySide6.QtCore import Qt
     app = QApplication.instance() or QApplication(sys.argv)
-    popup = ov.PanelLauncherPopup()
-    check("the launcher's first row is the IDE",
-          popup.list.item(0).data(Qt.UserRole) == "ide")
-    popup._refilter("edit")
-    check("typing 'edit' offers the IDE (via its 'code editor' alias)",
-          any(popup.list.item(i).data(Qt.UserRole) == "ide"
-              for i in range(popup.list.count())))
+    circle = ov.CircleOverlay()
+    open_act = next(a for a in circle._build_context_menu().actions()
+                    if a.menu() is not None)
+    check("the Open-panel submenu's first entry is the IDE",
+          open_act.menu().actions()[0].text()
+          == app_panels.KNOWN_APPS["ide"]["label"])
+    check("'open the code editor' still resolves to the IDE (alias)",
+          ov._resolve_panel_open_command("open the code editor") == "ide")
 
 
 def main():
     part_a_recognizer()
     part_b_circle_submission()
     part_c_context_menu()
-    part_d_launcher_popup()
+    part_d_launcher_removed()
     part_e_ide_first_class()
 
     fails = [lbl for lbl, ok in CHECKS if not ok]

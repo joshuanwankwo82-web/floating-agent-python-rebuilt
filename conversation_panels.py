@@ -1,7 +1,8 @@
 """Friday's native CustomTkinter work panels.
 
-Chat hosts the earlier Quiet Chat interface (sidebar/history, transcript,
-multiline composer and labelled local sample replies) via friday_chat.
+Chat is no longer here: it was rebuilt in QML (friday_chat.ChatPanel, on
+the shared qt_panel_bridge like Settings) and app_panels imports it from
+there. This module keeps the Tk panels.
 Image Generation hosts the approved Quiet Image interface via
 friday_image in cloud-only form: a user's own Cloudflare Workers AI or
 Stability AI key (Settings -> Image Generation, chosen per render in the
@@ -15,7 +16,7 @@ profile backend is added. The video media panel claims no AI provider call.
 
 _TextBoxPanel provides the shared native Toplevel chrome, titlebar actions,
 geometry and Friday state border. AppPanelManager continues to own the
-window lifecycle and minimized pills for all four panels.
+window lifecycle and minimized pills for these panels.
 """
 
 import os
@@ -29,8 +30,8 @@ if _IDE_DIR not in sys.path:
     sys.path.insert(0, _IDE_DIR)
 import ide as _ide_module  # noqa: E402
 C = _ide_module.C
-_ActiveGlowAnimator = _ide_module._ActiveGlowAnimator
-_update_active_panel_glow = _ide_module._update_active_panel_glow
+from panel_glow import ActiveGlowAnimator as _ActiveGlowAnimator  # noqa: E402
+from panel_glow import update_active_panel_glow as _update_active_panel_glow  # noqa: E402
 import panel_ui
 
 
@@ -132,8 +133,8 @@ def _draw_speaker(cv, size, fg, bg):
 
 
 class _TextBoxPanel(tk.Toplevel):
-    """Shared base for Chat/Profile/Image Generation/Video Generation:
-    identical titlebar/drag/minimize/close chrome as CustomNotepadPanel/
+    """Shared base for Profile/Image Generation/Video Generation:
+    identical titlebar/drag/minimize/close chrome as the old CustomNotepadPanel/
     SettingsPanel, an empty body area with a short placeholder message,
     and the bottom input bar the user asked for -- attach icon (left),
     a text entry (middle, expands), mic + speaker icons (right).
@@ -141,7 +142,7 @@ class _TextBoxPanel(tk.Toplevel):
     The draft-surface subclasses set PANEL_TITLE/EMPTY_STATE_TEXT/ENTRY_PLACEHOLDER
     and, if it wants one, overrides `_build_body_extra` for a little
     panel-specific content above the empty-state message (see
-    ProfilePanel below). ChatPanel hosts a complete child ChatView instead. The constructor signature matches every other
+    ProfilePanel below). The constructor signature matches every other
     _CUSTOM_PANEL_CLASSES entry exactly, so app_panels.py's
     _open_custom_panel dispatches to all of them identically.
     """
@@ -376,119 +377,6 @@ class _TextBoxPanel(tk.Toplevel):
         self.is_maximized = False
 
 
-class ChatPanel(_TextBoxPanel):
-    """Host the original Quiet Chat UI inside Friday's native panel chrome.
-
-    Window bounds, the active-state border, titlebar callbacks and
-    minimize-to-pill are still owned by _TextBoxPanel/AppPanelManager.
-    The child interface uses Friday's live AIWorker through Settings → Voice
-    and can hand the selected transcript to the IDE's Coding-scoped chat.
-    Window and panel lifecycle remain owned by Friday's native panel system.
-    """
-    PANEL_TITLE = "Chat"
-    DEFAULT_W = 1100
-    DEFAULT_H = 740
-    COLORS = dict(
-        C, panel="#151517", bg_main="#101012", tabbar="#1B1B1E",
-        input="#1E1E21", border="#35353B", border_hi="#29292E",
-        hover="#303035", fg="#E7E6E3", fg_dim="#B2B1B8",
-        fg_faint="#909098", accent="#C7C3BC", accent_hover="#DAD6D0",
-        danger="#68535A",
-    )
-
-    def __init__(self, master, on_minimize, on_close, corner_index=0,
-                 initial_content=None, bounds=None):
-        super().__init__(master, on_minimize, on_close, corner_index,
-                         initial_content=initial_content, bounds=bounds)
-        if initial_content:
-            self.chat_view.use_prompt(str(initial_content))
-
-    def after(self, ms, func=None, *args):
-        # CTk's process-wide DPI checker is normally scheduled on the
-        # first Toplevel. That window is transient; keep this SDK timer
-        # on Friday's persistent owner-thread Tk host instead.
-        if func == ctk.ScalingTracker.check_dpi_scaling:
-            return self.master.after(ms, func, *args)
-        return super().after(ms, func, *args)
-
-    def _build_titlebar(self, bp, on_minimize, on_close):
-        from friday_chat.widgets import PanelButton
-
-        panel_ui.build_titlebar(
-            self, self._colors, self.PANEL_TITLE, on_minimize, on_close,
-            self.TITLEBAR_H, bp, button_class=PanelButton)
-
-    def _build_input_bar(self, bp):
-        # The ported view owns its own multiline composer. Do not create
-        # the other panels' older single-line draft bar as well.
-        pass
-
-    def _build_body(self, bp):
-        from friday_chat.live import handoff_to_ide, settings_reply_handler
-        from friday_chat.storage import EncryptedChatStore
-        from friday_chat.view import ChatView
-
-        self.chat_view = ChatView(
-            self, reply_handler=settings_reply_handler,
-            storage=EncryptedChatStore(), handoff_handler=handoff_to_ide)
-        self.chat_view.pack(fill="both", expand=True, padx=bp, pady=(0, bp))
-        self._body = self.chat_view
-        # Keep the panel's established public control references for
-        # manager integrations, while the view owns their behaviour.
-        self.entry = self.chat_view.entry
-        self._attach_btn = self.chat_view.attach_button
-        self._mic_btn = self.chat_view.mic_button
-        self._speaker_btn = self.chat_view.speaker_button
-        self._send_btn = self.chat_view.send_button
-
-    def maximize_to(self, x, y, width, height):
-        self.geometry(f"{width}x{height}+{x}+{y}")
-        self.is_maximized = True
-
-    def move_to_slot(self, x, y, width, height):
-        self.geometry(f"{width}x{height}+{x}+{y}")
-        self.is_maximized = False
-
-    def restore_default(self):
-        self.restore_default_geometry()
-
-    def _on_entry_submit(self, event=None):
-        if event is not None:
-            return self.chat_view._on_return(event)
-        self.chat_view.send_message()
-        return "break"
-
-    def _on_attach_click(self):
-        self.chat_view.attach_files()
-
-    def _clear_attachment(self):
-        self.chat_view.clear_files()
-
-    def _on_mic_click(self):
-        self.chat_view._voice_unavailable()
-
-    def _on_speaker_click(self):
-        self.chat_view._speech_unavailable()
-
-    def destroy(self):
-        # Destroy children/images/timers on this interpreter's owner
-        # thread before Friday releases the native window. Idempotent.
-        if getattr(self, "_chat_destroyed", False):
-            return
-        self._chat_destroyed = True
-        self._active_glow.stop()
-        view = getattr(self, "chat_view", None)
-        if view is not None and not view._closed:
-            view.destroy()
-        super().destroy()
-        # Unlike CTkToplevel, this deliberately native Tk Toplevel is
-        # not itself a CTk scaling subscriber. Its child widgets have
-        # unsubscribed; release the dead SDK window entry as well.
-        ctk.ScalingTracker.window_widgets_dict.pop(self, None)
-        ctk.ScalingTracker.window_dpi_scaling_dict.pop(self, None)
-
-
-
 class ProfilePanel(_TextBoxPanel):
     """A profile panel with a placeholder avatar and the same bottom
     input bar as the others (e.g. for asking Friday to update profile
@@ -546,7 +434,7 @@ class ImageGenPanel(_TextBoxPanel):
         return super().after(ms, func, *args)
 
     def _build_titlebar(self, bp, on_minimize, on_close):
-        from friday_chat.widgets import PanelButton
+        from quiet_tk.widgets import PanelButton
 
         panel_ui.build_titlebar(
             self, self._colors, self.PANEL_TITLE, on_minimize, on_close,
@@ -651,7 +539,7 @@ class VideoGenPanel(_TextBoxPanel):
         return super().after(ms, func, *args)
 
     def _build_titlebar(self, bp, on_minimize, on_close):
-        from friday_chat.widgets import PanelButton
+        from quiet_tk.widgets import PanelButton
 
         panel_ui.build_titlebar(
             self, self._colors, self.PANEL_TITLE, on_minimize, on_close,

@@ -1,28 +1,24 @@
 """The IDE must stay OFF the OS taskbar -- the same taskbar law the other
 panels already obey.
 
-WHY IT SHOWED UP AT ALL: Windows grants a taskbar button to any *unowned*
-top-level window, and the IDE is an unowned tk.Tk root, while the settings
-panel / notepad / interpreter are *owned* Toplevels of the hidden circle
-app (owned windows ride on their owner's -- invisible -- taskbar entry).
-The fix marks the IDE a Windows "tool window" (WS_EX_TOOLWINDOW), which
-never gets a taskbar button or an Alt-Tab entry, and re-applies it after
-every minimize/restore (minimize_window() must drop overrideredirect to
-iconify at all, which is where fresh styles come back).
-
-This battery pins the law the code way (sources) plus the one runtime
-fact the sandbox CAN prove (the helper is safe + silent on Linux).
+Inside Friday the QML workspace window is a Qt.Tool window (Qt maps that
+to WS_EX_TOOLWINDOW on Windows: no taskbar button, no Alt-Tab entry),
+exactly like the chat/settings/browser panels. A plain OS minimize gives
+it a temporary taskbar button (otherwise there is nothing to restore it
+from) and the restore drops it again. A standalone IDE (launch_ide.py,
+no Friday) keeps a normal taskbar window.
 
     DISPLAY=:99 python3 dev_tests/test_ide_taskbar_hidden.py
 """
 import os
-import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "ide"))
+os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
 
 CHECKS = []
 
@@ -32,50 +28,66 @@ def check(label, cond):
     print(("PASS" if cond else "FAIL") + " - " + label)
 
 
+def pump(app, seconds=0.3):
+    end = time.time() + seconds
+    while time.time() < end:
+        app.process_events()
+        time.sleep(0.01)
+
+
 def main():
-    src = open(os.path.join(ROOT, "ide", "ide.py")).read()
-
-    # ---- the law in code ----
-    check("IDEApp defines _hide_from_taskbar()",
-          "def _hide_from_taskbar(self):" in src)
-    check("...which explains the owned-vs-unowned taskbar rule",
-          "unowned" in src and "WS_EX_TOOLWINDOW" in src)
-    check("win32-only: every other platform keeps its frameless behavior",
-          'if _sys.platform != "win32":\n            return' in src)
-    check("Tk's own -toolwindow attribute is asked for first",
-          'wm_attributes("-toolwindow", True)' in src)
-    check("the ctypes fallback forces WS_EX_TOOLWINDOW at the OS layer",
-          "WS_EX_TOOLWINDOW = 0x00000080" in src and
-          "GetWindowLongW" in src and "SetWindowLongW" in src)
-    check("SetWindowPos re-reads styles without disturbing the window",
-          "0x0020 | 0x0001 | 0x0002 | 0x0004 | 0x0200 | 0x0010" in src)
-    check("called right when the IDE window is created",
-          "self._hide_from_taskbar()" in src)
-    check("...and re-applied after 100ms (Windows settles styles late)",
-          "self.after(100, self._hide_from_taskbar)" in src)
-    check("...and re-applied in _remap() after iconify/restore",
-          "_remap(self, _e=None):" in src and
-          src.index("def _remap(self, _e=None):") <
-          src.index('self._hide_from_taskbar()\n        '
-                    'except tk.TclError:'))
-
-    # ---- runtime: safe on Linux + a real window still works ----
+    import friday_theme
+    friday_theme.set_path(os.path.join(tempfile.mkdtemp(), "theme.json"))
+    from PySide6.QtCore import Qt
     import ide as ide_mod
-    app = ide_mod.IDEApp(tempfile.mkdtemp(), agent_controlled=True)
-    app.update()
+
+    def is_tool(app):
+        return app._win.flags() & Qt.Tool == Qt.Tool
+
+    agent = ide_mod.IDEApp(tempfile.mkdtemp(), agent_controlled=True)
+    pump(agent)
+    check("agent-controlled workspace is a Qt.Tool window (no taskbar button)",
+          is_tool(agent))
+    check("...and still frameless",
+          agent._win.flags() & Qt.FramelessWindowHint == Qt.FramelessWindowHint)
     ok = True
     try:
-        app._hide_from_taskbar()   # must be a harmless no-op on Linux
-        app._hide_from_taskbar()   # repeatable
+        agent._hide_from_taskbar()
+        agent._hide_from_taskbar()
     except Exception:  # noqa: BLE001
         ok = False
-    app.update()
-    check("runtime: the helper is a safe, repeatable no-op off Windows",
-          ok and app.winfo_exists())
+    check("_hide_from_taskbar() is safe and repeatable", ok and is_tool(agent))
 
+    seen = []
+    agent._win.windowStateChanged.connect(lambda st: seen.append(is_tool(agent)))
+    agent.minimize_window()
+    flags_during = not is_tool(agent)
+    pump(agent)
+    # (Xvfb has no window manager, so the minimize may bounce straight back --
+    # what matters is the taskbar button existed while it was minimized.)
+    check("a plain minimize gives it a temporary taskbar button",
+          flags_during and (not seen or seen[0] is False))
+    agent._win.showNormal()
+    pump(agent, 0.5)
+    check("restoring drops the taskbar button again", is_tool(agent))
+
+    agent.toggle_topmost()
+    pump(agent)
+    check("always-on-top keeps the tool flag", is_tool(agent) and agent._topmost)
+    agent.toggle_topmost()
+
+    standalone = ide_mod.IDEApp(tempfile.mkdtemp())
+    pump(standalone)
+    check("a standalone IDE keeps a normal taskbar window", not is_tool(standalone))
+    standalone._hide_from_taskbar()
+    check("...and _hide_from_taskbar leaves it alone", not is_tool(standalone))
+
+    agent.destroy()
+    standalone.destroy()
     fails = [c for c in CHECKS if not c[1]]
     print(f"{len(CHECKS) - len(fails)}/{len(CHECKS)} checks passed")
-    sys.exit(1 if fails else 0)
+    sys.stdout.flush()
+    os._exit(1 if fails else 0)
 
 
 if __name__ == "__main__":

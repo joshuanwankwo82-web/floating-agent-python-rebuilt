@@ -1,4 +1,4 @@
-# Floating Agent Overlay (Python + Gemini + Groq + Mistral)
+# Floating Agent Overlay (Python + your own models from Settings)
 
 A tiny always-on-top desktop widget written in Python (PySide6 / Qt): a
 circle that starts in the **top-right corner of your screen** and snaps
@@ -43,6 +43,94 @@ assistant rather than a generic chatbot. Edit that file any time to change
 its tone; no code changes needed.
 
 ![preview](previews/preview.png)
+
+## Panel clock
+
+A small, short clock panel sits just above whichever panel is open: a
+framed card with the time in heavy digits (with AM/PM in 12-hour mode) and
+the weekday, day and month beside it. It fades in when a panel opens and
+is gone the moment every panel is closed or minimized to a pill. Swapping
+one panel for another doesn't make it blink. It follows the grey / black /
+white theme live, and it never takes focus.
+
+**Right-click the clock** for its calendar menu:
+
+- **Calendar + date logs:** pick a day and write a note. Give it a time
+  (for example `8:15` with AM/PM, or `20:15` in 24-hour mode) and it rings
+  as a reminder at that time. Days with logs get a dot.
+- **Alarms:** set the hour and minute (with AM/PM), a label, and Once or
+  Daily. Switch alarms on/off or delete them. A small dot on the clock means
+  an alarm is set.
+- **Stopwatch:** Start/Pause, Lap, Reset.
+- **12h / 24h** switch at the top.
+
+When an alarm or reminder is due, a card shows Snooze (5 min) and Dismiss
+(a To-do task falling due adds **Done**, which ticks it off).
+It appears even when no panel is open. The computer beeps, and Friday says
+it out loud ("Sir, it's 7:00 AM. Wake up."), if spoken announcements are on
+in Settings → Permissions. Alarms, logs and the time format are saved in
+Friday's encrypted memory (key `panel_clock`). Esc or clicking elsewhere
+closes the menu.
+
+- Code: `friday_overlay/clock.py` (when/where, theme, alarms, stopwatch),
+  `friday_overlay/clock_data.py` (saved data, no Qt), and
+  `friday_overlay/qml/PanelClock.qml`, `ClockMenu.qml`, `ClockAlert.qml`.
+  Theme colours are `CLOCK_PALETTES` in `friday_theme.py`. Friday installs
+  it at startup next to the pill stack.
+- Settings at the top of `clock.py`: `USE_24H` (the default until you pick
+  in the menu), the height range `MIN_H`/`MAX_H` (34-46 px), and the beeping
+  (`BEEP_EVERY_MS`, `BEEP_FOR_S`).
+- Test: `dev_tests/test_panel_clock.py`.
+
+## To-do panel
+
+Say "open my to-do list" (or "open todo", "my tasks" — and "open notepad"
+or "my notes", since To-do replaced Notepad) and Friday opens his To-do
+panel: a Qt Quick window with the same look, open animation, theme
+switching and clock as the other panels.
+
+- **Kanban board** (the default): three columns, **To do**, **In progress**
+  and **Done**, each with a count. Drag a card to another column (or up and
+  down within one) — a tilted copy follows the pointer and a line shows
+  where it will land; dropping on Done completes the task, dragging it back
+  reopens it. Each column has its own **+** to add straight into it, Done
+  has a **Clear** (it asks first), and a card's right-click menu and the
+  details drawer's **To do / In progress / Done** switch move it too. The
+  sidebar still filters what the board shows: in Today and Planned the
+  cards keep due-time order (a drop there only changes the column); in All
+  and your lists you set the order. **Board / List** in the header (Ctrl+B)
+  switches to the list below and is remembered.
+
+- **Views** in the sidebar: **Today** (overdue + due today; the badge turns
+  red when something is overdue), **Planned** (everything with a date,
+  grouped Overdue / Today / Tomorrow / Next 7 days / Later), **All tasks**
+  (grouped by list) and **Completed**, plus your **named lists** (Personal
+  and Work to start; add, rename or delete them). Search filters the
+  current view.
+- **Adding:** type in the bar and press Enter. `!high` / `!medium` / `!low`
+  and `#work` in the text set the priority and the list; the chips pick a
+  due date (quick picks, a calendar, typed dates like "fri 5pm" or "in 3
+  days") and a time.
+- **Tasks:** tick the circle to complete one (its subtasks complete with
+  it), drag to reorder, right-click for quick due/priority/delete, filter
+  Active / Done / All, and clear completed ones. Delete shows an **Undo**.
+  Click a task for its details: title, due date and reminder, priority,
+  list, **subtasks** and autosaved **notes**.
+- **By voice:** "add buy milk to my shopping list", "remind me to call mum
+  at 5", "what's due today?", "move the report to Friday", "mark the
+  dentist done", "I've started the slides" / "move the report to in
+  progress", "what am I working on?", "create a list called Groceries". Friday's tools
+  (`add_task`, `list_tasks`, `complete_task`, `update_task`, `delete_task`,
+  `manage_task_lists`) and the panel share one list, so changes show up in
+  the open panel straight away.
+- **Reminders:** a task with a due time rings at that minute through the
+  panel clock's alarm card (Snooze / Dismiss / Done) and Friday says it out
+  loud.
+
+Tasks live in Friday's encrypted memory (`tasks/`, lists in
+`kv/todo_lists`, the Board/List choice in `kv/todo_prefs`). Code: `todo_data.py` (the data layer), `todo_panel/`
+(`backend.py` + `qml/`); run it alone with `python -m todo_panel`. Tests:
+`dev_tests/test_todo_data.py`, `dev_tests/test_todo_panel.py`.
 
 ## Native Chat panel: Quiet Chat interface
 
@@ -111,20 +199,18 @@ backend interface remains injectable for a future explicit provider.
 
 See [Quiet Video integration details](docs/QUIET_VIDEO_INTEGRATION.md).
 
-## IDE interface: Quiet workspace design
+## IDE: Qt Quick (QML)
 
-The main Friday IDE (`ide/ide.py`) now uses the approved **Quiet workspace**
-CustomTkinter design: a compact activity bar, muted charcoal palette, line
-icons, native editor panes/tabs, terminal and source-control rail, and an
-embedded Friday chat pane whose composer, suggestions, inline decisions and
-build checklist match the Quiet Chat visual language.
+Friday's IDE is a Qt Quick application in `ide/friday_ide/`, sharing the
+QApplication and theme with the rest of Friday's panels: activity bar,
+explorer with indent guides, tabbed editor with syntax highlighting, image/
+PDF/media previews, terminal, Problems / Output / Debug Console (a real bdb
+debugger), search, Quick Open, Source Control with Friday's GitHub flow, and
+the docked Friday chat with voice input.
 
-This remains the same `IDEApp` and the same Agent Mode feature set — file,
-folder, search, run/build/terminal, media, Git, editor-control and chat
-tools are still exposed to Friday through the original integration. The
-change is presentation-layer only: the presentation factories and the
-workspace mixin live in `ide/quiet/`, while Friday's agent/provider/tool
-backend files are unchanged.
+`import ide` keeps the historical surface (`ide.IDEApp`, `ide.C`,
+`ide.THEMES`, `ide.MinimizedPill`, ...), so Agent Mode and Friday's IDE tools
+drive it exactly as before.
 
 For an offline UI-only launch after installing `requirements-ide.txt`:
 
@@ -136,7 +222,7 @@ Full Friday Agent Mode still starts with the normal `python agent_overlay.py`
 path; the IDE chat reports **Agent not connected** in the offline launcher
 rather than pretending to answer.
 
-See [Quiet IDE integration details](docs/QUIET_IDE_INTEGRATION.md).
+See [IDE details](docs/IDE.md) and the walkthrough in `ide/WALKTHROUGH.md`.
 
 ## Voice mode
 
@@ -227,7 +313,7 @@ e.g. `python -m pip install SpeechRecognition faster-whisper`) rather than
 assuming the ones that looked fine in the log actually got installed.
 
 If neither works, note that voice mode gracefully degrades — the rest of
-the app (typed text box + Gemini/Groq/Mistral + speech output) works fine
+the app (typed text box + your Settings models + speech output) works fine
 without it; you'll just be typing instead of talking.
 
 ## How it works
@@ -236,7 +322,7 @@ without it; you'll just be typing instead of talking.
 |---|---|---|
 | **Idle** | small plain white circle outline | quietly listening in the background for the wake word ("Friday") |
 | **Listening** | enlarges, outline turns **blue**, animated waveform | either (a) it heard the wake word and is speaking/awaiting your spoken command, or (b) the typed text box is open (click, or say "bring up text chat") |
-| **Loading** | shrinks back to idle size, the ring spins | the "think" stage is in flight (Gemini → Groq → Mistral) |
+| **Loading** | shrinks back to idle size, the ring spins | the "think" stage is in flight (the best-fit model from Settings) |
 | **Responding** | enlarges again, outline turns **green** (or **red** on an error), animated equalizer | the reply is **spoken aloud** using your OS's default voice — never shown as readable text, audio only |
 
 **Voice is the default way in.** Just say the wake word ("Friday")
@@ -255,19 +341,18 @@ closes and returns to idle the same way.
 
 ## Setup
 
-### 1. Get a free API key (Gemini, Groq, Mistral — any or all)
+### 1. Get a free API key (any provider)
 
-You only need **one** of these, but having more than one means automatic
-backup if one runs out of quota.
+You only need **one** chat model to start; adding more gives Friday's
+router choices and automatic backups. Free options with no credit card:
 
-- **Gemini** (primary): go to **https://aistudio.google.com/apikey**, sign
-  in with a Google account, create a free key. No credit card required.
-- **Groq** (backup, very fast Llama models): go to
-  **https://console.groq.com/keys**, sign in, create a free key. No credit
-  card required.
-- **Mistral** (second backup, Mistral Small/Ministral models): go to
-  **https://console.mistral.ai/api-keys**, sign in, create a free key. No
-  credit card required (phone number verification).
+- **Gemini**: **https://aistudio.google.com/apikey** — sign in with a
+  Google account and create a key.
+- **Groq** (very fast open models): **https://console.groq.com/keys**.
+- **Mistral**: **https://console.mistral.ai/api-keys** (phone
+  verification).
+- Any other OpenAI-compatible provider (OpenRouter, Together, a local
+  server …) works too.
 - **Tavily** (optional, powers web search): go to **https://app.tavily.com**,
   sign up, create a free key. No credit card required. Without this, the
   assistant still works — it just tells you web search is unavailable if
@@ -275,7 +360,7 @@ backup if one runs out of quota.
 
 Google Calendar access (also optional) is set up separately — see
 **Tools → Clock & calendar** below, since it needs a downloaded OAuth file
-rather than a key you paste into `.env`.
+rather than a key you paste into Settings.
 
 ### 2. Install dependencies
 ```bash
@@ -288,28 +373,16 @@ This includes `SpeechRecognition` and `PyAudio` for voice input (see
 **Voice mode** above) — if `PyAudio` specifically fails to install on
 Windows, see the Windows note in that section for a fallback.
 
-### 3. Add your API key(s) to the `.env` file
+### 3. Add your key(s) and models in Settings → Keys & Connect
 
-Open the `.env` file in this folder (create it if it isn't there) and paste
-your key(s):
+Start Friday (step 4), right-click the circle → **Settings → Keys &
+Connect**, press **+ Add model**, paste your key and pick the model(s) the
+provider offers. Friday checks each new model automatically. The Tavily
+key (web-search backup) goes in the **Research** row, and optional
+embedding keys in the **Embedding** row.
 
-```
-GEMINI_API_KEY=paste-your-gemini-key-here
-GROQ_API_KEY=paste-your-groq-key-here
-MISTRAL_API_KEY=paste-your-mistral-key-here
-TAVILY_API_KEY=paste-your-tavily-key-here
-```
-
-Leave any of them blank if you don't have it — the app will just use
-whichever ones are set. That's it — no environment variables to set up.
-`agent_overlay.py` automatically reads `.env` from the same folder on
-startup. This file is meant to stay local to your machine only — don't
-share it or commit it to git/version control if you ever put this in a
-repo.
-
-If you ever add another provider (speech-to-text, text-to-speech, etc.),
-just add its key on a new line in the same `.env` file — there's room for
-more at the bottom already.
+There is **no `.env` file**: Settings is the only place Friday reads
+models and keys from, and they're stored encrypted on your machine.
 
 ### 4. Run it
 ```bash
@@ -338,63 +411,60 @@ file, closing Friday and deleting just that one file (never the whole
 `.friday` folder unless you want to reset everything) lets Friday
 recreate it fresh next launch.
 
-## Why Gemini + Groq + Mistral?
+## How Friday picks a model
 
-Together these three make up the **"think"** stage of the brain — the LLM
-step that turns your typed question into a reply, before the **"speak"**
-stage (text-to-speech) reads it aloud. They're tried in this order, each
-one only kicking in if everything before it has no key, is out of quota,
-or errors out:
+There are **no built-in models**. The "think" stage of the brain uses only
+the chat models you add in **Settings → Keys & Connect** (Gemini, Groq,
+Mistral, OpenRouter, any OpenAI-compatible endpoint …). You never assign a
+model to a job — for every step Friday's router (`model_router.py`) picks
+the best fit among the models you added:
 
-**Gemini 3.8 Flash** (primary):
-- Free tier requires **no credit card** and is a **permanent** rate-limited
-  tier, not a trial.
-- Free limits are roughly **10 requests/minute, ~250–1,500 requests/day**
-  depending on current quotas — plenty for personal/occasional use.
-- Good reasoning quality with fast responses and a 1M-token context window.
-- If you ever hit rate limits, a Flash-Lite variant (edit `GEMINI_MODEL` in
-  `agent_overlay.py`) has more generous free limits at the cost of
-  slightly less capable reasoning.
-- Google periodically retires older model versions — if you ever see a
-  `404 NOT_FOUND` error mentioning a model name, the error message itself
-  usually tells you the current replacement to switch `GEMINI_MODEL` to.
+| Step | What the router looks for |
+|---|---|
+| Classify a request, chat replies (circle, Chat panel) | fast and cheap, still weighted by quality |
+| Understand, plan, verify, review, judge | the strongest model |
+| IDE coding | strong + tool calling, with a nudge for code models |
+| Writing (Debate's author) | the best text quality |
+| Anything with images attached | models that can see images |
 
-**Groq** (automatic backup):
-- Free tier, no credit card, and famously **fast** inference (hundreds of
-  tokens/sec) — Llama 3.3 70B by default.
-- Kicks in automatically if Gemini has no key configured, is out of quota,
-  or errors out — you don't have to do anything to trigger it.
-- Also works the other way: if you only set up `GROQ_API_KEY` (no Gemini
-  key at all), the app just uses Groq as the primary brain instead.
-- Completely separate quota from Gemini's, so it's genuinely useful as a
-  backup rather than sharing the same limit.
+Inside each step it ranks by **capability → score** (from `model_rank`,
+measured scores beating estimates) **→ health** (the last Check, plus
+models that just failed sink for a few minutes) **→ cost/speed** for that
+step. A reviewer is never the model that produced the work.
 
-**Mistral AI** (second automatic backup):
-- Free "Experiment" tier, no credit card (just phone verification), with a
-  generous ~1 billion tokens/month cap. Uses `mistral-small-latest` by
-  default, with `ministral-8b-latest` as its own smaller/faster fallback.
-- Only kicks in if *both* Gemini and Groq fail outright (no key/quota
-  exhausted/erroring) — so it's a backup to the backup.
-- Also works standalone: set only `MISTRAL_API_KEY` and it becomes the
-  primary (and only) brain.
-- Again a completely separate quota from the other two, so it adds a real
-  third line of defense rather than just doubling up on the same limit.
+**One harness for every model.** Whatever model answers, the same
+production loop (`harness/`) runs the turn: native function calling where
+the connection supports it, text tool calls where it doesn't (every common
+dialect, including DeepSeek's DSML — tool markup never shows up in a
+reply, and the calls really run), step/time/token budgets, an approval
+check before anything irreversible (sending email, pushing to git,
+removing a model, deleting a task or a memory), and a JSONL trace of each
+run under Friday's memory folder (`traces/`; set `FRIDAY_TRACE=0` to turn
+it off).
+
+**If a model fails** (rate limit, bad key, outage), Friday moves on to the
+next best model automatically — carrying over everything done so far —
+and says so in a small note — a progress
+line in the IDE chat, or the Chat panel's status line. **With only one
+model** everything still works; Act Script runs say plainly that the
+review isn't independent. One free key is enough to start; more keys give
+Friday choices and backups.
 
 ## Tools
 
-Whichever provider answers your question (Gemini, Groq, or Mistral) can
+Whichever model answers your question can
 reach for these when it decides they're actually needed — you don't have
 to invoke them explicitly, just ask naturally ("what's the weather in
 Lagos right now," "what's in my Downloads folder," "what's on my calendar
 this week," "add a dentist appointment for Friday at 3pm"). All the tool
 definitions and implementations live in `agent_tools.py`.
 
-- **Web search** — finds current information with source links, for
-  anything time-sensitive or outside the model's training data. Powered
-  by [Tavily](https://tavily.com), a search API built for AI agents. Set
-  `TAVILY_API_KEY` in `.env` (see Setup above) to enable it; without a
-  key, the assistant will just say web search isn't configured rather
-  than fail silently or make something up.
+- **Web research** — finds current information with source links, for
+  anything time-sensitive or outside the model's training data. It
+  searches DuckDuckGo and reads pages in a hidden background browser
+  (nothing opens on screen); [Tavily](https://tavily.com) is the optional
+  backup when that fails. Hands-on web tasks (signing in, forms, creating
+  accounts) run in the visible Browser panel so you can watch.
 - **File access** — can read, create, and edit files and folders anywhere
   your user account can already reach (no sandboxing, per your setup
   choice). Deliberately **cannot delete anything** outside the IDE — only
@@ -429,7 +499,7 @@ definitions and implementations live in `agent_tools.py`.
   - Without `credentials.json`, calendar questions get a clear "isn't set
     up yet" message instead of an error — everything else still works.
   - Both `credentials.json` and `token.json` grant access to your calendar
-    — treat them like `.env`: keep them local, don't share or commit them.
+    — treat them like passwords: keep them local, don't share or commit them.
 - **Agent Mode (coding)** — Friday can open a real code editor (one of its own
   windows, not a separate app) and write, create, edit, rename, move,
   search, run, and build live in it, so you can watch it work. See
@@ -456,9 +526,10 @@ being one opaque blob. It serves three distinct purposes:
   later ("what coffee do I usually get?") in completely different words
   and it's still found — this is semantic search, not a keyword match.
   You can also just ask "what do you remember about me?" at any time.
-- **Tasks & reminders.** "Add a task to call the dentist", "what's on my
-  to-do list", "mark the dentist task done" — a plain structured list,
-  no semantic search involved, just exact add/list/complete/delete.
+- **Your to-do list.** "Add a task to call the dentist tomorrow at 3",
+  "what's on my to-do list", "mark the dentist task done" — the same list
+  the To-do panel shows (see *To-do panel* above), a plain structured
+  list with no semantic search involved.
 - **Automatic conversation memory.** Every exchange is quietly logged and
   embedded in the background (after Friday has already replied, so it
   never slows anything down) — so Friday can recall something you
@@ -522,7 +593,7 @@ Every reply is automatically told what's actually on screen right now —
 no tool call needed, and nothing to turn on. That includes:
 
 - Every open panel — the IDE itself, plus any native app Friday has
-  launched (Notepad, Settings, Calculator, a browser, ...) — and whether
+  launched (the Browser, To-do, Settings, ...) — and whether
   each is open or minimized.
 - Which one, if any, is currently the active/focused one.
 - If Agent Mode is on: which sidebar view is showing (Explorer, Search,
@@ -591,9 +662,13 @@ anything outside of speech.
 
 Say "open settings" (or "AI settings," "model settings," "api settings")
 and Friday opens a Settings panel — one of his own native panels, same as
-Notepad, not a popup — showing all configured model connections and
+To-do, not a popup — showing all configured model connections and
 services together in one flat list. Add general chat models with **+ Add
 model**, or add a supported image provider with **+ Add image provider**.
+An OpenRouter key works for pictures too: Friday uses OpenRouter's
+`/api/v1/images` endpoint (free image models such as
+`recraft/recraft-v4.1-flash-v2:free` included), and vector (SVG) results
+are turned into a normal PNG.
 
 - **Keys are always masked.** No row ever shows a real API key — just a
   fixed-width dot mask and a character-count hint, enough to tell two
@@ -663,13 +738,13 @@ other compatible connections available as fallbacks.
 this window, so only Friday's own "close agent mode" can close it.
 
 **The IDE is Friday, not a separate app.** This isn't two programs that
-happen to talk to each other over a socket — the IDE (`ide/ide.py`, Tkinter)
-runs in the same process as the floating circle and its AI brain
-(`agent_overlay.py`, Qt), but on its own dedicated Tk thread. Qt owns the
-main UI thread; a separate Tk host thread owns native app panels such as
-Notepad and Settings. Thread-safe bridges marshal UI work to the correct
-event loop. Because all three UI systems live in the same process, quitting
-Friday takes them down together; there is no separate IDE process to orphan.
+happen to talk to each other over a socket — the IDE (`ide/friday_ide/`,
+Qt Quick/QML) runs in the same process and on the same Qt GUI thread as the
+floating circle and its AI brain (`agent_overlay.py`). A separate Tk host
+thread owns the remaining native Tk app panels (Image/Video
+Generation, embedded apps). Thread-safe bridges marshal UI work to the
+correct event loop. Because everything lives in the same process, quitting
+Friday takes it all down together; there is no separate IDE process to orphan.
 
 - **Starts empty.** No project is opened automatically — just start asking
   for code and Friday creates a fresh workspace for you on the fly (mention
@@ -731,9 +806,11 @@ Friday takes them down together; there is no separate IDE process to orphan.
   via the general terminal tool. See `IDE_CAPABILITY_AUDIT.md` for the
   complete, code-verified list of everything Friday can and can't do in the
   IDE as of this build.
-- **Native Tkinter editor with CustomTkinter chrome and panel surfaces** —
-  CustomTkinter is declared in `requirements.txt`; Tkinter itself still
-  needs to be present:
+- **The IDE is pure Qt Quick (PySide6), no Tk.** It opens, hides and
+  closes with the same fade-and-scale animation as the Chat and Settings
+  panels. Tkinter is still needed for the other native Tk app panels
+  (Image/Video Generation, embedded apps); CustomTkinter is
+  declared in `requirements.txt`, and Tkinter itself must be present:
 
   | OS | Command |
   |---|---|
@@ -767,14 +844,15 @@ Friday takes them down together; there is no separate IDE process to orphan.
   of the circle to exactly the size/position it had before. Falls back
   to a plain OS-level minimize (taskbar) if the circle isn't on screen at
   all to tuck it under. A plain `python ide/ide.py` standalone run
-  (outside Agent Mode) keeps its other two buttons (close/maximize), no
+  (outside Agent Mode) keeps its close button (the IDE has no maximize
+  button any more; its chrome matches the Chat panel), no
   open/close pop animation, and behaves exactly as before.
 - **A "Friday AI Chat" panel is docked to the right of the editor.** While
   Agent Mode is on, a full-height chat surface sits next to the code —
   with message bubbles and avatars (a diamond "F" badge for Friday, a
   simple person badge for you), not a plain scrollback log — so you can
   type to Friday without leaving the IDE or hunting for the circle
-  elsewhere. It answers with the exact same brain (Gemini/Groq/Mistral,
+  elsewhere. It answers with the exact same brain (your Settings models,
   full tool access) as everywhere else, reached with a direct in-process
   call rather than a socket round-trip. A plain standalone
   `python ide/ide.py` run doesn't show this panel at all — the IDE looks
@@ -821,14 +899,12 @@ Friday takes them down together; there is no separate IDE process to orphan.
   way, a tool call is capped at 5 back-and-forth turns per reply so a
   confused model can't loop forever — if that cap is hit, you get a plain
   message saying so instead of a silent hang.
-- **Three-provider fallback ("think" stage)** — Gemini is tried first
-  (with its own model-level fallback chain: `gemini-flash-latest`, then
-  `gemini-flash-lite-latest`). If Gemini has no key, is out of quota, or
-  errors out entirely, **Groq** is tried next (with its own fallback to
-  `llama-3.1-8b-instant`). If Groq also fails outright, **Mistral** is
-  tried last (with its own fallback to `ministral-8b-latest`) before
-  finally giving up and showing a combined error message from whichever
-  provider(s) were actually configured.
+- **Automatic model routing ("think" stage)** — only the models you
+  added in Settings → Keys & Connect are used, with no built-in model
+  names. For each step the router picks the best fit (fast models for
+  replies, the strongest for planning and review, coding models for IDE
+  work). If one fails it moves to the next best and leaves a short note;
+  if every model fails, you see what each one said.
 - **Tells quota errors apart from real errors** — Google's free-tier daily
   quota and per-minute rate limit both report the same generic 429 status,
   but the response also says which one it is. If it's a genuine daily
@@ -873,8 +949,7 @@ restart-and-hope. It controls how the assistant talks, how it introduces
 itself, how it banters, and how it handles emotional or serious topics.
 It's loaded fresh every time the app starts (`_load_system_prompt()` in
 `agent_overlay.py`) and sent to whichever provider actually answers
-(Gemini, Groq, or Mistral), so the personality stays consistent across
-all three. If the file is ever missing, the app falls back to a short
+, so the personality stays consistent whichever model answers. If the file is ever missing, the app falls back to a short
 built-in default so it still runs.
 
 **`thinking_skills.md`** (how Friday reasons) and **`speech_delivery.md`**
@@ -901,13 +976,7 @@ Open `agent_overlay.py` and tweak the constants near the top:
 | `MARGIN_TOP` / `MARGIN_RIGHT` | distance from the screen's top-right corner |
 | `BORDER_COLOR*` | outline colors per state |
 | `ICON_COLOR` | color of the waveform / spinner / equalizer icon |
-| `GEMINI_MODEL` | which Gemini model to call first (default `gemini-3.8-flash`) |
-| `FALLBACK_MODELS` | Gemini models to try next if the primary one is overloaded/unavailable/out of quota |
-| `GROQ_MODEL` | which Groq model to use as backup (default `llama-3.3-70b-versatile`) |
-| `GROQ_FALLBACK_MODELS` | Groq models to try next if the primary Groq model fails |
-| `MISTRAL_MODEL` | which Mistral model to use as the third fallback (default `mistral-small-latest`) |
-| `MISTRAL_FALLBACK_MODELS` | Mistral models to try next if the primary Mistral model fails (default `ministral-8b-latest`) |
-| `RETRIES_PER_MODEL` / `RETRY_BACKOFF_SECONDS` | retry behavior on transient errors, shared by all three "think" providers |
+| `RETRIES_PER_MODEL` / `RETRY_BACKOFF_SECONDS` | retry behavior on transient errors before the router moves on to the next model (models themselves are chosen in Settings → Keys & Connect, never here) |
 | `SYSTEM_PROMPT` | loaded from `personality.md` at startup — edit that file instead of this constant (see Personality above) |
 | `LISTEN_INACTIVITY_MS` | how long (ms) the text box waits with no typing before auto-closing back to idle, both on a fresh click and after a reply (default `4000`, i.e. ~3-5s) |
 | `MIN_RESPONSE_MS` / `MAX_RESPONSE_MS` / `MS_PER_CHAR` | reading-time estimate for how long the Responding animation stays up when nothing is being spoken (speech off/unavailable/empty reply) — the reply itself is never shown as text either way |
@@ -976,20 +1045,18 @@ you use and **how it's tuned**:
 - **Hitting the free daily quota a lot?** Check current usage at
   https://aistudio.google.com/usage (Gemini), https://console.groq.com/usage
   (Groq), and https://console.mistral.ai/usage (Mistral). If you've set up
-  more than one key, hitting one provider's limit should already fall
-  through to the next automatically (Gemini → Groq → Mistral). Other
-  options: wait for the reset (midnight Pacific time for Gemini), switch
-  `GEMINI_MODEL` to a Flash-Lite variant (more generous free limits,
-  slightly less capable), or add a billing account on any of the three for
-  a paid tier with much higher limits.
+  more than one model in Settings, hitting one provider's limit already
+  moves Friday to the next best model automatically. Other options: wait
+  for the reset (midnight Pacific time for Gemini), add a lighter model
+  (e.g. a Flash-Lite variant, with more generous free limits) in Settings
+  → Keys & Connect, or add a billing account for much higher limits.
 - On Linux, true window transparency requires a compositor (GNOME/KDE have
   one by default; lightweight WMs may need `picom`).
 - To run automatically at login, add it to your OS's startup apps.
 - To turn this into a double-clickable app (no terminal needed), package it
   with [PyInstaller](https://pyinstaller.org/): `pyinstaller --onefile
-  --windowed agent_overlay.py`. Just make sure the `.env` file ships
-  alongside the built executable (same folder), since that's where the key
-  is read from.
+  --windowed agent_overlay.py`. Keys and models live in Settings (stored
+  encrypted under `~/.friday/`), so nothing extra needs to ship with it.
 - On Windows, `pyttsx3` pulls in `pywin32` automatically to talk to SAPI5 —
   if speech doesn't work, try `pip install --upgrade pywin32 pyttsx3`.
 - **Microphone permissions**: on first run, Windows/macOS may prompt you

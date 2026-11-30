@@ -41,7 +41,7 @@ class LiveChatTests(unittest.TestCase):
         self.assertIn("User: Earlier question", context)
         self.assertIn("Friday: Earlier answer", context)
         self.assertIn("brief.pdf", context)
-        self.assertIn("names only", context)
+        self.assertIn("[attached files: brief.pdf]", context)
         self.assertNotIn("Current question", context)
 
     def test_history_context_is_bounded(self):
@@ -75,7 +75,7 @@ class LiveChatTests(unittest.TestCase):
         self.assertIn("User: Build a small dashboard", brief)
         self.assertIn("Friday: We agreed on a simple layout.", brief)
         self.assertIn("requirements.md", brief)
-        self.assertIn("file contents not transferred", brief)
+        self.assertIn("[attached files: requirements.md]", brief)
         self.assertIn("Unsent user draft: Add a dark theme", brief)
 
     def test_handoff_transcript_is_bounded_and_empty_context_rejected(self):

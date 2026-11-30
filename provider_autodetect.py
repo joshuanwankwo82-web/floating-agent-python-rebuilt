@@ -381,18 +381,25 @@ def chat_payload(api_style, model, system_prompt, user_prompt,
     explicitly asked for one -- see act_script's credit-gate comment
     for why that's load-bearing. `system_prompt` may be empty (Act
     Script's call_model always sends one; a bare check ping may not)."""
+    import chat_media
+
+    media_prompt = user_prompt
     user_prompt = user_prompt or " "
     if api_style == ANTHROPIC_API_STYLE:
+        content = (chat_media.anthropic_user_content(media_prompt)
+                   if chat_media.has_media(media_prompt) else user_prompt)
         body = {"model": model,
                 "max_tokens": max_tokens or ANTHROPIC_MAX_TOKENS_DEFAULT,
-                "messages": [{"role": "user", "content": user_prompt}]}
+                "messages": [{"role": "user", "content": content}]}
         if system_prompt:
             body["system"] = system_prompt
         return body
     messages = []
     if system_prompt:
         messages.append({"role": "system", "content": system_prompt})
-    messages.append({"role": "user", "content": user_prompt})
+    messages.append({"role": "user", "content": (
+        chat_media.openai_user_content(media_prompt)
+        if chat_media.has_media(media_prompt) else user_prompt)})
     body = {"model": model, "messages": messages}
     if max_tokens is not None:
         body["max_tokens"] = max_tokens

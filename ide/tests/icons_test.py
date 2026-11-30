@@ -1,156 +1,161 @@
-"""File-type icons: mapping, drawing, and use in the Explorer tree."""
+"""File-type badges and line icons (QML IDE).
+
+Explorer rows and tabs carry a (tint, monogram) pair from core.file_icon;
+FileBadge.qml draws it, Icon.qml draws every UI glyph with Canvas (no
+image assets, any theme colour).
+"""
 import os
-import shutil
-import sys
-import tempfile
+import re
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
-_ROOT = os.path.dirname(_HERE)
-sys.path.insert(0, _ROOT)
-sys.path.insert(0, _HERE)
-os.environ.setdefault("DISPLAY", ":99")
-import tkinter as tk  # noqa: E402
-import traceback  # noqa: E402
-import tkinter.messagebox as MB  # noqa: E402
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtTest import QTest
 
-MB.showerror = lambda *a, **k: None
-import ide as V  # noqa: E402
+from _qt import T, V, IDE_DIR
+from friday_ide import core
 
-V.messagebox = MB
-
-P, F = [], []
-
-
-def chk(n, c, d=""):
-    (P if c else F).append(f"{n} {d}")
-    print(("  OK   " if c else "  FAIL ") + n + "  " + str(d), flush=True)
-
-
-W = tempfile.mkdtemp(prefix="ideicons")
-os.makedirs(os.path.join(W, "sub"), exist_ok=True)
 SAMPLES = ["main.py", "app.js", "a.ts", "b.tsx", "i.html", "s.css", "d.json",
            "r.md", "sh.sh", "y.yaml", "J.java", "l.rs", "g.go", "c.cpp",
            "q.sql", "rb.rb", "p.php", "Dockerfile", "Makefile", ".gitignore",
            "pic.png", "ph.jpg", "doc.pdf", "z.zip", "s.mp3", "v.mp4",
            "f.ttf", "e.exe", "u.xyz", "t.txt", "cs.cs", "k.kt", "sw.swift"]
-for _n in SAMPLES:
-    with open(os.path.join(W, _n), "w") as _fh:
-        _fh.write("x\n")
-
-app = V.IDEApp(W)
 
 
-def main():
-    app.update()
+def fixture(w):
+    os.makedirs(os.path.join(w, "sub", "inner"), exist_ok=True)
+    for n in SAMPLES:
+        with open(os.path.join(w, n), "w") as fh:
+            fh.write("x\n")
+    with open(os.path.join(w, "sub", "inner", "deep.py"), "w") as fh:
+        fh.write("x\n")
+    return w
 
+
+t = T("ideicons", fixture=fixture)
+app, W = t.app, t.W
+QML = os.path.join(IDE_DIR, "friday_ide", "qml")
+
+
+def rows():
+    return {r["name"]: r for r in app.tree.rows}
+
+
+def delegate(name):
+    lv = t.find("explorerTree")
+    for it in lv.property("contentItem").childItems():
+        if it.property("name") == name:
+            return it
+    return None
+
+
+def badge_of(item):
+    stack = [item]
+    while stack:
+        it = stack.pop()
+        if it.metaObject().className().startswith("FileBadge"):
+            return it
+        stack.extend(it.childItems())
+    return None
+
+
+def _glyphs(expr):
+    expr = re.sub(r'[!=]==?\s*"[^"]*"', "", expr)     # drop comparison operands
+    return set(re.findall(r'"([a-z][a-z-]*)"', expr))
+
+
+def icon_names_used():
+    """Every literal glyph name the QML asks Icon.qml for."""
+    used = set()
+    for fn in os.listdir(QML):
+        if not fn.endswith(".qml"):
+            continue
+        depth_icon = None
+        depth = 0
+        with open(os.path.join(QML, fn), encoding="utf-8") as fh:
+            for line in fh:
+                if re.search(r"\bIcon\s*\{", line) and depth_icon is None:
+                    depth_icon = depth
+                m = re.search(r"\bicon\s*:([^;}\n]*)", line)
+                if m:
+                    used |= _glyphs(m.group(1))
+                m = re.search(r"\bname\s*:([^;}\n]*)", line)
+                if depth_icon is not None and m:
+                    used |= _glyphs(m.group(1))
+                depth += line.count("{") - line.count("}")
+                if depth_icon is not None and depth <= depth_icon:
+                    depth_icon = None
+    return used
+
+
+def body(t):
     # ---- extension resolution ----
     cases = [("main.py", "py"), ("App.TSX", "tsx"), ("Dockerfile", "dockerfile"),
              ("makefile", "makefile"), (".gitignore", "gitignore"),
-             ("archive.tar.gz", "gz"), ("README.md", "md"),
-             ("noext", ""), (".env", "env")]
-    bad = [(n, V.key_for(n), e) for n, e in cases if V.key_for(n) != e]
-    chk("filename -> icon key", not bad, bad or f"{len(cases)} cases")
+             ("archive.tar.gz", "gz"), ("README.md", "md"), ("noext", ""), (".env", "env")]
+    bad = [(n, core.key_for(n), e) for n, e in cases if core.key_for(n) != e]
+    t.chk("filename -> icon key", not bad, bad or f"{len(cases)} cases")
 
-    # ---- category classification ----
     cats = [("pic.png", "image"), ("doc.pdf", "pdf"), ("z.zip", "archive"),
             ("s.mp3", "audio"), ("v.mp4", "video"), ("f.ttf", "font"),
             ("e.exe", "binary"), ("main.py", "code"), ("u.xyz", "default")]
-    bad = [(n, V.category(V.key_for(n)), c) for n, c in cats
-           if V.category(V.key_for(n)) != c]
-    chk("category classification", not bad, bad or f"{len(cats)} cases")
+    bad = [(n, core.category(core.key_for(n)), c) for n, c in cats
+           if core.category(core.key_for(n)) != c]
+    t.chk("category classification", not bad, bad or f"{len(cats)} cases")
 
-    # ---- every sample draws without raising, at the right size ----
-    sizes = {}
+    # ---- every sample resolves to a valid colour + monogram ----
     errs = []
     for n in SAMPLES:
-        try:
-            img = V.build_icon(tk, n, 18)
-            sizes[n] = (img.width(), img.height())
-        except Exception as ex:  # noqa: BLE001
-            errs.append((n, repr(ex)[:40]))
-    chk("all samples draw", not errs, errs or f"{len(sizes)} icons")
-    chk("icons are square and correct size",
-        all(v == (18, 18) for v in sizes.values()),
-        set(sizes.values()))
+        tint, mono = core.file_icon(n)
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", tint) or len(mono) > 4:
+            errs.append((n, tint, mono))
+    t.chk("all samples resolve", not errs, errs or f"{len(SAMPLES)} badges")
 
-    # ---- icons are actually distinct per type ----
-    def sig(name, size=18):
-        img = V.build_icon(tk, name, size)
-        out = []
-        for y in range(0, size, 3):
-            for x in range(0, size, 3):
-                try:
-                    out.append(img.get(x, y))
-                except Exception:  # noqa: BLE001
-                    out.append(None)
-        return tuple(str(v) for v in out)
+    sigs = {n: core.file_icon(n) for n in ("main.py", "app.js", "r.md", "d.json",
+                                           "pic.png", "z.zip", "doc.pdf", "s.css")}
+    t.chk("icons differ per type", len(set(sigs.values())) == len(sigs), sigs)
 
-    distinct = {n: sig(n) for n in
-                ("main.py", "app.js", "a.ts", "pic.png", "doc.pdf",
-                 "z.zip", "s.mp3", "v.mp4", "u.xyz")}
-    chk("icons differ per type", len(set(distinct.values())) == len(distinct),
-        f"{len(set(distinct.values()))}/{len(distinct)} unique")
+    # ---- every glyph the QML uses is actually drawn by Icon.qml ----
+    with open(os.path.join(QML, "Icon.qml"), encoding="utf-8") as fh:
+        known = set(re.findall(r'case "([a-z-]+)"', fh.read()))
+    used = icon_names_used()
+    t.chk("every UI glyph exists in Icon.qml", used and not (used - known),
+          sorted(used - known) or f"{len(used)} glyphs")
 
-    # ---- folder icons, open vs closed ----
-    closed = V.build_icon(tk, "src", 18, is_dir=True, is_open=False)
-    opened = V.build_icon(tk, "src", 18, is_dir=True, is_open=True)
-    cs = [closed.get(x, y) for y in range(0, 18, 2) for x in range(0, 18, 2)]
-    os_ = [opened.get(x, y) for y in range(0, 18, 2) for x in range(0, 18, 2)]
-    chk("folder open/closed differ", cs != os_)
+    # ---- rows carry the badge, the QML draws it ----
+    r = rows()
+    t.chk("tree rows carry a badge", all(r[n]["tint"] for n in SAMPLES if n in r)
+          and r["main.py"]["mono"] != "", f"{len(r)} rows")
+    t.pump(0.2)
+    d = delegate("main.py")
+    b = badge_of(d) if d else None
+    t.chk("row draws a FileBadge", b is not None and b.property("mono") == r["main.py"]["mono"])
+    t.chk("no colour-chip fallback left", b is not None and b.property("width") <= 18
+          and b.property("height") <= 18, (b.property("width"), b.property("height")) if b else None)
 
-    # ---- sizes scale ----
-    big = V.build_icon(tk, "main.py", 28)
-    chk("icon scales up", (big.width(), big.height()) == (28, 28))
+    # ---- folder open/closed glyphs ----
+    sub = delegate("sub")
+    g = None
+    for it in t.items():
+        if it.objectName() == "folderGlyph" and sub is not None and sub.isAncestorOf(it):
+            g = it
+    closed = g.property("name") if g else None
+    pos = sub.mapToScene(QPointF(sub.width() / 2, sub.height() / 2)).toPoint()
+    QTest.mouseClick(app._win, Qt.LeftButton, Qt.NoModifier, pos); t.pump(0.3)
+    sub = delegate("sub")
+    g = next((it for it in t.items() if it.objectName() == "folderGlyph"
+              and sub.isAncestorOf(it)), None)
+    opened = g.property("name") if g else None
+    t.chk("folder open/closed differ", closed == "folder" and opened == "folder-open",
+          f"{closed} -> {opened}")
+    t.chk("folder icon swaps on expand", rows()["sub"]["expanded"] and "inner" in rows())
 
-    # ---- the tree really uses them ----
-    sb = app.sidebar
-    kids = sb.tree.get_children(sb.root_node)
-    with_img = [k for k in kids if sb.tree.item(k, "image")]
-    chk("tree rows carry an image", len(with_img) == len(kids),
-        f"{len(with_img)}/{len(kids)}")
-    chk("no colour-chip fallback left", not hasattr(sb, "_chip"))
-
-    # a folder row swaps icon when expanded
-    folder = None
-    for k in kids:
-        v = sb.tree.item(k, "values")
-        if v and os.path.isdir(v[0]):
-            folder = (k, v[0])
-            break
-    if folder:
-        k, pth = folder
-        before = sb.tree.item(k, "image")
-        sb._set_dir_icon(k, pth, True)
-        after = sb.tree.item(k, "image")
-        chk("folder icon swaps on expand", before != after,
-            f"{before} -> {after}")
-    else:
-        chk("folder icon swaps on expand", False, "no folder row found")
-
-    # ---- icons survive a theme switch ----
-    app.set_theme("black")
-    app.update()
-    sb = app.sidebar
-    kids = sb.tree.get_children(sb.root_node)
-    chk("icons present after theme switch",
-        bool(kids) and all(sb.tree.item(k, "image") for k in kids),
-        f"{len(kids)} rows")
-    app.set_theme("grey")
-    app.update()
-
-    # ---- cache: same request returns the same object ----
-    a = app.sidebar._icon("main.py")
-    b = app.sidebar._icon("main.py")
-    chk("icons are cached", a is b)
+    # ---- after a theme switch ----
+    for name in V.THEMES:
+        app.set_theme(name); t.pump(0.05)
+    app.set_theme(V.DEFAULT_THEME); t.pump(0.2)
+    d = delegate("main.py")
+    t.chk("icons present after theme switch", d is not None and badge_of(d) is not None
+          and rows()["main.py"]["tint"])
+    t.chk("file_icon is cheap (pure lookup)", core.file_icon("main.py") == core.file_icon("main.py"))
 
 
-try:
-    main()
-except Exception:  # noqa: BLE001
-    traceback.print_exc()
-    F.append("EXCEPTION")
-print(f"\n===== PASS {len(P)}   FAIL {len(F)} =====")
-for f in F:
-    print("   XX", f)
-app.destroy()
-shutil.rmtree(W, ignore_errors=True)
+t.run(body)

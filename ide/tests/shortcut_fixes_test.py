@@ -1,146 +1,95 @@
-import os
-import shutil
-import sys
-import tempfile
+"""Shortcut + dialog fixes (QML IDE): chords, undo/redo without double
+firing, replace edge cases and the Quick Open toggle -- all through real
+key events on the window."""
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
-_ROOT = os.path.dirname(_HERE)
-sys.path.insert(0, _ROOT)
-sys.path.insert(0, _HERE)
-os.environ.setdefault("DISPLAY", ":99")
-import time
-import traceback
-import tkinter.messagebox as MB
-MB.showerror = lambda *a, **k: None
-MB.showinfo = lambda *a, **k: None
-MB.askyesno = lambda *a, **k: True
-MB.askokcancel = lambda *a, **k: True
-import tkinter.filedialog as FD
-import ide as V
-V.IDEApp.open_url = lambda self, u: None
-from _fixtures import make_code_workspace
+from _qt import T, V
 
-W = make_code_workspace(tempfile.mkdtemp(prefix="ideshort"))
-P = []
-F = []
-
-def chk(n, c, d=""):
-    (P if c else F).append(f"{n} {d}")
-    print(("  OK   " if c else "  FAIL ") + n + "  " + str(d), flush=True)
-
-app = V.IDEApp(W)
-opened = []
-FD.askdirectory = lambda **k: opened.append(k) or W
-FD.askopenfilename = lambda **k: f"{W}/src/main.py"
+t = T("ideshort")
+app, W = t.app, t.W
 
 
-def main():
-    t = app.editor.text
-    app.open_file(f"{W}/notes.txt")
-    app.update()
+def key(k, mod=Qt.NoModifier, wait=0.15):
+    QTest.keyClick(app._win, k, mod); t.pump(wait)
 
-    # ---- Ctrl+K Ctrl+O chord (File > Open Folder... accelerator) ----
-    t.focus_force()
-    app.update()
-    t.event_generate("<Control-k>")
-    app.update()
-    t.event_generate("<Control-o>")
-    app.update()
-    chk("Ctrl+K Ctrl+O opens folder dialog", len(opened) == 1,
-        f"fired {len(opened)}x")
-    t.event_generate("<Control-o>")
-    app.update()
-    chk("plain Ctrl+O afterwards untouched", len(opened) == 1)
 
-    # ---- Ctrl+Y redo (menu advertises it; Tk default is Ctrl+Shift+Z) ----
-    t.delete("1.0", "end")
-    t.insert("1.0", "seed line\n")
-    try:
-        t.edit_separator()
-    except Exception:
-        pass
-    t.focus_force()
-    t.event_generate("<Control-z>")
-    app.update()
-    chk("Ctrl+Z undoes", "seed line" not in t.get("1.0", "end-1c"))
-    t.event_generate("<Control-y>")
-    app.update()
-    chk("Ctrl+Y redoes", "seed line" in t.get("1.0", "end-1c"),
-        repr(t.get("1.0", "end-1c")))
-    t.event_generate("<Control-z>")
-    app.update()
-    t.event_generate("<Control-Shift-z>")
-    app.update()
-    chk("Ctrl+Shift+Z redoes too", "seed line" in t.get("1.0", "end-1c"))
-    chk("exactly one redo each (no double-fire)",
-        t.get("1.0", "end-1c").count("seed line") == 1)
-    t.edit_reset()
+def asked_kinds():
+    return [k for k, _ in t.asked]
 
-    # ---- Replace button with an empty/never-run query must not crash ----
-    app.show_find(True)
-    app.update()
-    app.editor.fe.delete(0, "end")
-    app.update()
-    crashed = None
-    try:
-        app.editor.replace_one()
-    except Exception as e:
-        crashed = e
-    chk("Replace click with empty query is a safe no-op", crashed is None,
-        repr(crashed) if crashed else "")
 
-    # ---- and it still really replaces ----
+def body(t):
+    app._win.requestActivate(); t.pump(0.3)
+    t.answers(None, None, None)              # dialogs answered "cancel"
+    key(Qt.Key_K, Qt.ControlModifier); key(Qt.Key_O, Qt.ControlModifier)
+    t.chk("Ctrl+K Ctrl+O opens folder dialog", asked_kinds()[-1:] == ["openFolder"], asked_kinds())
+    key(Qt.Key_O, Qt.ControlModifier)
+    t.chk("plain Ctrl+O afterwards untouched", asked_kinds()[-1:] == ["openFile"], asked_kinds())
+
+    # ---- undo / redo inside the editor ----
+    app.open_file(f"{W}/notes.txt"); t.pump()
+    app.focus_editor(); t.pump(0.2)
+    app.set_cursor("start")
+    for ch in "abc":
+        QTest.keyClick(app._win, ch)
+    t.pump(0.3)
+    start = t.text()
+    t.chk("typing reaches the editor", start.startswith("abc"), repr(start[:10]))
+    key(Qt.Key_Z, Qt.ControlModifier, 0.3)
+    undone = t.text()
+    t.chk("Ctrl+Z undoes", not undone.startswith("abc"), repr(undone[:10]))
+    key(Qt.Key_Y, Qt.ControlModifier, 0.3)
+    t.chk("Ctrl+Y redoes", t.text() == start, repr(t.text()[:10]))
+    key(Qt.Key_Z, Qt.ControlModifier, 0.3)
+    key(Qt.Key_Z, Qt.ControlModifier | Qt.ShiftModifier, 0.3)
+    t.chk("Ctrl+Shift+Z redoes too", t.text() == start, repr(t.text()[:10]))
+    # double-fire probe: two separate typed chunks; one Ctrl+Z, then one redo
+    # must step exactly one chunk each (a doubled shortcut would skip one).
+    app.set_cursor("end")
+    QTest.keyClick(app._win, "X"); t.pump(0.6)
+    QTest.keyClick(app._win, Qt.Key_Return); t.pump(0.6)
+    QTest.keyClick(app._win, "Y"); t.pump(0.4)
+    two = t.text()
+    key(Qt.Key_Z, Qt.ControlModifier, 0.3)
+    one = t.text()
+    key(Qt.Key_Y, Qt.ControlModifier, 0.3)
+    t.chk("exactly one redo each (no double-fire)", one == two[:-1] and t.text() == two,
+          (repr(one[-4:]), repr(t.text()[-4:])))
+    app.current_buffer()["modified"] = False
+
+    # ---- replace edge cases ----
     with open(f"{W}/rep.txt", "w") as fh:
-        fh.write("alpha beta alpha\n")
-    app.open_file(f"{W}/rep.txt")
-    app.update()
-    app.editor.fe.insert(0, "alpha")
-    app.editor.re.delete(0, "end")
-    app.editor.re.insert(0, "omega")
-    app.editor.do_find()
-    app.update()
-    app.editor.replace_one()
-    app.update()
-    chk("replace_one replaces the first match",
-        "omega beta alpha" in app.editor.text.get("1.0", "end-1c"))
-    app.editor.hide_find()
-    app.update()
+        fh.write("one two one\n")
+    app.open_file(f"{W}/rep.txt"); t.pump()
+    app.show_find(True); app.find_update("")
+    app.replace_one("Z"); app.replace_all_in_editor("Z"); t.pump()
+    t.chk("Replace click with empty query is a safe no-op", t.text() == "one two one\n")
+    app.find_update("one")
+    app.replace_one("1"); t.pump()
+    t.chk("replace_one replaces the first match", t.text() == "1 two one\n", repr(t.text()))
+    app.hide_find()
+    app.current_buffer()["modified"] = False
 
-    # ---- Quick Open: toggle + no permanent latch after a rebuild ----
-    app.quick_open("")
-    app.update()
-    chk("Quick Open opens", app.quickopen_open)
-    app.quick_open("")
-    app.update()
-    chk("second invocation toggles it shut", not app.quickopen_open)
-    app.quick_open("")
-    app.update()
-    app.cycle_theme()          # full widget-tree rebuild with palette up
-    app.update_idletasks()
-    time.sleep(0.25)
-    app.update()
-    chk("rebuild with palette up clears the flag", not app.quickopen_open)
-    fired = []
-    orig = app.new_file
-    app.new_file = lambda *a, **k: fired.append(1)
-    try:
-        t2 = app.editor.text
-        t2.focus_force()
-        app.update()
-        t2.event_generate("<Control-n>")
-        app.update()
-        chk("shortcuts survived theme rebuild", len(fired) == 1)
-    finally:
-        app.new_file = orig
+    # ---- Quick Open toggle ----
+    key(Qt.Key_P, Qt.ControlModifier, 0.3)
+    t.chk("Quick Open opens", app._st["quickOpen"] is True)
+    key(Qt.Key_P, Qt.ControlModifier, 0.3)
+    t.chk("second invocation toggles it shut", app._st["quickOpen"] is False)
+    key(Qt.Key_P, Qt.ControlModifier, 0.3)
+    for name in V.THEMES:
+        app.set_theme(name); t.pump(0.05)
+    app.set_theme(V.DEFAULT_THEME); t.pump(0.2)
+    qf = t.find("quickField")
+    t.chk("palette flag stays in sync with the popup across a theme switch",
+          app._st["quickOpen"] is True and qf is not None and qf.isVisible())
+    key(Qt.Key_P, Qt.ControlModifier | Qt.ShiftModifier, 0.3)
+    t.chk("Ctrl+Shift+P switches the open palette to commands",
+          app._st["quickOpen"] and t.find("quickField").property("text") == ">")
+    key(Qt.Key_Escape, wait=0.3)
+    t.chk("Escape closes it and clears the flag", app._st["quickOpen"] is False)
+    key(Qt.Key_P, Qt.ControlModifier, 0.3)
+    t.chk("shortcuts survived theme rebuild", app._st["quickOpen"] is True)
+    key(Qt.Key_Escape, wait=0.3)
 
 
-try:
-    main()
-except Exception:
-    traceback.print_exc()
-    F.append("EXCEPTION")
-print(f"\n===== PASS {len(P)}   FAIL {len(F)} =====")
-for f in F:
-    print("   XX", f)
-app.destroy()
-shutil.rmtree(W, ignore_errors=True)
+t.run(body)

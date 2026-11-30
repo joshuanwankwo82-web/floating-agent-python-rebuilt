@@ -1,4 +1,4 @@
-"""Standalone launch: python -m settings_panel [profile]"""
+"""Standalone launch: python -m settings_panel [permissions|keys]   (opens on Profile by default)"""
 import os
 import sys
 
@@ -10,7 +10,7 @@ def main():
     from settings_panel import create_window
 
     app = QApplication.instance() or QApplication(sys.argv)
-    page = "profile" if "profile" in sys.argv[1:] else "keys"
+    page = next((a for a in sys.argv[1:] if a in ("permissions", "keys")), "profile")
     engine, backend, window = create_window(page)
     window.finished.connect(app.quit)
     sys.exit(app.exec())

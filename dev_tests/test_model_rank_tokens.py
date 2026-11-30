@@ -408,11 +408,44 @@ class CallSiteTests(unittest.TestCase):
         backend.render(req, Path(tempfile.mkdtemp()))
         self.assertEqual(token_meter.model_total("api.openai.com|gpt-image-1"), 4190)
 
-    def test_overlay_helper_counts_sdk_replies(self):
+    def test_every_harness_model_reply_is_counted(self):
+        """Follow-up 33: chat, IDE and Act Script calls all go through
+        harness.adapters, which meters each reply (provider usage when
+        sent, else an estimate)."""
+        from harness import adapters, loop
+        import requests
+
+        class Resp:
+            status_code = 200
+            headers = {}
+
+            def __init__(self, body):
+                self.body = body
+
+            def json(self):
+                return self.body
+        replies = {
+            "gemini": {"candidates": [{"content": {"parts": [{"text": "hi"}]}}],
+                       "usageMetadata": {"promptTokenCount": 30, "candidatesTokenCount": 5}},
+            "groq": {"choices": [{"message": {"content": "hi"}}],
+                     "usage": {"prompt_tokens": 20, "completion_tokens": 4}},
+        }
+        original = requests.post
+        try:
+            for kind, host, total in (("gemini", "generativelanguage.googleapis.com", 35),
+                                      ("groq", "api.groq.com", 24)):
+                requests.post = lambda *a, _b=replies[kind], **k: Resp(_b)
+                e = {"id": kind, "check_kind": kind, "api_key": "k", "model": "m-" + kind}
+                adapters.for_entry(e).complete("sys", loop.History("hello"), [])
+                self.assertEqual(token_meter.model_total(f"{host}|m-{kind}"), total)
+            requests.post = lambda *a, **k: Resp({"choices": [{"message": {"content": "ok"}}]})
+            e = {"id": "x", "check_kind": "mistral", "api_key": "k", "model": "m-x"}
+            adapters.for_entry(e).complete("a fairly long system prompt " * 10,
+                                           loop.History("hello"), [])
+            self.assertGreater(token_meter.model_total("api.mistral.ai|m-x"), 0)
+        finally:
+            requests.post = original
         src = (ROOT / "agent_overlay.py").read_text(encoding="utf-8")
-        # Gemini, Groq and Mistral replies in the chat worker all go through it.
-        for host in ("generativelanguage.googleapis.com", "api.groq.com", "api.mistral.ai"):
-            self.assertIn(f'_meter_reply("{host}"', src)
         self.assertIn("app.aboutToQuit.connect(token_meter.flush)", src)
 
 

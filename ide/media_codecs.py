@@ -1,24 +1,14 @@
-"""Friday IDE's pure-Python media decoders -- split out of ide.py purely
-to keep that file a manageable size, with zero change in behavior.
-ide.py still re-exports every name below (decode_bmp/decode_tga/
-decode_jpeg/load_image/the pdf_* functions/DecodeError/IMAGE_EXTS/
-_TEMP_DIRS/...) by its original name, so nothing outside this pair of
-files needed to change.
+"""Friday IDE's pure-Python media helpers (no GUI toolkit imports).
 
-Tk 8.6 (the only GUI toolkit this project depends on -- see ide.py's own
-module docstring on staying stdlib-only) can only natively decode PNG/
-GIF/PPM image data. Everything else the Explorer/editor can preview
-(BMP, TGA, JPEG, and PDF pages) is decoded by hand, right here, in pure
-Python with no third-party imaging library required -- Pillow (and a
-handful of external command-line converters/PDF renderers) are used
-*if* they happen to already be installed, strictly as a quality/speed
-upgrade, never as a hard requirement. See load_image()'s own docstring
-for the exact fallback order.
+Decoders for BMP, TGA and baseline JPEG that need nothing but the standard
+library, plus PDF helpers (page count, metadata, text extraction, optional
+page rendering through an installed renderer). The QML IDE uses Qt's own
+image plugins first and falls back to these (editor_ops.media_fallback_url
+decodes to a temporary PPM that Qt can always read; pdf_show_text opens a
+PDF's extracted text as a read-only tab).
 
-Self-contained on purpose: nothing in this file depends on anything else
-in ide.py (no design-system colors, no widget classes, no app state) --
-just the Python standard library plus whichever bytes it's handed to
-decode.
+Self-contained on purpose: nothing here depends on the IDE's colours,
+widgets or app state -- just the bytes it's handed.
 """
 
 import atexit
@@ -28,11 +18,10 @@ import re
 import shutil
 import struct
 import subprocess
-import tkinter as tk
 import zlib
 
 # ------------------------------------------------------------------ #
-#  Image decoding (pure python; Tk 8.6 only reads PNG/GIF/PPM)        #
+#  Image decoding (pure python, no third-party imaging library)      #
 # ------------------------------------------------------------------ #
 
 
@@ -726,79 +715,14 @@ atexit.register(_cleanup_temp_dirs)
 
 
 IMAGE_EXTS = {
-    # decoded natively by Tk
+    # decoded natively by Qt's image plugins
     "png", "gif", "ppm", "pgm", "pbm", "pnm",
     # decoded by the pure-python decoders above
     "jpg", "jpeg", "jpe", "jfif", "bmp", "dib", "tga",
-    # handled by Pillow or an external converter when present
+    # handled by Qt plugins (or Pillow) when present
     "webp", "tif", "tiff", "ico", "avif", "heic", "heif", "jp2",
     "psd", "xcf", "exr", "dds", "pcx", "svgz",
 }
-
-
-def _tk_photo_from_rgb(w, h, rgb, master=None):
-    """Tk accepts a raw PPM payload, so no temp file is needed."""
-    return tk.PhotoImage(data=to_ppm(w, h, rgb), master=master)
-
-
-def load_image(path, master=None):
-    """-> (PhotoImage, width, height, note). Raises DecodeError."""
-    ext = path.rsplit(".", 1)[-1].lower() if "." in path else ""
-    # 1. Tk's own decoders (PNG/GIF/PPM family) - fastest path
-    if ext in ("png", "gif", "ppm", "pgm", "pbm", "pnm"):
-        try:
-            img = tk.PhotoImage(file=path, master=master)
-            return img, img.width(), img.height(), ""
-        except Exception:  # noqa: BLE001
-            pass
-    with open(path, "rb") as fh:
-        raw = fh.read()
-    # 2. pure-python decoders - work with no dependencies at all
-    try:
-        if ext in ("bmp", "dib") or raw[:2] == b"BM":
-            w, h, rgb = decode_bmp(raw)
-            return _tk_photo_from_rgb(w, h, rgb, master=master), w, h, "BMP"
-        if ext == "tga":
-            w, h, rgb = decode_tga(raw)
-            return _tk_photo_from_rgb(w, h, rgb, master=master), w, h, "TGA"
-        if ext in ("jpg", "jpeg", "jpe", "jfif") or raw[:2] == b"\xff\xd8":
-            w, h, rgb = decode_jpeg(raw)
-            note = ""
-            hdr = _jpeg_size(raw)
-            if hdr and hdr[0] > w:
-                note = f"1/8 preview of {hdr[0]}x{hdr[1]}"
-            return _tk_photo_from_rgb(w, h, rgb, master=master), w, h, note
-    except DecodeError as ex:
-        first_error = str(ex)
-    except Exception as ex:  # noqa: BLE001
-        first_error = str(ex)
-    else:
-        first_error = ""
-    # 3. Pillow, if the user happens to have it
-    try:
-        from PIL import Image  # noqa: PLC0415
-        im = Image.open(path)
-        im = im.convert("RGB")
-        w, h = im.size
-        return _tk_photo_from_rgb(w, h, im.tobytes(), master=master), w, h, "via Pillow"
-    except ImportError:
-        pass
-    except Exception:  # noqa: BLE001
-        pass
-    # 4. an external converter, if one is installed
-    conv = _image_converter()
-    if conv:
-        import tempfile  # noqa: PLC0415
-        tmp = os.path.join(tempfile.mkdtemp(prefix="idev"), "c.ppm")
-        try:
-            subprocess.run(conv(path, tmp), check=True, timeout=60,
-                           stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL)
-            img = tk.PhotoImage(file=tmp, master=master)
-            return img, img.width(), img.height(), "via converter"
-        except Exception:  # noqa: BLE001
-            pass
-    raise DecodeError(first_error or f".{ext} is not supported")
 
 
 def _jpeg_size(raw):
@@ -820,18 +744,6 @@ def _jpeg_size(raw):
             i += 2 + struct.unpack_from(">H", raw, i + 2)[0]
         except Exception:  # noqa: BLE001
             return None
-    return None
-
-
-def _image_converter():
-    for exe in ("magick", "convert", "gm", "sips"):
-        if shutil.which(exe):
-            if exe == "sips":
-                return lambda src, dst: [
-                    "sips", "-s", "format", "png", src, "--out", dst]
-            if exe == "gm":
-                return lambda src, dst: ["gm", "convert", src, dst]
-            return lambda src, dst, e=exe: [e, src, dst]
     return None
 
 

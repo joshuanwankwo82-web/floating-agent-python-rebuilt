@@ -19,6 +19,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import math
 import re
 import secrets
 import threading
@@ -607,6 +608,64 @@ IDEOGRAM_BASE_URL = "https://api.ideogram.ai"
 DEFAULT_IDEOGRAM_MODEL = "V_3"
 
 
+def _looks_like_svg(data: bytes) -> bool:
+    head = data[:512].lstrip().lower()
+    return head.startswith(b"<svg") or (
+        head.startswith(b"<?xml") and b"<svg" in data[:4096].lower())
+
+
+def _rasterize_svg(data: bytes) -> "Image.Image":
+    """Vector results (Recraft's vector models answer image/svg+xml) become
+    a raster about 1024px on the long side: cairosvg when installed,
+    otherwise Qt's own SVG renderer (PySide6 ships with Friday)."""
+    try:
+        import cairosvg  # type: ignore
+        return Image.open(io.BytesIO(cairosvg.svg2png(bytestring=data,
+                                                      output_width=1024)))
+    except ImportError:
+        pass
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+    from PySide6.QtGui import QImage, QPainter
+    from PySide6.QtSvg import QSvgRenderer
+    renderer = QSvgRenderer(QByteArray(data))
+    if not renderer.isValid():
+        raise ValueError("invalid SVG")
+    size = renderer.defaultSize()
+    w, h = max(1, size.width()), max(1, size.height())
+    scale = 1024 / max(w, h)
+    img = QImage(max(1, int(w * scale)), max(1, int(h * scale)),
+                 QImage.Format.Format_ARGB32)
+    img.fill(0xFFFFFFFF)
+    painter = QPainter(img)
+    renderer.render(painter)
+    painter.end()
+    buf = QBuffer()
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    img.save(buf, "PNG")
+    return Image.open(io.BytesIO(bytes(buf.data())))
+
+
+def _open_image_bytes(image_bytes: bytes, request: ImageRequest) -> "Image.Image":
+    """Raster bytes (png/jpeg/webp) or an SVG document -> an RGB image."""
+    if _looks_like_svg(image_bytes):
+        image = _rasterize_svg(image_bytes)
+    else:
+        image = Image.open(io.BytesIO(image_bytes))
+    image.load()
+    return image.convert("RGB")
+
+
+def _meter_image(backend, payload) -> None:
+    """Count an image reply's reported tokens in Settings → token usage.
+    Providers that report nothing are skipped (never guessed); never raises."""
+    try:
+        import token_meter
+        url = (getattr(backend, "base_url", "") or getattr(backend, "endpoint", "") or "")
+        token_meter.record(token_meter.host_of(url), getattr(backend, "model", ""), payload)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 class _JsonCloudBackend:
     """Shared mechanics for the JSON-in/JSON-out OpenAI-style providers:
     POST, parse an image reference (base64 or URL), persist honestly."""
@@ -639,9 +698,7 @@ class _JsonCloudBackend:
                  thumb_final: Path, started: float, total: int,
                  progress_callback, cancel_event: threading.Event) -> RenderedImage:
         try:
-            image = Image.open(io.BytesIO(image_bytes))
-            image.load()
-            image = image.convert("RGB")
+            image = _open_image_bytes(image_bytes, request)
         except Exception as error:
             raise RenderError(
                 f"{self.name} returned data that is not a readable image."
@@ -694,29 +751,61 @@ class _JsonCloudBackend:
                 progress_callback(done, total)
 
         stage()  # validate
-        body = json.dumps(self.payload(request)).encode("utf-8")
-        http_request = urllib.request.Request(
-            self.endpoint, data=body, method="POST",
-            headers={**self.headers(), "Content-Type": "application/json",
-                     "Accept": "application/json"})
+        payload = self.payload(request)
+        first_payload = dict(payload)
         stage()  # prepare
-        try:
-            with self._urlopen(http_request, timeout=self.timeout) as response:
-                data = response.read()
-        except urllib.error.HTTPError as error:
-            raise RenderError(self._http_error_message(error)) from error
-        except (urllib.error.URLError, TimeoutError, OSError) as error:
-            reason = getattr(error, "reason", error)
-            raise RenderError(
-                f"Couldn't reach {self.name} ({reason}). Check the API base "
-                "URL and your network connection."
-            ) from error
+        retries = 0
+        while True:
+            body = json.dumps({k: v for k, v in payload.items()
+                               if not k.startswith("_")}).encode("utf-8")
+            http_request = urllib.request.Request(
+                self.endpoint, data=body, method="POST",
+                headers={**self.headers(), "Content-Type": "application/json",
+                         "Accept": "application/json"})
+            if cancel_event.is_set():
+                raise RenderCancelled("Render cancelled.")
+            try:
+                with self._urlopen(http_request, timeout=self.timeout) as response:
+                    data = response.read()
+                break
+            except urllib.error.HTTPError as error:
+                message = self._http_error_message(error)
+                retry = (self._retry_payload(request, payload, error.code, message)
+                         if retries < self.max_retries else None)
+                if retry is None:
+                    raise RenderError(message) from error
+                retries += 1
+                payload = retry
+            except (urllib.error.URLError, TimeoutError, OSError) as error:
+                reason = getattr(error, "reason", error)
+                raise RenderError(
+                    f"Couldn't reach {self.name} ({reason}). Check the API base "
+                    "URL and your network connection."
+                ) from error
+        self._remember_success(request, first_payload, payload)
         stage()  # server round-trip
         image_bytes = self._extract_bytes(data)
         stage()  # decode / download
-        return self._persist(image_bytes, request, temp_path, final_path,
-                             thumb_temp, thumb_final, started, total,
-                             progress_callback, cancel_event)
+        result = self._persist(image_bytes, request, temp_path, final_path,
+                               thumb_temp, thumb_final, started, total,
+                               progress_callback, cancel_event)
+        note = self._size_note(first_payload, payload)
+        if note:
+            from dataclasses import replace as _replace
+            result = _replace(result, note=note)
+        return result
+
+    # --- size negotiation hooks (OpenAI-compatible gateways override) ---
+    max_retries = 0
+
+    def _retry_payload(self, request, payload, status, message):
+        return None
+
+    def _remember_success(self, request, first_payload, payload):
+        return None
+
+    def _size_note(self, first_payload, payload) -> str:
+        return ""
 
     def _extract_bytes(self, data: bytes) -> bytes:
         try:
@@ -725,6 +814,7 @@ class _JsonCloudBackend:
             raise RenderError(
                 f"{self.name} returned an unexpected non-JSON response."
             ) from error
+        _meter_image(self, payload)
         encoded = self.extract_image_ref(payload)
         if encoded is None:
             raise RenderError(f"{self.name} answered without an image payload.")
@@ -755,6 +845,41 @@ class _JsonCloudBackend:
             detail = detail or "out of credits/quota with this provider."
         return (f"{self.name} refused the request (HTTP {error.code})"
                 f"{': ' + str(detail).strip() if detail else '.'}")
+
+
+# (endpoint, model) -> {aspect: size that worked}; "" = the model's default
+_OPENAI_SIZE_MEMORY: dict = {}
+_SIZE_PROBLEM = re.compile(r"\bsizes?\b|dimension|resolution|width|height|aspect|"
+                           r"\d{3,4}\s*[x×]\s*\d{3,4}", re.I)
+_SHAPE_SIZES = {
+    "9:16": ("1024x1820", "1024x1792", "1024x1536", "1024x1365", "1024x1280", "720x1280"),
+    "3:4": ("1024x1365", "1024x1280", "1024x1536", "768x1024", "1024x1434"),
+    "16:9": ("1820x1024", "1792x1024", "1536x1024", "1365x1024", "1280x1024", "1280x720"),
+    "4:3": ("1365x1024", "1280x1024", "1536x1024", "1024x768", "1434x1024"),
+    "1:1": ("1024x1024", "512x512", "2048x2048"),
+}
+
+
+def _size_candidates(aspect: str, message: str) -> list[str]:
+    """Sizes worth trying next: any the provider's error lists (closest
+    shape first), then common sizes of the asked shape, then square."""
+    try:
+        a, b = (int(x) for x in aspect.split(":"))
+        want = a / b
+    except Exception:  # noqa: BLE001
+        want = 1.0
+    listed = []
+    for w, h in re.findall(r"(\d{3,4})\s*[x×]\s*(\d{3,4})", message or ""):
+        size = f"{int(w)}x{int(h)}"
+        if size not in listed:
+            listed.append(size)
+    # a rejected size is usually quoted first ("doesn't support 1024x1536");
+    # a list of supported ones follows -- keep both, the caller skips tried.
+    listed.sort(key=lambda s: abs(math.log((int(s.split("x")[0]) / int(s.split("x")[1])) / want)))
+    out = listed + [s for s in _SHAPE_SIZES.get(aspect, ()) if s not in listed][:2]
+    if "1024x1024" not in out:
+        out.append("1024x1024")
+    return out
 
 
 class OpenAIImageBackend(_JsonCloudBackend):
@@ -791,6 +916,11 @@ class OpenAIImageBackend(_JsonCloudBackend):
 
     @classmethod
     def from_entry(cls, entry: dict, urlopen: Callable | None = None) -> "OpenAIImageBackend":
+        if cls is OpenAIImageBackend and _is_openrouter(entry.get("base_url", "")):
+            # OpenRouter has no /images/generations route (that 404'd as
+            # 'No endpoint found for model ...'); its own Image API lives
+            # at /api/v1/images -- see OpenRouterImageBackend.
+            return OpenRouterImageBackend.from_entry(entry, urlopen=urlopen)
         return cls(api_key=entry.get("api_key", ""),
                    base_url=entry.get("base_url", ""),
                    model=entry.get("model", "") or DEFAULT_OPENAI_MODEL,
@@ -798,18 +928,68 @@ class OpenAIImageBackend(_JsonCloudBackend):
                    urlopen=urlopen)
 
     def _size(self, request: ImageRequest) -> str:
-        wide = request.aspect == "16:9"
-        tall = request.aspect == "9:16"
+        known = _OPENAI_SIZE_MEMORY.get((self.endpoint, self.model.lower()), {})
+        if request.aspect in known:
+            return known[request.aspect]
+        wide = request.aspect in ("16:9", "4:3")
+        tall = request.aspect in ("9:16", "3:4")
         if "dall" in self.model.lower():
             return "1792x1024" if wide else "1024x1792" if tall else "1024x1024"
         return "1536x1024" if wide else "1024x1536" if tall else "1024x1024"
 
     def payload(self, request: ImageRequest) -> dict:
-        body = {"model": self.model, "prompt": request.prompt, "n": 1,
-                "size": self._size(request)}
+        body = {"model": self.model, "prompt": request.prompt, "n": 1}
+        size = self._size(request)
+        if size:
+            body["size"] = size
         if "dall" in self.model.lower():
             body["response_format"] = "b64_json"
         return body
+
+    # --- size negotiation ---------------------------------------------
+    # OpenAI-compatible gateways front models with very different size
+    # menus (gpt-image-1: 1024x1536; DALL-E 3: 1024x1792; Recraft, Flux,
+    # Imagen ... their own lists). When the model rejects the size, try
+    # the sizes the error names, then common sizes of the same shape,
+    # then the model's own default -- and remember what worked.
+    max_retries = 5
+
+    def _retry_payload(self, request, payload, status, message):
+        if status not in (400, 404, 415, 422) or not _SIZE_PROBLEM.search(message):
+            return None
+        tried = payload.setdefault("_tried", [])
+        if payload.get("size"):
+            tried.append(payload["size"])
+        elif "default" in tried:
+            return None
+        for size in _size_candidates(request.aspect, message):
+            if size not in tried:
+                nxt = {k: v for k, v in payload.items() if k != "_tried"}
+                nxt["size"] = size
+                nxt["_tried"] = tried
+                return nxt
+        if "default" not in tried:
+            tried.append("default")
+            nxt = {k: v for k, v in payload.items() if k not in ("_tried", "size")}
+            nxt["_tried"] = tried
+            return nxt
+        return None
+
+    def _remember_success(self, request, first_payload, payload):
+        if payload.get("size") != first_payload.get("size"):
+            _OPENAI_SIZE_MEMORY.setdefault((self.endpoint, self.model.lower()), {})[
+                request.aspect] = payload.get("size") or ""
+
+    def _size_note(self, first_payload, payload) -> str:
+        if payload.get("size") == first_payload.get("size"):
+            return ""
+        asked = first_payload.get("size") or ""
+        used = payload.get("size")
+        if used:
+            return (f"{self.model} doesn't offer {asked.replace('x', '×')}, so "
+                    f"Friday used {used.replace('x', '×')}, the closest size it accepts.")
+        return (f"{self.model} doesn't offer {asked.replace('x', '×')}, so Friday "
+                "used the model's default size.")
 
     def headers(self) -> dict:
         return {"Authorization": f"Bearer {self.api_key}"}
@@ -822,6 +1002,104 @@ class OpenAIImageBackend(_JsonCloudBackend):
             if isinstance(items[0].get("url"), str) and items[0]["url"]:
                 return ("url", items[0]["url"])
         return None
+
+
+def _is_openrouter(base_url: str) -> bool:
+    base = (base_url or "").strip()
+    host = urllib.parse.urlparse(base if "://" in base else f"https://{base}")\
+        .netloc.lower()
+    return "openrouter." in host
+
+
+DEFAULT_OPENROUTER_IMAGE_MODEL = "recraft/recraft-v4.1-flash-v2:free"
+
+
+class OpenRouterImageBackend(OpenAIImageBackend):
+    """OpenRouter's dedicated Image API: POST {base}/images with
+    {model, prompt, aspect_ratio}. Image-only models (Recraft, Flux,
+    Seedream, the free ``:free`` ones ...) are ONLY served here -- the
+    OpenAI-style /images/generations path doesn't exist on OpenRouter and
+    answers 404 'No endpoint found for model'. The reply is
+    {data: [{b64_json | url, media_type}]}; b64 is the default when no
+    response_format is sent. Aspect ratio is a normalized field that each
+    provider clamps to what it supports, so there is no pixel-size
+    negotiation; if a model still refuses the aspect field, it is retried
+    once without it (the model's default shape)."""
+
+    name = "OpenRouter Images"
+    description = (
+        "Generates AI images over HTTPS through OpenRouter's Image API with "
+        "the key saved in Friday's encrypted Settings, using that account's "
+        "own credits (models ending in :free cost nothing)."
+    )
+
+    def __init__(self, api_key: str, base_url: str,
+                 model: str = DEFAULT_OPENROUTER_IMAGE_MODEL, entry_name: str = "",
+                 timeout: int = DEFAULT_TIMEOUT, urlopen: Callable | None = None):
+        api_key = (api_key or "").strip()
+        if not api_key:
+            raise ValueError(
+                "The API key field is empty -- paste your OpenRouter key and "
+                "use https://openrouter.ai/api/v1 as the base URL.")
+        base = (base_url or "").strip().rstrip("/")
+        for suffix in ("/images/generations", "/images", "/chat/completions"):
+            if base.endswith(suffix):
+                base = base[: -len(suffix)]
+        if "/v1" not in base:
+            base = "https://openrouter.ai/api/v1"
+        self.api_key = api_key
+        self.model = (model or "").strip() or DEFAULT_OPENROUTER_IMAGE_MODEL
+        self.entry_name = entry_name or self.model
+        self.endpoint = f"{base}/images"
+        self.timeout = int(timeout)
+        self._urlopen = urlopen or urllib.request.urlopen
+        self.badge = f"cloud · {self.model}"
+
+    @classmethod
+    def from_entry(cls, entry: dict, urlopen: Callable | None = None) -> "OpenRouterImageBackend":
+        return cls(api_key=entry.get("api_key", ""),
+                   base_url=entry.get("base_url", ""),
+                   model=entry.get("model", "") or DEFAULT_OPENROUTER_IMAGE_MODEL,
+                   entry_name=entry.get("name", "") or entry.get("model", ""),
+                   urlopen=urlopen)
+
+    def payload(self, request: ImageRequest) -> dict:
+        body = {"model": self.model, "prompt": request.prompt}
+        if request.aspect in _SHAPE_SIZES:
+            body["aspect_ratio"] = request.aspect
+        return body
+
+    max_retries = 1
+
+    def _retry_payload(self, request, payload, status, message):
+        if status not in (400, 422) or "aspect_ratio" not in payload:
+            return None
+        if not re.search(r"aspect|ratio|size|dimension|resolution|parameter",
+                         message or "", re.I):
+            return None
+        nxt = {k: v for k, v in payload.items() if k != "aspect_ratio"}
+        nxt["_tried"] = ["aspect"]
+        return nxt
+
+    def _remember_success(self, request, first_payload, payload):
+        return None
+
+    def _size_note(self, first_payload, payload) -> str:
+        if "aspect_ratio" in first_payload and "aspect_ratio" not in payload:
+            return (f"{self.model} doesn't accept a {first_payload['aspect_ratio']} "
+                    "aspect ratio, so Friday used the model's default shape.")
+        return ""
+
+    def headers(self) -> dict:
+        return {"Authorization": f"Bearer {self.api_key}",
+                "X-Title": "Friday"}
+
+    def extract_image_ref(self, payload: dict):
+        if isinstance(payload, dict) and payload.get("error") and not payload.get("data"):
+            err = payload.get("error")
+            msg = err.get("message") if isinstance(err, dict) else str(err)
+            raise RenderError(f"{self.name} reported an error: {msg}")
+        return super().extract_image_ref(payload)
 
 
 class IdeogramImageBackend(_JsonCloudBackend):

@@ -1,37 +1,18 @@
-"""Design system: tokens, palette integrity, contrast, and motion."""
+"""Design system (QML IDE): palette integrity, readability, colour maths,
+window chrome and that the UI stays usable through every switch."""
 import os
-import shutil
-import sys
-import tempfile
+import re
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
-_ROOT = os.path.dirname(_HERE)
-sys.path.insert(0, _ROOT)
-sys.path.insert(0, _HERE)
-os.environ.setdefault("DISPLAY", ":99")
-import time  # noqa: E402
-import traceback  # noqa: E402
-import tkinter as tk  # noqa: E402
-import tkinter.messagebox as MB  # noqa: E402
-import customtkinter as ctk  # noqa: E402
+from _qt import T, V, IDE_DIR
+from friday_ide import core
 
-MB.showerror = lambda *a, **k: None
-import ide as V  # noqa: E402
-
-V.messagebox = MB
-from _fixtures import make_fs_workspace  # noqa: E402
-
-W = make_fs_workspace(tempfile.mkdtemp(prefix="idedesign"))
-P, F = [], []
-
-
-def chk(n, c, d=""):
-    (P if c else F).append(f"{n} {d}")
-    print(("  OK   " if c else "  FAIL ") + n + "  " + str(d), flush=True)
+t = T("idedesign")
+app, W = t.app, t.W
+QML = os.path.join(IDE_DIR, "friday_ide", "qml")
 
 
 def lum(hexcol):
-    r, g, b = V._rgb(hexcol)
+    r, g, b = core._rgb(hexcol)
 
     def ch(v):
         v /= 255.0
@@ -45,189 +26,94 @@ def contrast(a, b):
     return (hi + 0.05) / (lo + 0.05)
 
 
-app = V.IDEApp(W)
+def sidebar():
+    return next((it for it in t.items()
+                 if it.metaObject().className().startswith("SideBar")), None)
 
 
-def main():
-    app.update()
-
-    # ---------------- tokens ----------------
-    chk("spacing scale is monotonic",
-        V.sp("xs") <= V.sp("sm") <= V.sp("md") <= V.sp("lg") <= V.sp("xl"),
-        [V.sp(k) for k in ("xs", "sm", "md", "lg", "xl")])
-    chk("type scale is ordered",
-        V.ts(-1)[0] < V.ts(0)[0] < V.ts(1)[0],
-        [V.ts(i)[0] for i in (-1, 0, 1)])
-    chk("heading weight is bold", V.ts(1, bold=True)[1] == "bold")
-
+def body(t):
     # ---------------- palette integrity ----------------
     keys = {name: set(pal) for name, pal in V.THEMES.items()}
-    base = keys["grey"]
-    missing = {n: sorted(base - k) for n, k in keys.items() if base - k}
-    chk("all themes define the same keys", not missing, missing)
-    bad = []
-    for name, pal in V.THEMES.items():
-        for k, val in pal.items():
-            if not (isinstance(val, str) and val.startswith("#")
-                    and len(val) in (4, 7, 9)):
-                bad.append((name, k, val))
-    chk("every colour is a valid hex", not bad, bad[:3])
+    base = keys[V.DEFAULT_THEME]
+    missing = {n: sorted(base ^ k) for n, k in keys.items() if base ^ k}
+    t.chk("all themes define the same keys", not missing, missing)
+    bad = [(n, k, v) for n, pal in V.THEMES.items() for k, v in pal.items()
+           if not (isinstance(v, str) and re.fullmatch(r"#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})", v))]
+    t.chk("every colour is a valid hex", not bad, bad[:3])
 
     # ---------------- readability ----------------
     poor = []
     for name, pal in V.THEMES.items():
-        pairs = [("body text", pal["fg"], pal["editor"]),
-                 ("dim text", pal["fg_dim"], pal["sidebar"]),
-                 ("editor text", pal["text_fg"], pal["editor"]),
-                 ("status text", pal["status_fg"], pal["statusbar"]),
-                 ("active tab", pal["fg_bright"], pal["tab_active"])]
-        for label, fg, bg in pairs:
+        for label, fg, bg in (("body text", pal["fg"], pal["editor"]),
+                              ("dim text", pal["fg_dim"], pal["sidebar"]),
+                              ("editor text", pal["text_fg"], pal["editor"]),
+                              ("status text", pal["status_fg"], pal["statusbar"]),
+                              ("active tab", pal["fg_bright"], pal["tab_active"])):
             r = contrast(fg, bg)
             if r < 4.5:
                 poor.append(f"{name}/{label}={r:.1f}")
-    chk("text meets 4.5:1 contrast everywhere", not poor, poor)
-
-    faint = []
-    for name, pal in V.THEMES.items():
-        r = contrast(pal["fg_faint"], pal["editor"])
-        if r < 2.5:
-            faint.append(f"{name}={r:.1f}")
-    chk("faint text still visible (>=2.5:1)", not faint, faint)
-
-    # borders must be subtle, not harsh
-    harsh = []
-    for name, pal in V.THEMES.items():
-        r = contrast(pal["border_soft"], pal["sidebar"])
-        if r > 2.2:
-            harsh.append(f"{name}={r:.1f}")
-    chk("separators are subtle (<=2.2:1)", not harsh, harsh)
-
-    # accent must stand out against chrome
-    weak = []
-    for name, pal in V.THEMES.items():
-        r = contrast(pal["accent"], pal["tabbar"])
-        if r < 2.5:
-            weak.append(f"{name}={r:.1f}")
-    chk("accent reads against the tab bar", not weak, weak)
+    t.chk("text meets 4.5:1 contrast everywhere", not poor, poor)
+    faint = [f"{n}={contrast(p['fg_faint'], p['editor']):.1f}" for n, p in V.THEMES.items()
+             if contrast(p["fg_faint"], p["editor"]) < 2.5]
+    t.chk("faint text still visible (>=2.5:1)", not faint, faint)
+    harsh = [f"{n}={contrast(p['border_soft'], p['sidebar']):.1f}" for n, p in V.THEMES.items()
+             if contrast(p["border_soft"], p["sidebar"]) > 2.2]
+    t.chk("separators are subtle (<=2.2:1)", not harsh, harsh)
+    weak = [f"{n}={contrast(p['accent'], p['tabbar']):.1f}" for n, p in V.THEMES.items()
+            if contrast(p["accent"], p["tabbar"]) < 2.5]
+    t.chk("accent reads against the tab bar", not weak, weak)
 
     # ---------------- colour maths ----------------
-    panel_easing = [V.ease_out_cubic(i / 10) for i in range(11)]
-    chk("panel motion eases smoothly without overshooting",
-        panel_easing[0] == 0 and panel_easing[-1] == 1
-        and all(0 <= value <= 1 for value in panel_easing)
-        and panel_easing == sorted(panel_easing),
-        panel_easing)
-    chk("mix endpoints exact",
-        V.mix("#000000", "#ffffff", 0) == "#000000"
-        and V.mix("#000000", "#ffffff", 1) == "#ffffff")
-    chk("mix midpoint blends",
-        V.mix("#000000", "#ffffff", 0.5) in ("#7f7f7f", "#808080"),
-        V.mix("#000000", "#ffffff", 0.5))
-    chk("mix tolerates junk", V.mix("nonsense", "#123456", 0.5) == "#123456")
+    t.chk("mix endpoints exact", core.mix("#000000", "#ffffff", 0) == "#000000"
+          and core.mix("#000000", "#ffffff", 1) == "#ffffff")
+    t.chk("mix midpoint blends", core.mix("#000000", "#ffffff", 0.5) in ("#7f7f7f", "#808080"))
+    t.chk("mix tolerates junk", core.mix("nonsense", "#123456", 0.5) == "#123456")
 
-    # ---------------- motion ----------------
-    probe = tk.Label(app, bg="#000000", fg="#000000")
-    probe.pack()
-    app.update()
-    V.animate_color(probe, "bg", "#ffffff", ms=90, steps=6)
-    mids = set()
-    for _ in range(14):
-        app.update()
-        time.sleep(0.02)
-        mids.add(str(probe.cget("bg")))
-    chk("animation produces intermediate frames", len(mids) >= 3,
-        f"{len(mids)} distinct values")
-    for _ in range(40):
-        app.update()
-        time.sleep(0.01)
-        if str(probe.cget("bg")) == "#ffffff":
-            break
-    chk("animation reaches its target", str(probe.cget("bg")) == "#ffffff",
-        probe.cget("bg"))
+    # ---------------- QML uses the palette, not ad-hoc colours ----------------
+    every = set()
+    for fn in os.listdir(QML):
+        if fn.endswith(".qml"):
+            with open(os.path.join(QML, fn), encoding="utf-8") as fh:
+                every |= set(re.findall(r"ide\.colors\.([a-z_]+)", fh.read()))
+    unknown = sorted(k for k in every if k not in base)
+    t.chk("every ide.colors.* the QML reads exists in the palette", not unknown,
+          unknown or f"{len(every)} keys")
+    t.chk("QML colours follow the active theme",
+          all(app.colors[k] == core.C[k] for k in ("editor", "fg", "accent")))
 
-    # destroyed widgets must not raise
-    doomed = tk.Label(app, bg="#000000")
-    doomed.pack()
-    app.update()
-    V.animate_color(doomed, "bg", "#ffffff", ms=120, steps=8)
-    doomed.destroy()
-    ok = True
-    try:
-        for _ in range(20):
-            app.update()
-            time.sleep(0.01)
-    except Exception as ex:  # noqa: BLE001
-        ok = False
-        print("   ", repr(ex)[:70])
-    chk("animating a destroyed widget is safe", ok)
-    probe.destroy()
+    # ---------------- window chrome ----------------
+    from PySide6.QtCore import Qt
+    t.chk("IDE draws its own frameless chrome",
+          bool(app._win.flags() & Qt.FramelessWindowHint))
+    names = {it.metaObject().className().split("_QML")[0] for it in t.items()}
+    for part, label in (("TitleBar", "title bar"), ("ActivityBar", "activity bar"),
+                        ("SideBar", "sidebar"), ("EditorArea", "editor tab strip"),
+                        ("BottomPanel", "terminal panel"), ("StatusBar", "status bar")):
+        t.chk(f"{label} is a QML component", part in names)
+    app._set(chatVisible=True); t.pump(0.3)
+    chat = [it for it in t.items() if it.metaObject().className().startswith("ChatSidePanel")]
+    t.chk("IDE chat is a QML component", bool(chat) and chat[0].isVisible())
+    app._set(chatVisible=False); t.pump(0.2)
 
-    # steps=0 disables animation but still applies the value
-    probe2 = tk.Label(app, bg="#000000")
-    probe2.pack()
-    app.update()
-    V.animate_color(probe2, "bg", "#123456", steps=0)
-    chk("steps=0 applies instantly", str(probe2.cget("bg")) == "#123456",
-        probe2.cget("bg"))
-    probe2.destroy()
+    # ---------------- sidebar collapses and returns ----------------
+    sb = sidebar()
+    w0 = sb.width() if sb else 0
+    t.chk("sidebar starts visible", sb is not None and sb.isVisible() and w0 > 100, w0)
+    app.toggle_sidebar(); t.pump(0.3)
+    t.chk("sidebar hides", not sidebar().isVisible())
+    app.toggle_sidebar(); t.pump(0.3)
+    t.chk("sidebar returns to full width", sidebar().isVisible()
+          and abs(sidebar().width() - w0) < 2, (w0, sidebar().width()))
 
-    # ---------------- smooth sidebar toggle ----------------
-    chk("sidebar starts visible", app.sidebar_visible)
-    app.toggle_sidebar()
-    for _ in range(30):
-        app.update()
-        time.sleep(0.02)
-    chk("sidebar hides", not app.sidebar_visible)
-    app.toggle_sidebar()
-    for _ in range(30):
-        app.update()
-        time.sleep(0.02)
-    width = app.sidebar.winfo_width()
-    chk("sidebar returns to full width", app.sidebar_visible and width > 100,
-        f"{width}px")
-
-    # ---------------- every theme still builds ----------------
-    for th in ("black", "white", "grey"):
-        app.set_theme(th)
-        for _ in range(10):
-            app.update()
-            time.sleep(0.03)
-        chk(f"theme '{th}' rebuilds cleanly",
-            app.theme_name == th and app.editor.winfo_exists())
-
-    chk("IDE keeps a native Tk window for its frameless geometry",
-        isinstance(app, tk.Tk))
-    chk("activity bar uses CustomTkinter chrome",
-        isinstance(app.activity_bar.winfo_children()[0], ctk.CTkFrame))
-    chk("sidebar header uses CustomTkinter chrome",
-        any(isinstance(child, ctk.CTkFrame)
-            for child in app.sidebar.winfo_children()))
-    chk("editor tab strip uses CustomTkinter chrome",
-        isinstance(app.editor.tabbar, ctk.CTkFrame))
-    chk("terminal tab strip uses CustomTkinter chrome",
-        isinstance(app.panel.header, ctk.CTkFrame))
-    chk("status bar uses CustomTkinter labels",
-        isinstance(app.status.branch, ctk.CTkLabel))
-
-    chat = V.ChatSidePanel(app)
-    app.update()
-    chk("IDE chat composer uses a multiline CustomTkinter textbox",
-        isinstance(chat.entry, ctk.CTkTextbox))
-    chk("IDE chat header uses CustomTkinter chrome",
-        isinstance(chat.winfo_children()[0], ctk.CTkFrame))
-    app.open_file(os.path.join(W, "b.txt"))
-    app.update()
-    chk("editor usable after all switches",
-        app.editor.text.get("1.0", "end").startswith("b"))
+    # ---------------- usable after every switch ----------------
+    for name in V.THEMES:
+        app.set_theme(name); t.pump(0.05)
+        t.chk(f"theme {name}: QML palette applied", app.colors["editor"] == V.THEMES[name]["editor"])
+    app.set_theme(V.DEFAULT_THEME); t.pump(0.1)
+    app.open_file(f"{W}/notes.txt"); t.pump()
+    app.insert_text(at="start", text="ok "); t.pump(0.2)
+    t.chk("editor usable after all switches", t.text().startswith("ok searchable_token"))
+    app.current_buffer()["modified"] = False
 
 
-try:
-    main()
-except Exception:  # noqa: BLE001
-    traceback.print_exc()
-    F.append("EXCEPTION")
-print(f"\n===== PASS {len(P)}   FAIL {len(F)} =====")
-for f in F:
-    print("   XX", f)
-app.destroy()
-shutil.rmtree(W, ignore_errors=True)
+t.run(body)

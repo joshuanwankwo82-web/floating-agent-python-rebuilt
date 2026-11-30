@@ -1,10 +1,12 @@
 # IDE — Walkthrough & Evaluation
 
-A single-file code editor using native Tkinter editor controls with
-CustomTkinter chrome and panel surfaces.
+Friday's code editor, written in Qt Quick (QML) on PySide6. It runs inside
+Friday's own QApplication, next to the Chat, Browser and Settings panels.
 
-- **File:** `ide.py` (~2,900 lines)
-- **Requires:** Python 3.8+ with Tkinter and the project's CustomTkinter dependency
+- **Code:** `ide/friday_ide/`: the `app.py` controller, its mixins and `qml/`
+  views. `ide/ide.py` is the small public entry point (`import ide`).
+- **Requires:** Python 3.10+ with PySide6 ≥ 6.5 and Pillow
+  (`pip install -r requirements-ide.txt`). pyflakes is optional.
 - **Recommended:** JetBrains Mono font (falls back gracefully)
 
 ---
@@ -12,20 +14,19 @@ CustomTkinter chrome and panel surfaces.
 ## 1. Running it
 
 ```bash
-python3 ide.py                  # opens the current folder
-python3 ide.py ~/my-project     # opens a specific folder
+python3 launch_ide.py                  # empty scratch workspace
+python3 launch_ide.py ~/my-project     # opens a specific folder
+python3 launch_ide.py --no-chat        # without the Friday chat pane
+python3 ide/ide.py ~/my-project        # the same, from the module itself
 ```
 
-Windows: use `python` instead of `python3`.
+Windows: use `python` instead of `python3`. Inside Friday, the IDE opens as
+the Agent Mode workspace ("turn on Agent Mode" / "open the IDE").
 
-If you get `ModuleNotFoundError: No module named 'tkinter'`:
-
-| OS | Command |
-|---|---|
-| Debian / Ubuntu | `sudo apt install python3-tk` |
-| Fedora | `sudo dnf install python3-tkinter` |
-| macOS (Homebrew) | `brew install python-tk` |
-| Windows | Included with python.org installers |
+If you get `ModuleNotFoundError: No module named 'PySide6'`, run
+`python -m pip install -r requirements-ide.txt`. On a bare Linux box, Qt also
+needs the usual X11/xcb libraries; on Debian/Ubuntu,
+`sudo apt install libxcb-cursor0` covers the most common missing one.
 
 Optional font:
 
@@ -46,8 +47,9 @@ Optional font:
    commands in your workspace folder.
 4. Open a `.py` file and press **F5** to run it; output streams into the terminal.
 5. Click **Theme: Grey** in the status bar to cycle grey → black → white.
-6. Drag the **menu bar** to move the window; drag the **right/bottom edge** to
-   resize; **double-click the menu bar** to maximize.
+6. Drag the **title bar** to move the window; drag any **edge** to resize. Like
+   the Chat panel there is no maximize button: the title bar only has
+   minimize (tucks the window into the pill under Friday's circle) and close.
 
 ---
 
@@ -82,6 +84,7 @@ Optional font:
 |---|---|
 | `Ctrl+N` | New buffer (in memory until saved) |
 | `Ctrl+O` | Open file… |
+| `Ctrl+K`, `Ctrl+O` | Open folder… (a two-key chord) |
 | `Ctrl+S` | Save |
 | `Ctrl+Shift+S` | Save As… |
 | `Ctrl+Alt+S` | **Save All** |
@@ -90,18 +93,19 @@ Optional font:
 ### Navigation
 | Shortcut | Action |
 |---|---|
-| `Ctrl+P` | Quick Open (fuzzy file finder) |
-| `Ctrl+Shift+P` | Command Palette (every menu action) |
+| `Ctrl+P` | Quick Open (fuzzy file finder); press again to close it |
+| `Ctrl+Shift+P` | Command Palette (every menu action); press again to close it, or switch modes while it's open |
 | `Ctrl+G` | Go to line |
 | `Ctrl+Shift+E` | Explorer view |
 | `Ctrl+Shift+F` | Search across the workspace |
+| `F2` / `Delete` / `Enter` | In the Explorer: rename / delete / open the focused row |
 
 ### Editing
 | Shortcut | Action |
 |---|---|
 | `Ctrl+F` / `Ctrl+H` | Find / Replace (smart case) |
 | `Ctrl+Space` | Trigger suggestions |
-| `Ctrl+Z` / `Ctrl+Y` | Undo / Redo |
+| `Ctrl+Z` / `Ctrl+Y` or `Ctrl+Shift+Z` | Undo / Redo |
 | `Tab` / `Shift+Tab` | Indent / outdent selection |
 | `Alt+↑` / `Alt+↓` | Move line |
 | `Shift+Alt+↓` | Duplicate line |
@@ -144,8 +148,13 @@ open files, cursor position, or terminal history.
 built-in JPEG/BMP/TGA decoders so no extra packages are required.
 
 **Window** — frameless floating panel, translucent (97%), drag to move, edge
-resize, custom minimize/maximize/close, optional always-on-top, rounded corners
-on Windows.
+resize, minimize-to-pill and close (no maximize, same as the Chat panel),
+optional always-on-top. It uses the same design language as the Chat,
+Settings and Browser panels: a rounded frame, a 36 px title bar (bold title,
+menus, a command-centre pill), and one rounded shell that holds clearly
+separated cards: activity rail, side bar (bold title, muted subtitle, rule),
+editor, bottom panel (segmented tabs) and Friday chat. Icons are drawn with a
+bold 2.0 stroke. A slim status strip sits under the shell.
 
 **External change detection** — a 1.5s watcher reloads files edited outside the
 IDE. If you have unsaved edits in that file, it will **not** clobber them; it
@@ -263,9 +272,9 @@ Two guarantees:
   they escape it — `../`, absolute paths and symlink tricks all raise
   `PermissionError`. Deleting the workspace root is refused.
 - **Thread-safe to call.** Disk work happens on the calling thread; the tree
-  refresh, quick-open re-index and tab updates are marshalled onto the Tk main
-  thread. A background agent thread can call these directly without crashing
-  Tk.
+  refresh, quick-open re-index and tab updates are marshalled onto the Qt GUI
+  thread. A background agent thread (Friday's AI worker) can call these
+  directly; `agent_tools` routes its IDE calls through `_run_on_main`.
 
 ## 5f. Viewing images and PDFs
 
@@ -276,39 +285,31 @@ as garbled text. The toolbar gives zoom out / percentage / zoom in, **Fit**,
 
 ### Images
 
-Tk itself can only decode PNG, GIF and PPM, so the IDE ships its own decoders.
-Support is layered, best available wins:
+Qt's image plugins decode PNG, JPEG, GIF, BMP, WebP, ICO, SVG and (with the
+plugin) TGA/TIFF directly. When Qt can't read a file (for example a TGA variant
+its plugin rejects), the viewer falls back to the IDE's own decoders and shows
+the result anyway:
 
 | Tier | Needs | Formats |
 |---|---|---|
-| Tk built-in | nothing | PNG, GIF, PPM/PGM/PBM/PNM |
-| **Bundled pure-python decoders** | nothing | **JPEG** (baseline, all subsampling modes, restart markers, grayscale), **BMP** (1/4/8/16/24/32-bit, RLE-free, top-down and bottom-up), **TGA** (raw + RLE) |
-| Pillow, if installed | `pip install pillow` | WebP, TIFF, ICO, AVIF, HEIC, JPEG 2000, PSD… |
-| External converter | ImageMagick / `sips` | anything those can read |
+| Qt image plugins | nothing extra | PNG, JPEG, GIF, BMP, WebP, ICO, SVG, … |
+| **Bundled pure-Python decoders** (`ide/media_codecs.py`) | nothing | **JPEG** (baseline), **BMP** (1/4/8/16/24/32-bit), **TGA** (raw + RLE), used when Qt fails |
+| Pillow, if installed | `pip install pillow` | image size/info and extra formats |
 
-So **JPEG, PNG, GIF and BMP work on a bare Python install with no extra
-packages** — verified by a test that blocks Pillow and hides every external
-tool. Formats that genuinely cannot be decoded show a clear message naming
-what to install, rather than failing silently.
-
-Very large JPEGs (over ~2.5 megapixels) decode DC-only, producing a 1/8-scale
-preview almost instantly instead of freezing for minutes in pure python; the
-toolbar says so, e.g. `1/8 preview of 2200x1400`.
+The status bar shows the pixel size (e.g. `140 x 90 px`). Formats that can't
+be decoded at all show a clear message rather than failing silently.
 
 ### PDFs
 
 | Situation | Behaviour |
 |---|---|
-| A renderer is installed (`pdftoppm`, `mutool`, Ghostscript, ImageMagick, `sips`) | pages render as images with page navigation; re-rendered at higher DPI as you zoom, so text stays sharp |
-| No renderer | the PDF opens as **extracted text** (pure python: object parsing, Flate decompression, `Tj`/`TJ` operators) with a header explaining what to install |
+| Qt PDF is available (`PySide6.QtPdf`) | pages render with page navigation and zoom; the toolbar's **Text** button opens the extracted text |
+| No PDF renderer | the viewer says so and offers **Show the text**: pure-Python extraction (object parsing, Flate decompression, `Tj`/`TJ` operators) |
 | Scanned/image-only PDF and no renderer | says so explicitly instead of showing an empty page |
 
-Candidate renderers are **probed by actually running them** — ImageMagick is
-installed on many systems but cannot render PDFs without Ghostscript, and that
-case is detected and skipped rather than producing a blank page.
-
-Extracted-text PDFs are opened **read-only**; saving is refused so the original
-file can never be overwritten with its own text dump.
+The extracted text opens in a **read-only** tab named `NAME (text)`, so the
+original file can never be overwritten with its own text dump. The status bar
+shows `PDF · N pages`.
 
 ## 5g. File-type icons
 
@@ -337,46 +338,134 @@ Monograms use a small built-in pixel font. Letters are variable width -
 indistinguishable from `K`, `H` and `H`. Icons scale with `UI_SCALE` and are
 cached per (type, size), so each one is drawn once.
 
-## 5h. Task progress — watching the agent work step by step
+## 5h. Task progress — Friday reports as he works
 
-When a request is sent in the Friday chat panel, the turn opens a **TASK**
-card that narrates the agent's path live, one row per real step:
+There is no task card. When you send a request in the Friday chat panel,
+Friday posts progress messages into the conversation itself while he
+works. Each message is his own narration: what he's doing next and why,
+what he noticed, the approach he chose, how he's testing it, and anything
+you should know. The actions he actually takes appear under it as live
+lines:
 
 ```
-TASK · build me a snake game and make sure it runs
-◷ working · 14s
-»  Thought — the game needs a loop, food, and a self-test
-✓  Scan workspace tree
-✓  Write snake.py — 214 lines written
-!  Run: python snake.py --self-test — AssertionError: tick counter off…
-»  Thought — the tick counter starts at 1 instead of 0
-✓  Edit snake.py — 1 change applied
-✓  Run: python snake.py --self-test — 12 passed
-✓  Review — snake.py — no issues found
+You    Build me a web calculator
+
+Friday I'll build this as a plain HTML/CSS/JS page — no framework needed.
+       Starting with the layout and the button grid.
+       │ ✓ Looked over the workspace
+       │ ✓ Wrote calculator/index.html — 48 lines
+       │ ✓ Wrote calculator/app.js — 61 lines
+
+       Next I'll add tests for the maths. Node isn't on this machine, so
+       I'm installing it first.
+       │ ✗ Tried running node --version — node isn't installed on this machine
+       │ ✓ Installed with brew install node
+       │ ✗ Tried testing with npm test — 1 failed, 5 passed
+
+       The failing test is 0.1 + 0.2 showing 0.30000000000000004 — I'll
+       round results and test again.
+       │ ✓ Wrote calculator/app.js — 64 lines
+       │ ✓ Tested with npm test — 6 passed
+       │ ◷ Opening it in the browser…
+
+       ### Summary
+       - Built: calculator/index.html, style.css, app.js
+       - Installed: Node (it wasn't on your machine)
+       - Fixed: floating-point display; Verified: npm test — 6 passed …
 ```
 
-- **`»` thoughts** — whenever the agent pauses to reason, its thought text
-  is pinned to the task as it happens, so you can follow *why* it takes
-  each action, not just *what* it does.
-- **`◷ → ✓ / !` steps** — every real tool execution (run, verify, write,
-  scan, delete, undo, git…) appears the moment it starts with a spinner
-  glyph, then flips to `✓` on success or red `!` when it blocks. Details
-  are mined from the actual output: test tallies (`12 passed`), error
-  lines (`AssertionError: …`), file diffs.
-- **Summary row** — when the turn ends the header settles into
-  `✓ done in 41s · 12 steps` (or `! failed in …`), and any step still
-  running is marked blocked so nothing dangles.
-- **Long lists** — beyond ~26 rows the oldest collapse into a single
-  `··· 34 earlier steps` line, keeping the panel readable on marathon
-  tasks.
+How it works:
 
-Nothing in the card is simulated: the rows come from the real tool loop
-(`agent_tools.call_tool` → `report_ide_task_step`), and a failed run still
-shows with its failing line — including the runs that later get fixed.
-A fresh request starts a fresh card; older task cards stay in the
-transcript as a record of how each result was produced.
+- **Narration.** Friday calls `ide_progress_update(message)` in the same
+  turn as the actions it describes. With Groq or Mistral, any text the
+  model writes beside its tool calls also counts as narration. ACT Script
+  runs narrate their thinking ("Here's how I read the task: …") and their
+  plan ("My approach: …").
+- **Action lines.** Every real tool call shows the moment it starts
+  (`◷ Writing app.js…`) and then updates in place to `✓ Wrote app.js — 61
+  lines`, or to a red `✗ Tried testing with npm test — 1 failed`. Details
+  come from the real output: test tallies, the failing line, a missing
+  program. A row of reads collapses into one line. Past 14 lines, the
+  oldest fold into "··· N earlier actions".
+- **Closing.** The last reply is a formal written summary (`### Summary`:
+  built or changed, installed, problems fixed, how it was verified, what
+  wasn't, and how to use it). Friday also reads a short spoken version
+  aloud, for example: "I've built the calculator and made sure it runs in
+  the browser. Node wasn't installed on your machine, so I installed it,
+  and I fixed an error along the way. Tell me if you'd like any changes."
+  The model writes that line as `{{SPOKEN: …}}`. The tag is never shown.
+  It is spoken only when Settings → Permissions → voice replies is on,
+  and it waits until Friday is idle. If the IDE is minimized, the usual
+  "done" cue plays and the spoken version is read when you restore it.
+- **Honest fallbacks.** Every action goes into a work log
+  (`agent_tools.ide_turn_facts`). If the model leaves out the summary or
+  the spoken line, they're written from that log
+  (`compose_ide_work_summary` and `compose_ide_spoken_summary`): files,
+  installs, missing programs, checks that failed and later passed, checks
+  still failing, and untested work.
+- **One request, one log.** A new request starts a fresh log. Replying to
+  a question Friday paused on continues the same log, so the final summary
+  covers the whole request.
+
+The BUILD STATUS checklist (`ide_report_build_status`) and the YOUR CHOICE
+options are unchanged.
+
+## 5i. Frontend skill: how Friday designs and builds a front end
+
+For websites and app screens, Friday follows the `frontend_skill/` folder (in the repo
+root, beside `FRONTEND_SKILL.md`). It holds taste-skill (MIT, Leonxlnx) split into separate
+skills, plus senior-practice skills for states, feedback, controls, data and delivery.
+Everything is organised into three pillars of numbered, compulsory steps:
+
+| Step | Where | What it settles |
+|---|---|---|
+| 1 | `PROJECT_TYPE.md` | landing page, marketing site, SPA or web app, and which steps apply |
+| 2 | `OPERATING_RULES.md` | house rules, the never list, definition of done |
+| 3 | `workflow/01_architecture_setup/` | brief and kind, redesign audit, project setup, page plan, section recipes |
+| 4 | `workflow/02_content_strategy/` | copy rules, voice, registers, moves, self-edit |
+| 5 | `workflow/03_state_and_data/` | state model, data and async, routing and URLs |
+| 6 | `appearance/01_design_tokens/` | tokens, colour, typography (dealt) |
+| 7 | `appearance/02_layout_geometry/` | grid and edges, the hero, nav and footer |
+| 8 | `appearance/03_motion_effects/` | motion system, moments, effects (tech only) |
+| 9 | `appearance/04_visual_assets/` | photographs, backgrounds, icons and logos, diagrams |
+| 10 | `interface/01_component_states/` | cards and panels, the state matrix |
+| 11 | `interface/02_user_feedback/` | feedback patterns, forms and validation |
+| 12 | `interface/03_accessibility/` | the accessibility checklist |
+| 13 | `interface/04_dynamic_controls/` | interactive controls and the app shell, responsive and touch |
+| 14 | `workflow/04_build_and_verify/` | build sequence, performance budget, finish gate |
+| 15 | `workflow/05_delivery_hygiene/` | head and SEO, code hygiene, the report |
+
+The heading of every skill file says which project types must do that step. Named looks
+(soft high-end, minimalist, brutalist, GPT taste, Stitch, taste v1/v2) sit in
+`appearance/05_named_styles/` and load only when you name one, for example "make it
+brutalist".
+
+**The flow in the IDE chat:**
+
+1. `ide_get_frontend_skill()` loads the engineering standard plus the INDEX and the
+   PROJECT_TYPE selector.
+2. Friday picks the project type and writes the project card (type, kind, stack, skipped
+   steps). If it can't tell an SPA from a web app, it asks.
+3. It loads each skill as it reaches that step (`ide_get_frontend_skill_doc("state
+   matrix")`, `("forms")`, `("heroes")`, …).
+4. `ide_frontend_deal(kind, trade, has, long_page, project_type)` deals the palettes, type,
+   radius and buttons. Landing and marketing pages also get a hero, section parts and
+   moments. Friday takes the first of each. Each workspace remembers its deals in
+   `.friday/design-history.json`.
+5. `ide_frontend_install_kit()` copies the CSS/JS system into `assets/`. Effects are
+   included only with `include_effects=True`, on tech pages.
+6. Friday builds in layers (structure, system, layout, content, behaviour, polish) and runs
+   `ide_frontend_check_page(path, kind, project_type)` after each, fixing every FAIL. It
+   then walks the gate (three rounds at most), cleans up, and writes the report.
+
+The engine is `frontend_kit.py`, which uses only the Python standard library. Tests:
+`dev_tests/test_frontend_skill_folder.py`.
 
 ## 6. Evaluation results
+
+> **Historical:** sections 6–8 record the audit of the earlier Tk IDE. The behaviours
+> were carried over to the QML rewrite and are covered by the suites in section 9.
+> The rewrite's own log is in `QML_IDE_PLAN.md`.
 
 Automated audit, 29 checks, all passing:
 
@@ -400,7 +489,7 @@ Automated audit, 29 checks, all passing:
 | Decoder accuracy | JPEG/BMP/TGA compared against libjpeg/Pillow | exact for BMP+TGA, mean error 0.89/255 for JPEG |
 | PDF | page count, metadata, text extraction, rendering | 15/15 |
 | File icons | mapping, categories, drawing, caching, tree use | 12/12 |
-| View | zoom reset, minimap, themes, opacity, maximize, sidebar | 6/6 |
+| View | zoom reset, minimap, themes, opacity, sidebar | 6/6 |
 | Safety | external reload, conflict guard, save-all, close protocol | 10/10 |
 
 ### Bugs found and fixed during this audit
@@ -482,30 +571,35 @@ app.cycle_theme()
 
 ```
 tests/
-  core_test.py           25  file I/O, editing, search, nav, view, safety,
-                             18 languages, the runner
-  fs_test.py             35  create/rename/move/copy/delete, sandbox escapes,
-                             context menu, tab retargeting
-  media_test.py          28  9 image formats, zoom/fit/1:1, PDF pages or
-                             text fallback, missing-file handling
-  media_nodeps_test.py   20  same, with Pillow blocked and every external
-                             tool hidden - the bare-python path
-  icons_test.py          12  file-type icon mapping, drawing, folder
-                             open/close, caching, theme survival
-  _fixtures.py               workspace, image and PDF builders
-  run_all.py                 runs all four, prints one table
+  core_test.py            27  file I/O, editing, search, nav, view, safety,
+                              languages, the runner
+  fs_test.py              38  create/rename/move/copy/delete, sandbox escapes,
+                              context menus, tab retargeting
+  media_test.py           30  image formats, zoom/fit, PDF pages or text
+                              fallback, missing-file handling
+  media_nodeps_test.py    16  same, with Pillow/QtPdf blocked and every
+                              external tool hidden: the bare-Python path
+  icons_test.py           12  file-type icon mapping, folder open/close glyphs
+  empty_test.py           29  empty state, create, rename (incl. tab Rename…)
+  dialog_test.py          18  prompts driven by real keystrokes, name validation
+  design_test.py          26  design system: palette, spacing, components
+  guides_test.py          18  explorer indent guides, active-guide highlight
+  shortcut_fixes_test.py  15  shortcut chords, Quick Open toggle, undo/redo
+  debug_panels_test.py    34  Problems / Output / Debug Console, a real bdb session,
+                              rescans queued (never dropped) during a running scan
+  chat_mic_test.py        15  chat composer caret/glow, mic record -> transcript
+  _qt.py                      shared harness: one QML IDE per suite, chk/pump/wait_for
+  _fixtures.py                workspace, image and PDF builders
+  run_all.py                  runs every suite, prints one table
 ```
 
 Each suite builds its own throwaway workspace under the system temp
 directory and deletes it afterwards, so the suites are order-independent and
-repeatable. Paths are derived from `__file__`, so the project can live
-anywhere, and **the fixtures themselves need no third-party packages** -
-PNG/BMP/TGA/PPM are written by pure-python encoders in `_fixtures.py` and
-JPEG/GIF/WebP/TIFF are stored as small base64 blobs. The suite therefore runs
-identically on a stock Windows Python and on a fully equipped Linux box.
+repeatable. **The fixtures themselves need no third-party packages**:
+PNG/BMP/TGA/PPM are written by pure-Python encoders in `_fixtures.py`.
 
 ```bash
-python3 tests/run_all.py            # 103 checks
+python3 tests/run_all.py            # 278 checks
 
 # headless:
 Xvfb :99 -screen 0 1600x1000x24 &
@@ -513,34 +607,42 @@ DISPLAY=:99 python3 tests/run_all.py
 ```
 
 ```
-suite                             pass  fail   status
-core, languages, runner             25     0   ok
-filesystem, sandbox, menu           35     0   ok
-images and PDFs                     28     0   ok
-bare-python fallbacks               20     0   ok
-file-type icons                     12     0   ok
-TOTAL                              120     0
+suite                               pass  fail   status
+core, languages, runner               27     0   ok
+filesystem, sandbox, menu             38     0   ok
+images and PDFs                       30     0   ok
+bare-python fallbacks                 16     0   ok
+file-type icons                       12     0   ok
+empty state, create, rename           29     0   ok
+dialogs (real keystrokes)             18     0   ok
+design system                         26     0   ok
+explorer indent guides                18     0   ok
+shortcut + dialog fixes               15     0   ok
+problems/output/debug tabs            34     0   ok
+IDE chat voice input                  15     0   ok
+TOTAL                                278     0
 ```
 
-One media check is conditional on a PDF renderer being installed, so the
-total is 119 without one. Verified both ways, and on Windows.
-
 The table prints a short hash of each test file. If two machines disagree on
-the number of checks, compare those hashes first - it is almost always a
+the number of checks, compare those hashes first; it's almost always a
 stale copy rather than a real difference.
 
 `run_all.py` exits non-zero on any failure, so it drops straight into CI.
 
 ## 10. Tunable constants
 
-At the top of `ide.py`:
-
 ```python
-EDITOR_FONT_SIZE = 12        # 100% baseline, points
-UI_FONT_SIZE = 10            # menus, tabs, sidebar
-DEFAULT_ZOOM = 0.75          # editor opens at 75%
-DEFAULT_OPACITY = 0.97       # window translucency
-DEFAULT_THEME = "grey"       # grey | black | white
-MAX_HIGHLIGHT_CHARS = 400_000
-MAX_MINIMAP_CHARS = 400_000
+# ide/friday_ide/core.py
+EDITOR_FONT_SIZE = 12          # code editor 100% baseline, points
+DEFAULT_ZOOM = 0.75            # editor opens at 75%; Ctrl+0 returns here
+DEFAULT_THEME = "grey"         # grey | black | white
+MAX_HIGHLIGHT_CHARS = 400_000  # skip syntax colouring above this
+MAX_MINIMAP_CHARS = 400_000    # skip the minimap preview above this
+
+# elsewhere in ide/friday_ide/
+ANIM_MS = 220                  # window_ops.py: open/close/minimize animation
+MAX_TREE_ROWS = 5000           # explorer.py: rows shown in the file tree
+MAX_LINES = 5000               # runner.py: lines kept per terminal/output log
+MAX_SEARCH_HITS = 2000         # search_ops.py: workspace search cap
+MAX_PROGRESS_LINES = 14        # chat_ops.py: action lines per progress message
 ```

@@ -1,111 +1,63 @@
-"""IDE chat mic: click to record -> click to stop -> transcript lands
-editable in the composer; Enter (existing flow) sends it. Backends are
-faked through chat_voice's sealed injection points -- no mic needed.
+"""IDE chat mic (QML IDE): click to record -> click to stop -> transcript
+lands editable in the composer; Enter (existing flow) sends it. Backends
+are faked through chat_voice's sealed injection points -- no mic needed.
 """
-import os
-import shutil
-import sys
-import tempfile
-import time
-import traceback
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtTest import QTest
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
-_ROOT = os.path.dirname(_HERE)
-sys.path.insert(0, _ROOT)
-sys.path.insert(0, _HERE)
-os.environ.setdefault("DISPLAY", ":99")
-import tkinter.messagebox as MB
-MB.showerror = lambda *a, **k: None
-MB.showinfo = lambda *a, **k: None
-MB.askyesnocancel = lambda *a, **k: False
-MB.askokcancel = lambda *a, **k: True
-import ide as V
-V.messagebox = MB
-V.IDEApp.open_url = lambda self, u: None
-from _fixtures import make_code_workspace
+from _qt import T
+from friday_ide import core
+from friday_ide.services import chat_voice
 
-W = make_code_workspace(tempfile.mkdtemp(prefix="idew"))
-P = []
-F = []
+t = T("idemic")
+app, W = t.app, t.W
+BLUE = "#3b82f6"
 
 
-def chk(n, c, d=""):
-    (P if c else F).append(f"{n} {d}")
-    print(("  OK   " if c else "  FAIL ") + n + "  " + str(d), flush=True)
+def click(item):
+    pos = item.mapToScene(QPointF(item.width() / 2, item.height() / 2)).toPoint()
+    QTest.mouseClick(app._win, Qt.LeftButton, Qt.NoModifier, pos)
+    t.pump(0.25)
 
 
-def wait_for(cond, timeout=6.0):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        app.update()
-        if cond():
-            return True
-        time.sleep(0.04)
-    return cond()
+def composer():
+    return t.find("chatComposer")
 
 
-app = V.IDEApp(W)
+def body(t):
+    app._set(chatVisible=True); t.pump(0.4)
+    mic = t.find("chatMic")
+    t.chk("mic button built", mic is not None and mic.isVisible())
 
+    # ---- composer cosmetics: blue focus glow, a real blinking caret ----
+    frame = t.find("chatComposerFrame")
+    click(composer())
+    caret = t.find("chatCaret")
+    t.chk("blinking text cursor configured", caret is not None and caret.width() >= 2
+          and caret.isVisible(), caret.width() if caret else None)
+    t.chk("cursor is accent blue", caret is not None and caret.property("color").name() == BLUE)
+    t.chk("click border glows blue", frame.property("glow").name() == BLUE,
+          frame.property("glow").name())
+    t.pump(0.4)
+    t.chk("focus keeps glow", composer().hasActiveFocus() and frame.property("glow").name() == BLUE)
+    app.open_file(f"{W}/notes.txt"); app.focus_editor(); t.pump(0.3)
+    t.chk("unfocused border returns", not composer().hasActiveFocus()
+          and frame.property("glow").name() == core.C["border"].lower(), frame.property("glow").name())
+    panel = t.find("chatPanel")
+    speaker = [it for it in t.items()
+               if it.metaObject().className().startswith("IconButton") and panel.isAncestorOf(it)
+               and ("speak" in (it.property("tip") or "").lower() or it.property("icon") == "speaker")]
+    t.chk("speaker button removed", not speaker)
 
-def main():
-    # ---- mic button exists when the chat panel exists -------------------
-    # (standalone runs without Friday's agent host don't build
-    # ChatSidePanel at all; spin up a fake host-free panel directly)
-    panel = app.chat_panel
-    if panel is None:
-        # construct a bare ChatSidePanel the same way the app does --
-        # tests the widget itself without needing the agent host
-        panel = V.ChatSidePanel(app)
-        panel.__dict__["_standalone_test"] = True
-    chk("mic button built", hasattr(panel, "mic_button"),
-        type(panel).__name__)
-
-    # ---- composer cosmetics: blue focus glow, real blinking cursor ------
-    C = V.C
-    tb = panel.entry._textbox
-    chk("blinking text cursor configured",
-        int(tb.cget("insertwidth")) >= 2,
-        tb.cget("insertwidth"))
-    chk("cursor is accent blue", tb.cget("insertbackground") == "#3B82F6")
-    # Tk won't deliver events to unmapped widgets under Xvfb -- a fresh
-    # bare panel in a small mapped toplevel mirrors clicking the docked
-    # chat panel in production (widgets can't be re-parented into a
-    # different toplevel, so the already-built `panel` stays where it
-    # is for the remaining checks).
-    import tkinter as _tk
-    _demowin = _tk.Toplevel(app)
-    _demowin.geometry("420x460+80+80")
-    _demowin._agent_host = None
-    cpanel = V.ChatSidePanel(_demowin)
-    cpanel.pack(fill="both", expand=True)
-    _demowin.update_idletasks()
-    _demowin.deiconify()
-    _demowin.update()
-    ct_b = cpanel.entry._textbox
-    ct_b.event_generate("<Button-1>", when="tail")
-    _demowin.update()
-    chk("click border glows blue",
-        cpanel.composer.cget("border_color") == "#3B82F6",
-        cpanel.composer.cget("border_color"))
-    ct_b.event_generate("<FocusIn>", when="tail")
-    _demowin.update()
-    chk("focus keeps glow",
-        cpanel.composer.cget("border_color") == "#3B82F6")
-    _demowin.destroy()
-    panel.focus_set(); app.update()
-    chk("unfocused border returns",
-        panel.composer.cget("border_color") == C["border"])
-    chk("speaker button removed", not hasattr(panel, "speaker_button"))
-
-    from quiet import chat_voice
-
-    # ---- happy path with a fake recorder -------------------------------
+    # ---- happy path with a fake recorder ----
     class _FakeRec:
         def __init__(self, wav_path):
             self.error = None
             self.wav_path = wav_path
+
         def start(self):
             return True
+
         def stop(self, join_timeout=1.0):
             with open(self.wav_path, "wb") as fh:
                 fh.write(b"RIFFfake")
@@ -113,55 +65,42 @@ def main():
     fake = chat_voice.ChatVoiceRecorder(
         audio_source_factory=lambda path: _FakeRec(path),
         transcriber=lambda p: ("make a hello world script", None))
-    panel._mic_rec = fake
-
+    app._mic_rec = fake
     avail_orig = chat_voice.availability
     chat_voice.availability = lambda: (True, "")
     try:
-        panel._toggle_mic()
-        app.update()
-        chk("recording starts on first click", fake.recording)
-        chk("recording notice shown",
-            "Recording" in getattr(panel, "_last_notice", ""),
-            getattr(panel, "_last_notice", ""))
-        chk("mic button turns blue while recording",
-            panel.mic_button.cget("fg_color") == "#3B82F6")
-        panel._toggle_mic()   # second click: stop + transcribe
-        got = wait_for(lambda: "hello world" in panel.entry.get(), 5.0)
-        chk("transcript lands editable in composer", got, panel.entry.get())
-        chk("send enabled once text present",
-            panel.send_button.cget("state") == "normal")
+        click(t.find("chatMic"))
+        t.chk("recording starts on first click", fake.recording)
+        t.chk("recording notice shown", "Recording" in app._st["chatNotice"], app._st["chatNotice"])
+        t.chk("mic button turns blue while recording",
+              t.find("chatMic").property("iconColor").name() == BLUE)
+        click(t.find("chatMic"))                     # second click: stop + transcribe
+        got = t.wait_for(lambda: "hello world" in composer().property("text"), 5)
+        t.chk("transcript lands editable in composer", got, composer().property("text"))
+        t.chk("send enabled once text present", t.find("chatSend").property("can") is True)
+        t.chk("mic back to normal after transcribing", not app._st["chatMic"]
+              and t.find("chatMic").property("iconColor").name() != BLUE)
     finally:
         chat_voice.availability = avail_orig
 
-    # ---- unavailable stack reports honestly -----------------------------
-    avail_orig = chat_voice.availability
+    # ---- unavailable stack reports honestly ----
     chat_voice.availability = lambda: (False, "no microphone here sir")
-    gone = [None]
+    built = []
+    real_cls = chat_voice.ChatVoiceRecorder
+
     def boom(**kw):
-        gone[0] = True
+        built.append(True)
         raise AssertionError("recorder must not be built when unavailable")
-    panel._mic_rec = None
+    app._mic_rec = None
     chat_voice.ChatVoiceRecorder = boom
     try:
-        panel._toggle_mic()
-        app.update(); app.update()
-        chk("no recorder built when stack unavailable", gone[0] is None)
-        chk("honest unavailable message posted",
-            "no microphone here sir" in getattr(panel, "_last_notice", ""))
+        click(t.find("chatMic"))
+        t.chk("no recorder built when stack unavailable", not built)
+        t.chk("honest unavailable message posted", "no microphone here sir" in app._st["chatNotice"],
+              app._st["chatNotice"])
     finally:
         chat_voice.availability = avail_orig
-        import importlib
-        importlib.reload(chat_voice)
+        chat_voice.ChatVoiceRecorder = real_cls
 
 
-try:
-    main()
-except Exception:
-    traceback.print_exc()
-    F.append("EXCEPTION")
-print(f"\n===== PASS {len(P)}   FAIL {len(F)} =====")
-for f in F:
-    print("   XX", f)
-app.destroy()
-shutil.rmtree(W, ignore_errors=True)
+t.run(body)

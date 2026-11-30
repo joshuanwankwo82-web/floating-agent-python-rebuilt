@@ -5,7 +5,7 @@ of a normal OS-level minimize), connected to the circle by a thin line,
 speaking its name aloud on hover and restoring the window exactly as it
 was on click. Must gracefully fall back to a plain OS-level minimize
 whenever the circle's on-screen spot isn't available at all (standalone
-`python ide.py` runs, or any run where the circle-rect provider fails).
+`python launch_ide.py` runs, or any run where the circle-rect provider fails).
 
 Kept in the persisted workspace (not /tmp) so it survives a fresh
 sandbox session.
@@ -16,8 +16,6 @@ Run with:
 import os
 import sys
 import time
-
-import tkinter as tk
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(
@@ -35,10 +33,9 @@ def check(label, cond):
 
 def pump(app, times=40, delay=0.02):
     for _ in range(times):
-        try:
-            app.update()
-        except tk.TclError:
+        if not app.is_alive():
             return
+        app.process_events()
         time.sleep(delay)
 
 
@@ -64,11 +61,8 @@ class FakeHost:
         self.spoken.append(text)
 
 
-def alive(widget):
-    try:
-        return bool(widget.winfo_exists())
-    except tk.TclError:
-        return False
+def alive(obj):
+    return bool(obj.is_alive())
 
 
 def main():
@@ -78,10 +72,9 @@ def main():
 
     # 1. Baseline: not minimized yet, window fully visible, no pill.
     check("no pill before minimizing", getattr(app, "_pill", None) is None)
-    check("window viewable before minimizing", app.winfo_viewable())
+    check("window viewable before minimizing", app.is_window_visible())
 
-    original_geom = (app.winfo_x(), app.winfo_y(),
-                      app.winfo_width(), app.winfo_height())
+    original_geom = app.window_rect()
 
     # 2. Minimize -> pill appears, main window hides.
     app.minimize_to_pill()
@@ -89,8 +82,8 @@ def main():
     pill = getattr(app, "_pill", None)
     check("minimize_to_pill() creates a pill", pill is not None)
     check("main window no longer viewable once minimized",
-          not app.winfo_viewable())
-    check("pill is a real, alive Toplevel", pill is not None and alive(pill))
+          not app.is_window_visible())
+    check("pill handle is alive", pill is not None and alive(pill))
 
     # 3. Position: pill should be horizontally centered under the circle,
     # with its top edge at (or very near) the circle's bottom edge.
@@ -100,27 +93,27 @@ def main():
                                                     # (center_x, center_y,
                                                     # diameter), not a
                                                     # top-left/bottom edge
-        pill_x = pill.winfo_x()
-        pill_y = pill.winfo_y()
-        pill_w = pill.winfo_width()
+        pill_x, pill_y, pill_w, _pill_h = pill.rect()
         pill_center_x = pill_x + pill_w / 2
         check("pill horizontally centered under the circle",
               abs(pill_center_x - cx) <= 3)
         check("pill's top edge sits at the circle's bottom edge",
               abs(pill_y - bottom_y) <= 3)
-        check("pill shape is a real polygon item on its own canvas",
-              pill._pill_shape in pill.canvas.find_all())
+        check("pill is the QML-drawn handle (friday_overlay.pills)",
+              type(pill).__module__ == "friday_overlay.pills")
+        check("pill knows its slot in the shared stack", pill.slot == 0)
         check("pill uses compact dimensions",
               pill.PILL_W <= 112 and pill.PILL_H <= 26)
         check("stacked pill windows have a clear gap",
               pill.STACK_STEP > pill.LINE_LEN + pill.PILL_H + 4)
+        qml_dir = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), "friday_overlay", "qml")
+        pill_qml = open(os.path.join(qml_dir, "Pill.qml"), encoding="utf-8").read()
         check("pill includes a visible status indicator and restore affordance",
-              pill._pill_status_dot in pill.canvas.find_all() and
-              pill._pill_action in pill.canvas.find_all())
+              "statusColor" in pill_qml and "\\u203a" in pill_qml)
         pill.set_status("waiting")
         check("pill status is shown on its indicator",
-              pill.canvas.itemcget(pill._pill_status_dot, "fill") ==
-              ide_mod.C["warn"])
+              pill.outline_color() == ide_mod.C["warn"])
         pill.set_status("normal")
 
     # 4. Calling minimize again while already minimized is a safe no-op
@@ -139,10 +132,12 @@ def main():
               host.spoken == [])
         time.sleep(pill.HOVER_SPEAK_DELAY_MS / 1000 + 0.15)
         pump(app, 5)
+        # (each workspace pill speaks its own workspace name since the
+        # two-workspace group pills; "IDE" only labels the shared group pill)
         check("hovering speaks the panel's name after the delay",
-              host.spoken == ["IDE"])
-        check("the spoken name matches the IDE's own APP_NAME constant",
-              host.spoken and host.spoken[0] == ide_mod.APP_NAME)
+              host.spoken == [app.workspace_display_name()])
+        check("the spoken name is the workspace's own display name",
+              host.spoken and host.spoken[0] == pill._label)
 
         # Leaving before the delay elapses must cancel the pending speech.
         host.spoken.clear()
@@ -163,9 +158,8 @@ def main():
         check("pill is gone after clicking it", getattr(app, "_pill", None) is None)
         check("clicked pill window itself was destroyed", not alive(pill))
         check("main window viewable again after restoring",
-              app.winfo_viewable())
-        restored_geom = (app.winfo_x(), app.winfo_y(),
-                          app.winfo_width(), app.winfo_height())
+              app.is_window_visible())
+        restored_geom = app.window_rect()
         check("restored geometry matches what it was before minimizing",
               restored_geom == original_geom)
 

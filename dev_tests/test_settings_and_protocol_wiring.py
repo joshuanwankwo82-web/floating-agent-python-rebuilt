@@ -83,10 +83,23 @@ class SettingsKeyPriorityTests(unittest.TestCase):
         with self._settings_with("Research", entries), \
              mock.patch.dict(os.environ, {"TAVILY_API_KEY": "env-key"}):
             self.assertEqual(at._settings_tavily_key(), "settings-key")
-        # and the env value is only the fallback
         with self._settings_with("Research", []), \
              mock.patch.dict(os.environ, {"TAVILY_API_KEY": "env-key"}):
             self.assertEqual(at._settings_tavily_key(), "")
+
+    def test_web_search_never_uses_an_env_tavily_key(self):
+        """No .env: with no Settings key, an env TAVILY_API_KEY is ignored
+        and Tavily is never called."""
+        calls = []
+        with self._settings_with("Research", []), \
+             mock.patch.dict(os.environ, {"TAVILY_API_KEY": "env-key"}), \
+             mock.patch.object(at, "_background_search",
+                               return_value=("", "no results")), \
+             mock.patch.object(at, "_tavily_search",
+                               side_effect=lambda q, k: calls.append(k) or "x"):
+            out = at.web_search("anything")
+        self.assertEqual(calls, [])
+        self.assertIn("no Tavily key", out)
 
     def test_embed_settings_key_beats_env(self):
         entries = [{"check_kind": "gemini_embed",

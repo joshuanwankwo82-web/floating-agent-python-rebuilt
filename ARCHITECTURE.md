@@ -38,10 +38,10 @@ place in the code:
                        Speak
 ```
 
-Think is still Gemini → Groq → Mistral, each guided by `personality.md`
-and `thinking_skills.md` (see §1.2) — **preceded by tier 0: whatever the
-user connected in the Settings panel** (edited keys/custom models under
-each region) — Remember and Aware sit alongside it rather than replacing
+Think uses only the models the user added in Settings → Keys & Connect,
+picked per step by the router (`model_router.py`) and guided by
+`personality.md` and `thinking_skills.md` (see §1.2). Remember and Aware
+sit alongside it rather than replacing
 anything: Remember quietly supplies relevant *past* context into Think and
 logs the result once Speak is done; Aware supplies what's *currently* true
 on screen, freshly checked every single turn rather than stored anywhere.
@@ -62,29 +62,50 @@ cross-check exchange itself is logged to memory just like any other turn,
 not just whatever request it eventually triggers.
 
 ### 1.2 Think — `agent_overlay.py` + `personality.md` + `thinking_skills.md` + `speech_delivery.md`
-Whatever you asked gets answered by whichever model the Settings panel
-says to use first — the panel is the live source of truth, region-labeled
-so each surface's work draws from its own region:
+Whatever you asked gets answered by a model **you added in Settings →
+Keys & Connect** — the only source of models and keys. There is no `.env`
+file, no environment-variable key and no built-in model name anywhere
+(follow-up 31). The user never assigns models to jobs; the router picks:
 
-0. **Settings panel, region-aware** (`_settings_pool_plan()`): the
-   circle's chat draws from Voice, the IDE's own chat panel from Coding,
-   both falling back to Thinking's pool when their own region has nothing
-   — the exact rule Act Script's `region_pool()` already documents. A key
-   added/edited on a builtin entry (Gemini/Groq/Mistral under any region)
-   is called with **full tool-calling** (`_try_*_with()`), ahead of the
-   tiers below; an entry whose key is literally the same as the matching
-   `.env` constant is deduped (the matching tier below covers that exact
-   credential). Custom "+ Add Model" entries keep their documented
-   last-resort plain-text route via Act Script's dispatch — a new region-
-   aware `_try_voice_extras()` reads Coding for the IDE, Voice otherwise.
+0. **The router** (`model_router.py`): ranks every callable chat model in
+   Settings for the step at hand — capability (chat models, vision when
+   images are attached, context length when known) → `model_rank` score
+   (measured beats estimated) → health (last Check, this session's recent
+   failures) → balanced cost/speed per profile (*fast* for classify and
+   chat replies, *strong* for thinking/planning/verify/review, *coding*
+   for IDE work, *writing* for drafting) → independence (a reviewer is
+   never the producer). Ties keep the order the user added the models.
+1. **AIWorker** (`_harness_plan()` → `_harness_config()` →
+   `harness.run()`): the circle and Chat panel ask for the `voice` role
+   (fast profile), the IDE chat for `coding`; the Chat panel's picked
+   model, if any, goes first, then the router's order, then any other
+   runnable Settings model as a last resort.
+2. **One production harness** (`harness/`, follow-up 33) drives every
+   model — Gemini, Groq, Mistral and every "+ Add Model" connection — with
+   the same loop. There are no per-provider loops any more. See §1.2.2.
+3. **On failure** the next best model takes over **with the history so
+   far** (tool results are never thrown away), a short note goes out
+   (`AIWorker.routeNote` → the Chat panel's status line; IDE turns get an
+   IDE progress line), and the failed model sinks in the ranking for ten
+   minutes (`model_router.record_failure`; a success clears it). If every
+   model fails, the user sees what each one said.
 
-…and then the three original `.env`-backed providers, each one only
-kicking in if everything before it has no key configured, is out of quota,
-or errors out:
+#### 1.2.2 The harness — `harness/`
 
-1. **Google Gemini** (free tier)
-2. **Groq** (Llama 3.3 70B, free, very fast — backup)
-3. **Mistral** (Mistral Small, free — third fallback)
+| Module | Job |
+|---|---|
+| `loop.py` | `run(RunConfig) -> RunResult`. The model → tools → model loop: failover that carries history forward, a switch to text-mode tools when a connection refuses native tools, one push when a model announces an action without a call, two nudges for an empty reply (then a truthful summary of what ran), parallel read-only calls (up to 4), no-repeat for side-effect tools, an approval gate for irreversible tools, budgets (`Budget.chat()`: 12 steps / 60 tool calls / 10 min; `Budget.ide()`: 40 / 200 / 30 min) and an honest close-out with tools off when a limit is hit. |
+| `adapters.py` | One adapter per wire format: `OpenAICompatAdapter` (OpenAI-compatible, Groq, Mistral, OpenRouter…), `GeminiAdapter` (REST `generateContent`, manual function calling), `AnthropicAdapter` (`/v1/messages`). Native tool calls where the connection supports them, text markup where it doesn't. `ProviderError(kind)` classifies every failure (auth, not_found, credits, rate_limit, quota, server, connectivity, timeout, tools_unsupported, context_overflow, media, …). Explicit (connect, read) timeouts; Stop interrupts the wait. Every reply is metered in `token_meter`. `simple_completion()` is the plain-text call Act Script uses. |
+| `markup.py` | Every text tool-call dialect models write: `<tool_call>` JSON / XML args / function style, DeepSeek DSML (`<｜DSML｜invoke …>`) and `<｜tool▁call▁begin｜>` tokens, Kimi/pipe tokens, Mistral `[TOOL_CALLS]`, harmony, `<|python_tag|>`, Qwen3, `[[name(...)]]`, fenced `tool_code`. `extract_calls()` runs them; `strip_markup()` guarantees none reaches the user. |
+| `registry.py` | The live tool set (`active_specs`, from `agent_tools` + permissions), strict name resolution, argument repair against the schema, per-tool timeouts, result caps (12k chars), risk levels. On the Qt GUI thread tools run inline (no deadlock). |
+| `approval.py` | Irreversible tools (`send_email`, `ide_git_push`, `remove_ai_model`, `delete_task`, `forget`) run only when the user asked for them, confirmed a pending one, or an approver says yes. |
+| `context.py` | Keeps the history under the budget's size by folding the oldest steps into a summary. |
+| `trace.py` | One JSONL trace per run under `<memory>/traces/YYYY-MM-DD/` (`FRIDAY_TRACE=0` turns it off). |
+
+The two bugs that led to it: a DeepSeek model's DSML tool markup showed up
+raw in the Chat panel and nothing ran (no DSML dialect, and custom
+connections got no native tools); now every reply goes through
+`markup.extract_calls`, and custom connections get native tools.
 
 Conversation continuity travels with Think on **every** surface: the IDE
 chat panel builds a fresh AIWorker per message, so memory context
@@ -160,22 +181,22 @@ direction" text.
 ### 1.3 Act — `agent_tools.py` (+ `app_panels.py`, `ide/ide.py`)
 This is where an LLM reply can reach for a tool instead of (or in addition
 to) just answering in words. Every tool is a plain, type-hinted, docstring-
-documented Python function in `agent_tools.py` — Gemini introspects these
-directly (`GEMINI_TOOLS`), while Groq/Mistral get an explicit JSON schema
-version of the same functions (`TOOL_SCHEMAS`) plus a manual dispatch loop
-(`call_tool()`). The ~82 tools fall into clear groups:
+documented Python function in `agent_tools.py`. The harness offers every
+model the JSON-schema version of them (`TOOL_SCHEMAS`, trimmed by Agent
+Mode and permissions — `harness/registry.py`) and runs each call through
+`call_tool()`. The ~82 tools fall into clear groups:
 
 | Category | Examples | What it touches |
 |---|---|---|
 | **Plain file access** | `read_file`, `write_file`, `edit_file`, `list_directory` | Anywhere on disk the OS user can reach — unscoped, for general assistant use outside the IDE |
-| **App/window management** | `agent_mode_on/off`, `open_app`, `close_app`, `minimize_app`, `restore_app`, `maximize_app`, `list_open_apps`, `type_in_app`, `save_app_file` | The IDE panel + native app panels (Chrome/Notepad/Calculator/Settings) — see §2, the single-active-panel model |
+| **App/window management** | `agent_mode_on/off`, `open_app`, `close_app`, `minimize_app`, `restore_app`, `maximize_app`, `list_open_apps` | The IDE panel + Friday's own panels (Browser/To-do/Settings/Chat/…) — see §2, the single-active-panel model |
 | **IDE workspace files** | `ide_create_file`, `ide_write_file`, `ide_edit_file`, `ide_read_file`, `ide_rename`, `ide_copy`, `ide_move`, `ide_search_workspace`, `ide_workspace_tree`, `ide_analyze_file_for_deletion` → `ide_delete_file`, `ide_analyze_folder_for_deletion` → `ide_delete_folder` | Scoped **only** to the IDE's currently-open workspace folder (`WorkspaceFS` in `ide.py`) — a path can never resolve outside it |
 | **IDE tabs/editor UI** | `ide_open_file` (opens/focuses a *visible* tab — text, image, or PDF — unlike `ide_read_file`, which never touches the UI), `ide_switch_tab`, `ide_list_open_tabs`, `ide_close_tab`, `ide_get_active_tab_content` (reads the live, possibly-unsaved buffer), `ide_save_file`/`ide_save_all` (native Ctrl+S/Save All, capturing live human edits `ide_write_file` can't see), `ide_goto_line`, `ide_find_replace`, `ide_undo/redo`, `ide_editor_action` | The open editor/tab UI itself |
 | **IDE run/build/terminal** | `ide_run_file`, `ide_run_project`, `ide_build_project`, `ide_list_tasks`/`ide_run_task` (every auto-detected npm/pytest/cargo/make/... task by name, not just the one obvious run/build task), `ide_stop_task`, `ide_run_terminal_command`, `ide_get_terminal_output`, `ide_clear_terminal`, `ide_clone_repository`, `ide_open_in_browser` | The IDE's integrated terminal/task runner |
 | **IDE layout/view control** | `ide_set_theme`, `ide_toggle_view` (show/hide sidebar/terminal/minimap), `ide_show_sidebar` (switch *which* sidebar view — explorer/search/git/run/extensions — and ensure it's visible), `ide_zoom`, `ide_set_opacity`, `ide_toggle_always_on_top`, `ide_toggle_maximize` | The IDE window's own chrome |
 | **IDE git** | `ide_git_init/status/add/commit/push/pull/branch/checkout` | A workspace's `.git`, via subprocess (any other git operation — diff, log, stash, rebase, reset, ... — is reachable too, just via `ide_run_terminal_command` rather than a dedicated wrapper) |
 | **Time / web / calendar** | `get_current_datetime`, `web_search`, `list_calendar_events`, `create_calendar_event` | Tavily (web search), Google Calendar |
-| **Memory & tasks** | `remember`, `recall`, `forget`, `add_task`, `list_tasks`, `complete_task`, `delete_task` | `memory.py`'s encrypted on-disk folder store — see §1.4. Always available, unlike the IDE-gated tools above |
+| **Memory & to-do** | `remember`, `recall`, `forget`, `add_task`, `list_tasks`, `complete_task`, `update_task`, `delete_task`, `manage_task_lists` | `memory.py`'s encrypted on-disk folder store — see §1.4; the to-do tools go through `todo_data.py` (§2.2), the same layer the To-do panel uses. Always available, unlike the IDE-gated tools above |
 
 Deliberately **not** included anywhere: any destructive/irreversible action
 on files outside the IDE's own workspace. Inside the IDE's own workspace,
@@ -244,7 +265,7 @@ postmortem) and is worth keeping in mind for any future change here:
    that delivery is silently dropped forever, which is what made
    messages typed into this panel appear to freeze/never go through.
 3. **`AIWorker`'s own background thread** (its `run()`), where the
-   actual Gemini/Groq/Mistral call happens, is not safe to touch either
+   actual model call (the harness) happens, is not safe to touch either
    Qt or Tk widgets from directly either — same reasoning as above,
    confirmed directly by reproduction: a `QTimer.singleShot()` scheduled
    from a thread with no Qt event dispatcher of its own silently never
@@ -271,7 +292,7 @@ lives in `memory.py`'s own module docstring, so it isn't duplicated here
 |---|---|
 | `facts/` | Deliberately-saved facts/preferences (`remember`/`recall`/`forget` tools below), one encrypted file per fact, each with an embedding — semantic ("vector DB") search |
 | `conversations/<session-id>/` | Every exchange, logged automatically (no tool call needed) after each reply, also embedded — one folder per run of the app, one file per turn — the same semantic search, over the raw transcript, across every session |
-| `tasks/<id>/` | Structured to-dos (`add_task`/`list_tasks`/`complete_task`/`delete_task`) — one folder per task, plain exact fields, no embedding involved |
+| `tasks/<id>/` | The To-do list (§2.2) — one folder per task, plain exact fields (text, status, list, priority, due date/time, reminder, notes, parent for subtasks, order), no embedding involved. The named lists themselves live in `kv/todo_lists` |
 | `kv/` | Small key→value session state, one encrypted file per key — the "localStorage" role, given there's no browser here to provide a literal one |
 | `uploads/`, `generated/{images,videos,documents}/` | Empty scaffolding reserved for upcoming features (uploading files to Friday; Friday-generated media) — not wired to anything yet, just given a stable, organized, individually-addressable home in advance |
 
@@ -384,8 +405,8 @@ screen *right now*. `AIWorker._load_environment_context()` calls this
 once per reply (on the background thread, same reasoning as the memory
 lookup) and gets back a short, always-current block covering:
 
-- Every open panel — the IDE itself, plus native apps Friday opened
-  (Notepad, Calculator, a browser, ...) — and whether each is open or
+- Every open panel — the IDE itself, plus the panels Friday opened
+  (the Browser, To-do, Settings, ...) — and whether each is open or
   minimized.
 - Which *one* of those, if any, currently holds the shared maximized/
   focused slot (§2's single-active-panel model) — marked as "currently
@@ -421,24 +442,24 @@ Friday owns two kinds of on-screen panel, unified under one shared rule:
   windows Friday can't embed (Chrome — see that file's module docstring
   for why), a real OS window reparented into a Friday-drawn frame
   (Calculator, `EMBEDDABLE_APPS`), and fully-native panels with no real
-  OS process behind them at all (Notepad, Settings — `CUSTOM_PANEL_APPS`).
-  Notepad is a Tk `Toplevel` subclass with CustomTkinter chrome
-  (`notepad_panel.py`); Settings is a Qt Quick (QML) window
-  (`settings_panel/`) behind a small adapter that speaks the same panel
-  protocol — see §2.1. Keeping the Tk panels as native top-levels
+  OS process behind them at all (To-do, Settings, Chat, Browser, … —
+  `CUSTOM_PANEL_APPS`). To-do (`todo_panel/`, §2.2), Settings
+  (`settings_panel/`), Chat and the Browser are Qt Quick (QML) windows
+  behind a small adapter that speaks the same panel protocol — see §2.1;
+  Image/Video Generation are Tk `Toplevel`s with CustomTkinter chrome. Keeping the Tk panels as native top-levels
   preserves the exact geometry and window handle behavior expected by the
   panel manager and embedded-app host.
   Panel chrome and controls use CustomTkinter; Tk-native text editors,
   scroll canvases, and the embedded native-window host remain Tk widgets
   where their underlying Tk behavior is required.
 
-Conceptually, the IDE, Notepad, and Settings are all **Friday's own
+Conceptually, the IDE, To-do, and Settings are all **Friday's own
 custom work surfaces** — tools Friday itself reaches for to get things
-done (writing and running code in the IDE; drafting or reading plain text
-in Notepad; reviewing/adding AI model API keys in Settings) — rather than
+done (writing and running code in the IDE; keeping the user's to-do list
+in To-do; reviewing/adding AI model API keys in Settings) — rather than
 just app shortcuts being launched for the user's sake. They happen to
-live in different files (`ide/ide.py`'s editor, `notepad_panel.py`,
-the `settings_panel/` package), but
+live in different files (`ide/ide.py`'s editor, the `todo_panel/` and
+`settings_panel/` packages), but
 all three are governed by the exact same single-active-panel rule below,
 and all show up identically in `get_environment_snapshot()` (§1.5) as
 "panels," not as different kinds of thing. Settings specifically is
@@ -477,16 +498,15 @@ the same split memory.py's own docs/code follow:
   `_ensure_folder`/`_write_encrypted`/`_read_encrypted`/`_lock_down`
   primitives directly rather than duplicating them) at
   `<memory dir>/settings/ai_models.json.enc`. Seeded once, on first use,
-  with Friday's actual already-wired providers and their current env-var
-  keys (Gemini/Groq/Mistral under Thinking, Tavily under Research,
-  Gemini+Mistral's embedding models under Embedding, local Piper under
-  Audio Generation, local faster-whisper under Transcription). Thinking/
-  Planning/Coding/Review/Text Generation are now real, dedicated
-  dispatch targets — act_script.py's `region_pool()`/`ROLE_FACULTY` do a
-  fresh, uncached `settings_store.load()` on every Act Script run and
-  route that region's actual traffic through whatever's configured
-  there (falling back to Thinking's pool only if the region's own
-  faculty is empty), including a genuinely callable "+ Add Model" entry
+  with only key-less local capabilities (Kokoro/Piper under Audio
+  Generation, faster-whisper under Transcription) plus empty Tavily and
+  embedding slots for the user to paste keys into — nothing is read from
+  the environment. The text buckets (Voice/Thinking/Planning/Coding/
+  Review/Verify/Text Generation) are storage only and carry no routing
+  meaning: act_script.py's `region_pool(role)` does a fresh, uncached
+  `settings_store.load()` and hands every callable chat model from all
+  of them to `model_router.rank`, including any genuinely callable
+  "+ Add Model" entry
   (an OpenAI-compatible `/chat/completions` POST — see
   `_dispatch_generic_http`), not just a saved-for-later key. Image
   Generation remains provider scaffolding — no image-provider call
@@ -543,10 +563,9 @@ the same split memory.py's own docs/code follow:
   disk (at most one every 2 s, plus `flush()` on quit and when the panel
   closes). Listeners hear every change.
   - Call sites — every place Friday calls a model:
-    - `act_script._dispatch_*` (via `_meter`). This covers every added
-      provider, and the Friday chat's voice-extras path goes through
-      `call_model`.
-    - `agent_overlay`'s Gemini/Groq/Mistral chat paths (via `_meter_reply`).
+    - `harness.adapters.BaseAdapter._meter` — every chat, IDE and Act
+      Script model reply, for every provider (follow-up 33).
+    - `memory._meter_embedding` (Gemini/Mistral embeddings).
     - `memory._embed_via_gemini/_mistral`.
     - `friday_image.providers` (`_meter_image`, for all four cloud
       backends).
@@ -606,7 +625,7 @@ the same split memory.py's own docs/code follow:
     manager (pill under the circle, single-active-panel bookkeeping).
     `python -m settings_panel` runs it standalone.
 
-Wired into `app_panels.py` exactly the way Notepad is: `"settings"` is a
+Wired into `app_panels.py` exactly the way To-do is: `"settings"` is a
 `KNOWN_APPS` entry (aliases: "settings", "settings panel", "ai settings",
 "model settings", "api settings", "ai models", "model manager") and a
 `CUSTOM_PANEL_APPS` member, with `_CUSTOM_PANEL_CLASSES` mapping each
@@ -622,6 +641,68 @@ leave an inert, un-closeable blank window. Settings needs Friday's Qt app
 (it always exists inside Friday); without one the adapter raises a clear
 error and `open_app` reports it instead of opening nothing.
 
+
+### 2.2 The To-do panel — `todo_panel/` + `todo_data.py`
+
+The To-do panel replaced Notepad (`"open notepad"`/`"my notes"` open it;
+`notepad_panel.py` and the `type_in_app`/`save_app_file`/`read_app_text`
+tools are gone). It is a QML window on the same adapter as Settings
+(`TodoPanel(QmlPanelAdapter)`, `app_panels` key `"todo"`), so it opens with
+the shared animation, glows when active, follows theme switches, minimizes
+to a pill and keeps the panel clock up like every other panel.
+
+- **One data layer, three users.** `todo_data.py` owns the lists
+  (`kv/todo_lists`) and tasks (`memory.py`'s encrypted `tasks/`): add,
+  update, done (completing a task completes its subtasks; reopening a
+  subtask reopens its parent), delete (with subtasks), reorder, lists
+  (add/rename/delete — deleting a list deletes its tasks), views
+  (Today = overdue + today; Planned = grouped Overdue/Today/Tomorrow/Next
+  7 days/Later; All = grouped by list; Completed; one list), counts and
+  natural-language due dates (`parse_due`: "tomorrow 5pm", "fri",
+  "in 2 hours", "25/12", …). The panel, Friday's voice tools and the clock
+  all go through it, and every write notifies listeners — so a task Friday
+  adds by voice appears in the open panel within ~15 ms, and one the user
+  ticks off in the panel is what Friday sees next.
+- **Panel (`todo_panel/backend.py` + `qml/`).** Sidebar (search, Today/
+  Planned/All/Completed with counts — the Today badge turns red when
+  something is overdue — and the named lists with rename/delete), a quick
+  add bar (`!high`, `#work` tokens plus due/priority/list chips with a
+  date picker), the grouped task list (checkbox, due/priority/list/
+  subtask/notes chips, hover actions, drag to reorder, right-click menu,
+  Active/Done/All filter, delete with Undo), and a right-hand details
+  drawer (title, due + reminder, priority, list, subtasks, autosaved
+  notes). Rows are a `QAbstractListModel` updated by diff, so the list
+  animates instead of resetting.
+- **Kanban board (default layout).** Columns come from the task itself
+  (`todo_data.column()`): `done` if completed, else `doing` when its
+  `stage` is "doing", else `todo` — `stage` is cleared whenever a task is
+  completed, so reopening lands in To do. `todo_data.board(view)` returns
+  the three columns for any sidebar view (subtasks stay on their parent's
+  card); `set_column(id, col, before_id)` applies a drop (Done completes,
+  leaving Done reopens) and places the card above `before_id` among its
+  list's siblings, or at the end. The layout ("board"/"list") is a pref in
+  `kv/todo_prefs`. In the panel, `TodoBackend` keeps one diffed
+  `TaskRowModel` per column (`columnModel`, `columnCounts`) plus slots
+  `moveCard`, `setColumn`, `addToColumn`, `clearDoneColumn`, `setLayout`;
+  `boardSorted` is true for Today/Planned, where cards keep due-time order
+  and a drop only changes the column. QML: `Board.qml` (horizontal
+  Flickable, drag state, the ghost card, edge auto-scroll, `dropAt` — also
+  the tests' entry point), `BoardColumn.qml` (header, count, inline add,
+  Clear, card ListView, drop line), `BoardCard.qml` (a `DragHandler` with
+  the normal drag threshold, so a click still opens the details). The
+  card ListViews deliberately have no add/remove/displaced transitions:
+  with late-settling card heights they raced the row diffs (gaps, cards
+  stuck at opacity 0).
+- **Voice.** `add_task`, `list_tasks` (`status="in progress"` too),
+  `complete_task` (and `undo`), `update_task` (`status=` moves a card
+  between the board's columns), `delete_task`, `manage_task_lists`
+  (`agent_tools.py`, "To-do list" section; permission group "tasks").
+- **Reminders.** A task with a due time rings once at that minute through
+  the panel clock's alarm (`friday_overlay/clock.py` `check_due` →
+  `todo_data.due_reminders`): the clock card says "To-do", Friday speaks
+  it, and the card offers Snooze, Dismiss and **Done** (ticks it off).
+  Reminders missed while Friday was off stay quiet.
+
 ---
 
 ## 3. File-by-file map
@@ -629,13 +710,16 @@ error and `open_app` reports it instead of opening nothing.
 ### Core brain / UI
 | File | Role |
 |---|---|
-| `agent_overlay.py` | Entry point. The floating circle (`CircleOverlay`), the Think worker (`AIWorker`), provider fallback, voice confirmation and the Idle/Listening/Loading/Responding state machine. Run this to start Friday. |
+| `agent_overlay.py` | Entry point. The floating circle (`CircleOverlay`), the Think worker (`AIWorker`, which builds the plan and hands the turn to `harness/`), voice confirmation and the Idle/Listening/Loading/Responding state machine. Run this to start Friday. |
 | `overlay_speech.py` | Listen/Speak details split out of `agent_overlay.py`: text-to-speech (`SpeechWorker`), wake word and microphone listening (`VoiceListenWorker`). Re-exported by `agent_overlay.py` under the original names. |
 | `voice_gate.py` | Pure-logic gate that keeps the mic off until the user turns voice chat on (long-press on the circle). |
-| `agent_tools.py` | The Act layer: every tool the LLM can call, single-active-panel placement and the Tk-thread bridge to the IDE and panels. Tool docstrings double as Gemini's tool descriptions. |
-| `tool_schemas.py` | Short tool/parameter descriptions for Groq/Mistral. `build_tool_schemas()` takes types and required-ness from the real signatures in `agent_tools.py`, so the two can't drift. |
+| `agent_tools.py` | The Act layer: every tool the LLM can call, single-active-panel placement and the Tk-thread bridge to the IDE and panels. |
+| `tool_schemas.py` | The tool/parameter descriptions every model gets through the harness. `build_tool_schemas()` takes types and required-ness from the real signatures in `agent_tools.py`, so the two can't drift. |
+| `harness/` | The one production harness every model runs through: loop, adapters (OpenAI-compatible / Gemini / Anthropic), tool-markup parsing, tool registry, approval gate, context folding, traces. See §1.2.2. |
 | `browser_tools.py` | Playwright-backed `browser_*` tools (navigate, read, click, fill, console). |
 | `act_script.py` | The Act Script engine behind `ide_run_act_script`: classify a build request, plan, run and verify steps, and report honestly. |
+| `model_router.py` | The automatic model router: ranks the Settings chat models for each step (capability, score, health, cost/speed profile, independence), tracks recent failures, and names the model on each progress line. |
+| `act_scripts/` | Per-panel Act Scripts. `engine.py` is the shared step loop (Understand → Plan → Act → Check → Recover → Ask first → Report; Quick/Guided/Deep; 30-step cap; pause and resume); `browser.py` is the Browser panel's script behind the `browser_run_task` tool (guide: `browser.md`). Scripts name the step's needs (understand, planning, browse, writing, review), never a model. |
 | `memory.py` | The Remember layer: encrypted per-file store under `~/.friday/` for semantic memories, tasks, conversation turns and a key/value cache. |
 | `user_profile.py` | The user's own profile (name, preferences, GitHub authors, web credentials), Fernet-encrypted next to the settings store. |
 | `provider_autodetect.py` | "Paste any key" support: guesses the provider and endpoint from a key's format. |
@@ -643,15 +727,15 @@ error and `open_app` reports it instead of opening nothing.
 ### Panels
 | File | Role |
 |---|---|
-| `app_panels.py` | `AppPanelManager`: opens, embeds, minimizes-to-pill and closes Friday's panels (IDE, Notepad, Chat, Image, Video, Settings…). |
+| `app_panels.py` | `AppPanelManager`: opens, embeds, minimizes-to-pill and closes Friday's panels (IDE, Browser, To-do, Chat, Image, Video, Settings…). |
 | `window_backend.py` | OS process-launch and win32 window primitives (`RealLauncher`, `RealWindowBackend`, `_PanelHostBridge`), swappable for fakes in tests. |
 | `panel_ui.py` | Shared layout constants and positioning helpers for the native panels. |
-| `notepad_panel.py` | `CustomNotepadPanel`, Friday's own Notepad (Friday types into it directly). |
+| `todo_panel/` | The To-do panel in Qt Quick (QML): `backend.py` (row models, views, board columns, actions, live store listener), `qml/` (kanban board, sidebar, task rows, details drawer, date picker), `TodoPanel` adapter — see §2.2. Replaced Notepad. |
+| `todo_data.py` | The single to-do data layer: lists, tasks, subtasks, views/grouping, counts, natural-language due dates, reminders. Used by the panel, the voice tools and the clock. |
 | `conversation_panels.py` | Native Toplevel hosts for the Chat, Image and Video child apps below. |
 | `friday_chat/` | Quiet Chat interface: model, view, widgets, icons, encrypted storage, live provider bridge. |
-| `friday_image/` | Quiet Image interface. Cloud-only rendering via `providers.py` (Cloudflare Workers AI, Stability, OpenAI-compatible, Ideogram). |
-| `friday_video/` | Quiet Video interface: local deterministic motion rendering. |
-| `friday_media/` | Code shared by Image and Video: icon bank, widgets/scroll frame, `EncryptedPanelStore`. `friday_image`/`friday_video` keep thin `icons.py`/`widgets.py` re-exports. |
+| `friday_image/` | Quiet Image interface. Cloud-only rendering via `providers.py` (Cloudflare Workers AI, Stability, OpenAI-compatible, Ideogram). Keeps its own `icons.py`, `widgets.py` and `storage.py`. |
+| `friday_video/` | Quiet Video interface: local deterministic motion rendering. Keeps its own `icons.py`, `widgets.py` and `storage.py`. |
 | `image_backend_resolver.py` | Picks the Image panel's backend from the keys in Settings. |
 | `settings_panel/` | Settings panel in Qt Quick (QML): models and API keys by faculty, profile, credentials — see §2.1. |
 | `settings_store.py` | Encrypted settings data, seed defaults, `mask_key()`. |
@@ -666,23 +750,40 @@ error and `open_app` reports it instead of opening nothing.
 | File | Role |
 |---|---|
 | `ide/ide.py` | Friday's code editor (~10,100 lines): explorer, tabs, terminal, git, run/build detection, themes, chat overlay. Also runs standalone: `python ide/ide.py [folder]`. |
-| `ide/quiet/` | The Quiet workspace redesign: CTk chrome, panels, chat, debugger (`debug_session.py`, `_debug_driver.py`), diagnostics, tokens and icons. |
+| `ide/friday_ide/` | The IDE (Qt Quick/QML): `app.py` controller + mixins (editor, explorer, runner, search, chat, git, window), `qml/` views, `services/` (debugger `debug_session.py`/`_debug_driver.py`, diagnostics, chat voice). |
 | `ide/media_codecs.py` | Pure-Python BMP/TGA/JPEG decoders and PDF helpers for the file-preview pane. |
 | `ide/tests/` | The IDE's own suite (`python ide/tests/run_all.py`, 279 checks). |
 | `launch_ide.py` | Starts the IDE alone, with no voice stack or API key. |
 
-### Runtime prompts (`prompts/`)
+### Runtime prompts (repo root)
+These live in the repo root, next to `agent_overlay.py`, which loads them from there.
+
 | File | Role |
 |---|---|
 | `personality.md` | Friday's tone and behavior. Becomes `SYSTEM_PROMPT`; edit this, not code. |
 | `thinking_skills.md` | Reasoning method appended to the system prompt — see §1.2. |
 | `speech_delivery.md` | Pacing and bracket cues (`[pause]`, `[sighs]`…) that `overlay_speech.py` acts on. |
-| `development_skill.md`, `FRONTEND_SKILL.md`, `UI_UX_FRONTEND_DESIGN_RESEARCH.md` | Build skills Friday reads on demand (`_read_own_skill_file`). |
+| `development_skill.md`, `FRONTEND_SKILL.md` | Build skills: `development_skill.md` is loaded into the prompt, `FRONTEND_SKILL.md` is read on demand (`_read_own_skill_file`). |
+| `reference/UI_UX_FRONTEND_DESIGN_RESEARCH.md` | Design research read on demand; `_read_own_skill_file` falls back to `reference/`. |
+| `reference/FRIDAY_IDE_CAPABILITIES.md`, `reference/IDE_CAPABILITY_AUDIT.md` | IDE capability notes and the IDE changelog. |
+
+### Frontend skill folder (`frontend_skill/`) and `frontend_kit.py`
+| Path | Role |
+|---|---|
+| `frontend_skill/INDEX.md` | The compulsory step-by-step sequence (steps 1–15) across the three pillars, plus the tools. Appended to `ide_get_frontend_skill()`. |
+| `frontend_skill/PROJECT_TYPE.md` | Step 1: the quick selector (landing page, marketing site, SPA, web app) and which steps each type must do. Also appended to `ide_get_frontend_skill()`. |
+| `frontend_skill/OPERATING_RULES.md` | Step 2: house rules, the never list, definition of done. |
+| `frontend_skill/appearance/` | Steps 6–9: `01_design_tokens`, `02_layout_geometry`, `03_motion_effects`, `04_visual_assets`, plus the optional `05_named_styles` (taste-skill classics). |
+| `frontend_skill/interface/` | Steps 10–13: `01_component_states`, `02_user_feedback`, `03_accessibility`, `04_dynamic_controls`. |
+| `frontend_skill/workflow/` | Steps 3–5 and 14–15: `01_architecture_setup`, `02_content_strategy`, `03_state_and_data`, `04_build_and_verify`, `05_delivery_hygiene`. |
+| `frontend_skill/_source/taste-skill/` | Upstream taste-skill (MIT): `SKILL.md`, `references/`, `library/*.json`, hero demos, page models. Readable as `source/<name>`. |
+| `frontend_skill/_kit/assets/` | The CSS/JS system copied into a project by `ide_frontend_install_kit` (effects, components and scenes only with `include_effects=True`). |
+| `frontend_kit.py` | Stdlib-only engine. It holds the skill catalogue in step order, with a resolver that maps the old phase paths to the new ones. It runs the deal (palettes, type, hero, section parts, moments; `project_type` trims it for SPA and web app; history in `<workspace>/.friday/design-history.json`). It also installs the kit and runs the static page checker behind `ide_frontend_check_page`. |
 
 ### Tests and tools
 | File | Role |
 |---|---|
-| `dev_tests/` | Project-wide regression suite (~69 files). Run any file directly: `python dev_tests/<file>.py`. |
+| `dev_tests/` | Project-wide regression suite (~90 files). Run any file directly: `python dev_tests/<file>.py`. |
 | `tools/` | Stand-alone helpers: `diagnose_mic.py`, `list_voices.py`, `setup_piper_voice.py`, `test_embedding_standalone.py`. |
 
 ### Config and assets
@@ -690,8 +791,9 @@ error and `open_app` reports it instead of opening nothing.
 |---|---|
 | `requirements.txt` / `requirements-ide.txt` | Full dependencies / IDE-only dependencies. |
 | `RUN_FRIDAY.bat` | One-click Windows launcher (installs requirements, starts the circle). |
-| `.env` (not committed) | Optional fallback for `TAVILY_API_KEY` and embedding keys. Chat-model keys live only in Settings. |
+| *(no `.env`)* | Every key — chat models, Tavily, embeddings — lives only in Settings → Keys & Connect (encrypted). |
 | `previews/` | Screenshots used in `README.md`. |
+| `docs/` | Panel integration notes (`IDE.md`, `QUIET_*`, `CLOUD_IMAGE_PROVIDER.md`). |
 
 ---
 
@@ -708,11 +810,11 @@ scaffolding — **do not remove these**:
   `agent_tools.py`'s unified placement system any more (a panel there is
   always either fully maximized or fully minimized, nothing smaller), but
   kept as the standalone/no-`agent_host` fallback path (e.g. a bare
-  `AppPanelManager(agent_host=None)`, or `tools/test_embedding_standalone.py`)
+  `AppPanelManager(agent_host=None)`)
   and are directly exercised by `dev_tests/test_app_panels.py`.
 - **`RealLauncher.launch`'s unused `file_path` parameter** — kept for
   backward source-compatibility with any caller still passing it, per its
-  own docstring; Notepad no longer routes through this launcher at all.
+  own docstring; no current panel routes through this launcher at all.
 - **Various Tkinter/Qt event-handler overrides** (`paintEvent`,
   `mousePressEvent`, `_key_return`, etc. in `ide.py`/`agent_overlay.py`) —
   invoked by the GUI framework itself via polymorphism/dynamic dispatch,
@@ -725,12 +827,10 @@ Earlier passes removed `PILL_GAP`, `FILE_COLORS` and a dead `X if False
 else Y` branch. The 2026-11 clean-up (branch `cleanup`) additionally:
 
 - deleted committed `.pyc` files (5.6 MB), historical audit/verification
-  docs and a stale nested test copy; moved runtime prompts to `prompts/`;
+  docs and a stale nested test copy;
 - fixed real bugs the stale tests exposed (IDE minimize/restore messages,
   Image panel success marker, a Tk "main thread is not in main loop" crash
   from CTkOptionMenu's internal dropdown font, IDE `sys.path` order);
-- merged the duplicated Image/Video icons, widgets and storage into
-  `friday_media/`;
 - removed verified-dead code: `RealTyper` and the `pywinauto` path,
   `LocalArtBackend`, `ProviderPlaceholderMessage`, `save_state`/
   `load_state`, `export_notes`, `ease_out_back`, `find_hwnd_for_pid` and
@@ -738,3 +838,18 @@ else Y` branch. The 2026-11 clean-up (branch `cleanup`) additionally:
 - generated tool schemas from the real signatures (`tool_schemas.py`);
 - trimmed long bug-history comments and docstrings to their summaries
   (tool docstrings untouched — Gemini reads them).
+
+The 2026-11-27 workspace clean-up removed what no code or test used:
+
+- the one-off patch scripts and patches (`apply_check_fix.py`,
+  `apply_profile_restyle.py`, `fix-check-all.patch`,
+  `tokenharbor-provider.patch`) and the `*.bak-checkfix` backups;
+- the `prompts/` folder, which held stale copies of the root prompt files
+  (nothing loaded it);
+- `friday_media/`, which nothing imported (the Image and Video panels never
+  switched to it);
+- `settings_qml/`, the old Settings preview replaced by `settings_panel/`,
+  and its test `dev_tests/test_settings_qml.py`;
+- `reference/ARCHITECTURE.md` and `reference/CODE_AUDIT_REPORT.md` (old copies),
+  `previews/panels_ui_preview.html`, a nested `floating-agent-python/` test copy,
+  and every committed `__pycache__/`.

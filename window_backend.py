@@ -8,12 +8,11 @@ that actually constructs and uses them.
 
 These are all deliberately small, pluggable backends (see this module's
 classes' own docstrings) so AppPanelManager is testable without a real
-Windows desktop or a real Chrome/Calculator to launch -- see
+Windows desktop or a real native app to launch -- see
 dev_tests/test_app_panels.py's Fake* classes, which stand in for these
 by matching the same small interface rather than subclassing them.
 """
 
-import os
 import platform
 import re
 import subprocess
@@ -21,7 +20,6 @@ import sys
 import threading
 import time
 import tkinter as tk
-from shutil import which as _which
 
 
 class RealLauncher:
@@ -32,55 +30,23 @@ class RealLauncher:
     there instead of silently failing outright.
     """
 
+    # app key -> callable(system, url) returning the argv to launch. Empty
+    # since Chrome and Calculator were removed as panels (Friday's own
+    # Browser panel handles the web); kept as the one place a future
+    # native app would be registered.
+    COMMANDS = {}
+
     def launch(self, app_key, url=None, file_path=None, content=None):
-        """Returns a subprocess.Popen (or raises). `url` only matters
-        for "chrome" (opened as a new tab of an already-running Chrome
-        if one exists -- real Chrome's own well-known single-instance
-        remoting handles that distinction entirely on its own, nothing
-        extra needed here). Notepad/Settings are never launched through
-        here -- they're CUSTOM_PANEL_APPS (see app_panels.py's own
-        module docstring), handled entirely by
-        AppPanelManager._open_custom_panel instead, with no real OS
-        process at all. `file_path`/`content` are unused but kept in
-        this signature for backward source compatibility with anything
-        still calling this directly."""
-        system = platform.system()
-        if app_key == "chrome":
-            args = self._chrome_command(system, url)
-        elif app_key == "calculator":
-            args = self._calculator_command(system)
-        else:
+        """Returns a subprocess.Popen (or raises). Every app Friday opens
+        today is one of his own built-in panels (CUSTOM_PANEL_APPS, see
+        app_panels.py) handled by AppPanelManager._open_custom_panel, so
+        nothing reaches here unless a native app is registered in
+        COMMANDS. `file_path`/`content` are unused but kept in this
+        signature for backward source compatibility."""
+        command = self.COMMANDS.get(app_key)
+        if command is None:
             raise ValueError(f"don't know how to open '{app_key}'")
-        return subprocess.Popen(args)
-
-    def _chrome_command(self, system, url):
-        if system == "Windows":
-            candidates = [
-                os.path.expandvars(
-                    r"%ProgramFiles%\Google\Chrome\Application\chrome.exe"),
-                os.path.expandvars(
-                    r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe"),
-                os.path.expandvars(
-                    r"%LocalAppData%\Google\Chrome\Application\chrome.exe"),
-            ]
-            exe = next((c for c in candidates if os.path.isfile(c)), "chrome.exe")
-            return [exe] + ([url] if url else [])
-        if system == "Darwin":
-            args = ["open", "-a", "Google Chrome"]
-            if url:
-                args.append(url)
-            return args
-        args = ["google-chrome"]
-        if url:
-            args.append(url)
-        return args
-
-    def _calculator_command(self, system):
-        if system == "Windows":
-            return ["calc.exe"]
-        if system == "Darwin":
-            return ["open", "-a", "Calculator"]
-        return ["gnome-calculator"] if _which("gnome-calculator") else ["xcalc"]
+        return subprocess.Popen(command(platform.system(), url))
 
 
 class RealWindowBackend:
@@ -507,10 +473,9 @@ class RealTyper:
     path is unit-testable with a fake, without a real Windows desktop
     or pywinauto installed.
 
-    Currently unused in practice: Notepad -- the only app type_text
-    ever drives -- moved to CustomNotepadPanel.type_text_into_active()
-    (direct, 100%-reliable manipulation of Friday's own Tk widget, no
-    foreign window or optional dependency needed at all). Kept around,
+    Currently unused in practice: Notepad -- the only app it ever drove
+    -- became Friday's own panel and was later replaced by the To-do
+    panel, and AppPanelManager.type_text was removed. Kept around,
     still fully wired into AppPanelManager's constructor, purely as a
     ready building block for some future app that genuinely only has a
     real foreign window to drive and no Friday-native alternative.
@@ -534,7 +499,7 @@ class RealTyper:
 
 
 class _PanelHostBridge:
-    """Tiny analogue of agent_tools._TkThreadBridge, dedicated to this
+    """Tiny analogue of agent_tools._QtThreadBridge, dedicated to this
     module's own hidden Tk root. Guards against the classic self-
     deadlock a naive version of this would hit: a pill's own click
     handler (restore) runs *on* this same Tk thread -- as a normal Tk

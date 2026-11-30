@@ -1,208 +1,152 @@
-"""Problems / Output / Debug-console tab suites.
-
-Every surface under test is wired to the real backends landed in this
-change: the PROBLEMS list reads findings from quiet.diagnostics (real
-python compile + pyflakes/ruff when importable), OUTPUT channels get
-lines from real subsystem events only, and the DEBUG CONSOLE drives a
-live bdb subprocess via quiet.debug_session.
-"""
+"""Problems / Output / Debug Console panels and a real debug session
+(QML IDE). The debugger is the real bdb subprocess driven through the
+same controller methods the QML buttons call."""
 import os
-import shutil
-import sys
-import tempfile
-import time
-import traceback
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
-_ROOT = os.path.dirname(_HERE)
-sys.path.insert(0, _ROOT)
-sys.path.insert(0, _HERE)
-os.environ.setdefault("DISPLAY", ":99")
-import tkinter.messagebox as MB
-MB.showerror = lambda *a, **k: None
-MB.showinfo = lambda *a, **k: None
-MB.askyesnocancel = lambda *a, **k: False
-MB.askokcancel = lambda *a, **k: True
-import ide as V
-V.messagebox = MB
-V.IDEApp.open_url = lambda self, u: None
-from _fixtures import make_code_workspace
-
-W = make_code_workspace(tempfile.mkdtemp(prefix="idedbg"))
-DEBUG_TARGET = os.path.join(W, "debug_me.py")
-with open(DEBUG_TARGET, "w", encoding="utf-8") as fh:
-    # LINE MAP matters: the breakpoint line must be a real statement.
-    fh.write("def add(a, b):\n"      # 1
-             "    s = a + b\n"        # 2
-             "    return s\n"         # 3  <- breakpoint here
-             "\n"                     # 4
-             "\n"                     # 5
-             "total = add(10, 13)\n"  # 6
-             "print('sum =', total)\n")  # 7
-
-P = []
-F = []
+from _qt import T
 
 
-def chk(n, c, d=""):
-    (P if c else F).append(f"{n} {d}")
-    print(("  OK   " if c else "  FAIL ") + n + "  " + str(d), flush=True)
+def fixture(w):
+    from _fixtures import make_code_workspace
+    make_code_workspace(w)
+    with open(os.path.join(w, "debug_me.py"), "w", encoding="utf-8") as fh:
+        # LINE MAP matters: the breakpoint line must be a real statement.
+        fh.write("def add(a, b):\n"        # 1
+                 "    s = a + b\n"          # 2
+                 "    return s\n"           # 3  <- breakpoint here
+                 "\n"                       # 4
+                 "\n"                       # 5
+                 "total = add(10, 13)\n"    # 6
+                 "print('sum =', total)\n")  # 7
+    return w
 
 
-def wait_for(cond, timeout=10.0):
-    """Pump Tk until the async backend (thread/subprocess) delivers."""
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        app.update()
-        if cond():
-            return True
-        time.sleep(0.05)
-    return cond()
-
-
-app = V.IDEApp(W)
+t = T("idedbg", fixture=fixture)
+app, W = t.app, t.W
+TARGET = os.path.abspath(os.path.join(W, "debug_me.py"))
 
 
 def console_text():
-    return app.panel.dbg.get("1.0", "end")
+    return "".join(r["text"] for r in app.debugModel.rows)
 
 
-def main():
-    panel = app.panel
+def output_text():
+    return "".join(r["text"] for r in app.outputModel.rows)
 
-    # ---- the four tabs now own real, distinct pages --------------------
-    if not app.panel_visible:
-        app.toggle_panel()
-    app.update()
-    chk("4 paged tabs", set(getattr(panel, "_pages", {})) ==
-        {"TERMINAL", "PROBLEMS", "OUTPUT", "DEBUG CONSOLE"})
-    packed = lambda n: getattr(panel._pages[n], "winfo_manager", lambda: ""
-                               )()
-    panel._sel("PROBLEMS"); app.update()
-    chk("problems page packed", packed("PROBLEMS") == "pack"
-        and packed("TERMINAL") == "")
-    panel._sel("OUTPUT"); app.update()
-    chk("output page packed", packed("OUTPUT") == "pack"
-        and packed("PROBLEMS") == "")
-    panel._sel("TERMINAL"); app.update()
 
-    # ---- problems: workspace scan must find a seeded bug ---------------
-    buggy = os.path.join(W, "buggy_scan.py")
-    with open(buggy, "w") as fh:
-        fh.write("x = (\n")  # real syntax error
+def page(name):
+    return next((it for it in t.items() if it.metaObject().className().startswith(name)), None)
+
+
+def body(t):
+    # ---- four real, distinct pages --------------------------------------
+    views = {"terminal": "TerminalView", "problems": "ProblemsView",
+             "output": "OutputView", "debug": "DebugConsoleView"}
+    t.chk("4 paged tabs", all(page(v) is not None for v in views.values()))
+    app.show_panel("problems"); t.pump(0.2)
+    t.chk("problems page shown", page("ProblemsView").isVisible()
+          and not page("TerminalView").isVisible())
+    app.show_panel("output"); t.pump(0.2)
+    t.chk("output page shown", page("OutputView").isVisible()
+          and not page("ProblemsView").isVisible())
+    app.show_panel("terminal"); t.pump(0.2)
+
+    # ---- problems: workspace scan must find a seeded bug ------------------
+    with open(os.path.join(W, "buggy_scan.py"), "w") as fh:
+        fh.write("x = (\n")
     app.rescan_problems()
-    ok = wait_for(lambda: any(p.endswith("buggy_scan.py")
-                              for p in app.problems), 12.0)
-    chk("workspace scan finds syntax bug", ok)
-    chk("honest backend label", bool(app.problems_backend),
-        app.problems_backend)
-    txt = panel.render_problems() or panel.probs.get("1.0", "end")
-    chk("problems row shows file:line:col", "buggy_scan.py:1" in txt)
-    chk("problems summary shows error count",
-        "error" in panel._probs_summary.cget("text"))
+    t.chk("workspace scan finds syntax bug",
+          t.wait_for(lambda: any(p.endswith("buggy_scan.py") for p in app.problems), 12))
+    t.chk("honest backend label", bool(app.problems_backend), app.problems_backend)
+    rows = [r for r in app.problemsModel.rows if r.get("name") == "buggy_scan.py"
+            and r.get("kind") != "file"]
+    t.chk("problems row shows file:line:col", rows and rows[0]["line"] >= 1 and rows[0]["col"] >= 0,
+          rows[:1])
+    t.chk("problems summary shows error count", "error" in app.problems_summary().lower()
+          and app._st["errorCount"] >= 1, app.problems_summary()[:60])
 
-    # ---- save-trigggered scan: break then fix a file -------------------
+    # ---- a rescan asked for mid-scan is queued, never dropped ----------------
+    t.wait_for(lambda: not app._diag_busy, 12)
+    app.rescan_problems()                      # scan #1 starts...
+    t.chk("scan running", app._diag_busy)
+    with open(os.path.join(W, "late_bug.py"), "w") as fh:
+        fh.write("def f(:\n")
+    app.rescan_problems()                      # ...asked again while busy
+    t.chk("mid-scan rescan is queued", app._diag_again or not app._diag_busy)
+    t.chk("queued rescan sees the newer file",
+          t.wait_for(lambda: any(p.endswith("late_bug.py") for p in app.problems)
+                     and not app._diag_busy, 15))
+    os.remove(os.path.join(W, "late_bug.py"))
+
+    # ---- save-triggered scan: break then fix a file -------------------------
     target = os.path.join(W, "src", "main.py")
-    app.open_file(target); app.update()
-    orig = app.editor.text.get("1.0", "end-1c")
-    app.editor.text.insert("end", "\ndef broken(:\n")
+    app.open_file(target); t.pump()
+    orig = t.text()
+    app.insert_text(at="end", text="\ndef broken(:\n"); t.pump(0.2)
     app.save_file()
-    ok = wait_for(lambda: os.path.abspath(target) in app.problems, 12.0)
-    chk("save of broken file adds problems", ok)
-    app.editor.text.delete("1.0", "end")
-    app.editor.text.insert("1.0", orig)
+    t.chk("save of broken file adds problems",
+          t.wait_for(lambda: os.path.abspath(target) in app.problems, 12))
+    app.delete_text("start", "end"); app.insert_text(at="start", text=orig); t.pump(0.2)
     app.save_file()
-    ok = wait_for(lambda: os.path.abspath(target) not in app.problems,
-                  12.0)
-    chk("save of fixed file clears problems", ok)
+    t.chk("save of fixed file clears problems",
+          t.wait_for(lambda: os.path.abspath(target) not in app.problems, 12))
 
-    # ---- output channels: real log events only -------------------------
+    # ---- output channels -----------------------------------------------------
     app.log_output("Run", "[test-marker] hello-from-run\n")
-    wait_for(lambda: "hello" in app.output_log["Run"], 4.0)
-    panel._sel("OUTPUT"); app.update()
-    chk("Run channel visible text",
-        "hello-from-run" in panel.outs.get("1.0", "end"))
-    panel._select_output("Diagnostics"); app.update()
-    chk("channels are isolated",
-        "hello-from-run" not in panel.outs.get("1.0", "end"))
-    panel._select_output("Run"); app.update()
-    chk("channel switch repaints",
-        "hello-from-run" in panel.outs.get("1.0", "end"))
+    app.show_panel("output")
+    app.set_output_channel("Run"); t.pump(0.2)
+    t.chk("Run channel visible text", "hello-from-run" in output_text())
+    app.set_output_channel("Diagnostics"); t.pump(0.2)
+    t.chk("channels are isolated", "hello-from-run" not in output_text())
+    app.set_output_channel("Run"); t.pump(0.2)
+    t.chk("channel switch repaints", "hello-from-run" in output_text())
 
-    # ---- debug session: real bdb subprocess through the UI -------------
-    app.toggle_breakpoint(DEBUG_TARGET, 3)
-    chk("toggle arms one breakpoint",
-        app.breakpoints.get(os.path.abspath(DEBUG_TARGET)) == {3})
-
-    app.open_file(DEBUG_TARGET); app.update()
-    app.toggle_panel() if not app.panel_visible else None
-    app.update()
+    # ---- a real debug session ------------------------------------------------
+    app.toggle_breakpoint(TARGET, 3)
+    t.chk("toggle arms one breakpoint", app.breakpoints.get(TARGET) == {3})
+    app.open_file(TARGET); t.pump()
     app.start_debugging()
-    ok = wait_for(lambda: app.debug_state[0] == "paused", 15.0)
-    chk("session starts and hits entry stop", ok, app.debug_state)
-    # the entry stop is line 1 (reason 'step'); continue to the real bp
+    t.chk("session starts and hits entry stop",
+          t.wait_for(lambda: app.debug_state[0] == "paused", 15), app.debug_state)
     app.debug_command("continue")
-    ok = wait_for(lambda: app.debug_state == ("paused",
-                                              "debug_me.py:3"), 15.0)
-    chk("breakpoint fires with right location", ok, app.debug_state)
-    chk("console logged the stop",
-        "stopped at debug_me.py:3 (breakpoint)" in console_text())
-    chk("paused line highlighted in editor",
-        len(app.editor.text.tag_ranges("dbg_paused")) == 2)
-    chk("toolbar says paused",
-        panel._dbg_state.cget("text").startswith("paused"))
-    chk("gutter map unchanged", app.breakpoints[
-        os.path.abspath(DEBUG_TARGET)] == {3})
-
-    # live-frame evaluation through the console entry path (use a value
-    # no locals line could print, so the check is the eval reply itself)
+    t.chk("breakpoint fires with right location",
+          t.wait_for(lambda: app.debug_state == ("paused", "debug_me.py:3"), 15), app.debug_state)
+    t.chk("console logged the stop", "stopped at debug_me.py:3 (breakpoint)" in console_text())
+    t.chk("paused line highlighted in editor", app._st["pausedLine"] == 3
+          and app._st["pausedPath"] == TARGET and app.cursor_line_col()[0] == 3)
+    t.chk("toolbar says paused", app._st["debugState"] == "paused")
+    t.chk("call stack and variables filled", app.callStackModel.rowCount() >= 1
+          and any(r["name"] == "s" for r in app.variablesModel.rows),
+          [r["name"] for r in app.variablesModel.rows])
+    t.chk("gutter map unchanged", app.breakpoints[TARGET] == {3})
     app.debug_eval("a * 1000 + b")
-    ok = wait_for(lambda: "10013" in console_text(), 8.0)
-    chk("debug console evaluates in live frame", ok)
-
+    t.chk("debug console evaluates in live frame", t.wait_for(lambda: "10013" in console_text(), 8))
     app.debug_command("continue")
-    ok = wait_for(lambda: "code 0" in console_text(), 15.0)
-    chk("target runs to completion", ok)
-    chk("program stdout reached console", "sum = 23" in console_text())
-    chk("pause highlight cleared after exit",
-        len(app.editor.text.tag_ranges("dbg_paused")) == 0)
-    chk("session object released", app.debug is None)
-    chk("state shows ended", app.debug_state[0] == "ended",
-        app.debug_state)
+    t.chk("target runs to completion", t.wait_for(lambda: "code 0" in console_text(), 15))
+    t.chk("program stdout reached console", "sum = 23" in console_text())
+    t.chk("pause highlight cleared after exit", app._st["pausedLine"] == 0)
+    t.chk("session object released", app.debug is None)
+    t.chk("state shows ended", app.debug_state[0] == "ended", app.debug_state)
 
-    # ---- explicit stop path -------------------------------------------
+    # ---- explicit stop ---------------------------------------------------------
     app.start_debugging()
-    ok = wait_for(lambda: app.debug_state[0] == "paused", 15.0)
-    chk("second session starts", ok)
-    app.stop_debugging()
-    app.update()
-    chk("stop returns to idle", app.debug_state[0] == "idle")
-    chk("stop clears editor marker", app.debug_paused_loc is None)
+    t.chk("second session starts", t.wait_for(lambda: app.debug_state[0] == "paused", 15))
+    app.stop_debugging(); t.pump()
+    t.chk("stop returns to idle", app.debug_state[0] == "idle")
+    t.chk("stop clears editor marker", app.debug_paused_loc is None and app._st["pausedLine"] == 0)
 
-    # ---- live breakpoint toggling mid-session (no restart) -------------
+    # ---- live breakpoint toggling mid-session ------------------------------------
     app.start_debugging()
-    wait_for(lambda: app.debug_state[0] == "paused", 15.0)
-    app.toggle_breakpoint(DEBUG_TARGET, 3)   # off: driver told at once
+    t.wait_for(lambda: app.debug_state[0] == "paused", 15)
     sess = app.debug
-    chk("removing bp updates live session map",
-        os.path.abspath(DEBUG_TARGET) not in sess.breakpoints())
-    app.toggle_breakpoint(DEBUG_TARGET, 3)   # back on, again live
-    chk("re-adding bp updates live session map",
-        sess.breakpoints()[os.path.abspath(DEBUG_TARGET)] == [3])
+    app.toggle_breakpoint(TARGET, 3)
+    t.chk("removing bp updates live session map", TARGET not in sess.breakpoints())
+    app.toggle_breakpoint(TARGET, 3)
+    t.chk("re-adding bp updates live session map", sess.breakpoints().get(TARGET) == [3])
     app.debug_command("continue")
-    wait_for(lambda: app.debug_state == ("paused", "debug_me.py:3"), 15.0)
+    t.wait_for(lambda: app.debug_state == ("paused", "debug_me.py:3"), 15)
     app.debug_command("continue")
-    wait_for(lambda: "code 0" in console_text(), 15.0)
-    app.update()
+    t.wait_for(lambda: "code 0" in console_text(), 15)
 
 
-try:
-    main()
-except Exception:
-    traceback.print_exc()
-    F.append("EXCEPTION")
-print(f"\n===== PASS {len(P)}   FAIL {len(F)} =====")
-for f in F:
-    print("   XX", f)
-app.destroy()
-shutil.rmtree(W, ignore_errors=True)
+t.run(body)

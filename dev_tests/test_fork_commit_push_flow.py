@@ -13,7 +13,10 @@ for path in (ROOT, IDE_DIR):
     if path not in sys.path:
         sys.path.insert(0, path)
 
+os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
 try:
+    import friday_theme
+    friday_theme.set_path(os.path.join(tempfile.mkdtemp(), "theme.json"))
     import memory
     import user_profile
     import git_bridge
@@ -61,9 +64,8 @@ class ForkCommitPushFlow(unittest.TestCase):
         git(self.repo, "push", "-u", "origin", "main")
 
         self.app = ide_mod.IDEApp(self.repo, show_chat=False)
-        self.app.update_idletasks()
-        self.app.update()
-        self.app.withdraw()
+        self.app.process_events()
+        self.app.hide_window()
         with open(os.path.join(self.repo, "change.txt"), "w",
                   encoding="utf-8") as fh:
             fh.write("feature change\n")
@@ -76,10 +78,23 @@ class ForkCommitPushFlow(unittest.TestCase):
 
     def _run_flow(self, fork):
         result = {}
+        # The QML dialogs, answered in order: commit message, branch, PR
+        # title, then the multiline PR description; every confirm = yes.
         prompts = iter(["Add feature", "feature/add-feature",
-                        "Add feature PR"])
-        self.app._prompt_text = lambda *a, **k: next(prompts)
-        self.app._prompt_multiline = lambda *a, **k: "Why this change matters."
+                        "Add feature PR", "Why this change matters."])
+        self.asked = []
+
+        def answer(kind, cb, **payload):
+            self.asked.append((kind, payload.get("title", "")))
+            if kind == "prompt":
+                cb(next(prompts))
+            elif kind == "confirm":
+                cb(True)
+            elif kind == "choice":
+                cb(0)
+            else:
+                cb(None)
+        self.app._ask = answer
         self.app._git_report = lambda title, res: result.update(
             title=title, result=res)
         self.app._run_git_op = lambda title, work: result.update(
@@ -98,13 +113,11 @@ class ForkCommitPushFlow(unittest.TestCase):
         with mock.patch.object(git_bridge, "remote_url",
                                return_value="https://github.com/veloura-dev/fork.git"), \
              mock.patch.object(git_bridge, "repo_info", repo_info), \
-             mock.patch.object(git_bridge, "create_pull", create_pull), \
-             mock.patch.object(ide_mod.messagebox, "askyesno", return_value=True):
+             mock.patch.object(git_bridge, "create_pull", create_pull):
             self.app.github_commit_dialog(then_push=True)
             deadline = time.time() + 5
             while time.time() < deadline and not result:
-                self.app.update_idletasks()
-                self.app.update()
+                self.app.process_events()
                 time.sleep(0.02)
         return result, repo_info, create_pull
 
@@ -122,6 +135,8 @@ class ForkCommitPushFlow(unittest.TestCase):
             "Add feature PR", body="Why this change matters.",
             token="ghp_TEST_author_token")
         self.assertEqual(repo_info.call_count, 2)
+        multiline = [k for k, t in self.asked if t == "Pull Request Description"]
+        self.assertTrue(multiline or len([k for k, _ in self.asked if k == "prompt"]) == 4)
 
     def test_nonfork_keeps_standard_commit_and_push(self):
         result, _, create_pull = self._run_flow(fork=False)
@@ -132,4 +147,6 @@ class ForkCommitPushFlow(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    prog = unittest.main(exit=False)
+    sys.stdout.flush()
+    os._exit(0 if prog.result.wasSuccessful() else 1)

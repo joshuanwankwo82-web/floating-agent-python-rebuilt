@@ -41,7 +41,7 @@ class ModelTests(unittest.TestCase):
         self.assertTrue(c.title.endswith("…"))
         c = Conversation()
         c.add(Message("user", "", attachments=["file.txt"]))
-        self.assertEqual(c.title, "A file reference")
+        self.assertEqual(c.title, "file.txt")       # a file-only message is titled by its files
 
     def test_roundtrip_keeps_messages_timestamps_and_active_id(self):
         chats = demo_conversations()
@@ -89,11 +89,16 @@ class ModelTests(unittest.TestCase):
         wire = msg.wire()
         wire["attachments"].append("other.txt")
         self.assertEqual(msg.attachments, ["local.txt"])
-        self.assertEqual(set(wire), {"role", "content", "attachments"})
+        self.assertEqual(set(wire), {"role", "content", "attachments", "files"})
 
     def test_sample_reply_is_honest_about_file_names(self):
         reply = demo_reply("Read this", [{"attachments": ["secret.txt"]}])
-        self.assertIn("doesn’t read or upload files", reply)
+        self.assertIn("contents weren\u2019t available to this demo reply", reply)
+        read = demo_reply("Read this", [{"attachments": ["n.txt"], "payloads": [
+            {"name": "n.txt", "summary": "Text", "text": "hello there"}]}])
+        self.assertIn("n.txt", read)
+        self.assertIn("hello there", read)
+        self.assertIn("no model is answering", read)
         for prompt in ("plan my day", "write something", "explore an idea", "hi"):
             self.assertTrue(demo_reply(prompt, []))
 

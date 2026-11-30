@@ -123,38 +123,45 @@ def part_a():
           not np.array_equal(v1, v3))
 
     # ---- embed_text() provider fallback chain ----
+    # Keys come ONLY from Settings -> Keys & Connect -> Embedding.
+    both_keys = {"gemini_embed": "fake-gemini-key", "mistral_embed": "fake-mistral-key"}
+    settings_keys = lambda kind: both_keys.get(kind, "")  # noqa: E731
     with mock.patch.object(memory, "_embed_via_gemini",
-                            lambda text, key: np.ones(4, dtype=np.float32)):
-        os.environ["GEMINI_API_KEY"] = "fake-gemini-key"
+                            lambda text, key: np.ones(4, dtype=np.float32)), \
+         mock.patch.object(memory, "_settings_embed_key",
+                           lambda kind: "fake-gemini-key" if kind == "gemini_embed" else ""):
         vec, model_id = memory.embed_text("hello")
         check("embed_text() uses Gemini first when a key is configured and it succeeds",
               model_id == memory.GEMINI_EMBED_MODEL_ID and np.array_equal(vec, np.ones(4)))
-        os.environ.pop("GEMINI_API_KEY", None)
+
+    with mock.patch.object(memory, "_embed_via_gemini",
+                            lambda text, key: np.ones(4, dtype=np.float32)), \
+         mock.patch.object(memory, "_settings_embed_key", lambda kind: ""), \
+         mock.patch.dict(os.environ, {"GEMINI_API_KEY": "env-key-must-be-ignored",
+                                      "MISTRAL_API_KEY": "env-key-must-be-ignored"}):
+        vec, model_id = memory.embed_text("hello")
+        check("embed_text() ignores environment-variable keys entirely (no .env): "
+              "with no Settings key it uses the local vector",
+              model_id == memory.LOCAL_EMBED_MODEL_ID)
 
     def _boom(text, key):
         raise RuntimeError("simulated Gemini outage")
 
     with mock.patch.object(memory, "_embed_via_gemini", _boom), \
          mock.patch.object(memory, "_embed_via_mistral",
-                            lambda text, key: np.full(4, 2.0, dtype=np.float32)):
-        os.environ["GEMINI_API_KEY"] = "fake-gemini-key"
-        os.environ["MISTRAL_API_KEY"] = "fake-mistral-key"
+                            lambda text, key: np.full(4, 2.0, dtype=np.float32)), \
+         mock.patch.object(memory, "_settings_embed_key", settings_keys):
         vec, model_id = memory.embed_text("hello")
         check("embed_text() falls back to Mistral when Gemini errors out",
               model_id == memory.MISTRAL_EMBED_MODEL_ID and np.array_equal(vec, np.full(4, 2.0)))
-        os.environ.pop("GEMINI_API_KEY", None)
-        os.environ.pop("MISTRAL_API_KEY", None)
 
     with mock.patch.object(memory, "_embed_via_gemini", _boom), \
-         mock.patch.object(memory, "_embed_via_mistral", _boom):
-        os.environ["GEMINI_API_KEY"] = "fake-gemini-key"
-        os.environ["MISTRAL_API_KEY"] = "fake-mistral-key"
+         mock.patch.object(memory, "_embed_via_mistral", _boom), \
+         mock.patch.object(memory, "_settings_embed_key", settings_keys):
         vec, model_id = memory.embed_text("hello")
         check("embed_text() falls back all the way to the local hash vector "
               "when every real provider errors out",
               model_id == memory.LOCAL_EMBED_MODEL_ID)
-        os.environ.pop("GEMINI_API_KEY", None)
-        os.environ.pop("MISTRAL_API_KEY", None)
 
     vec, model_id = memory.embed_text("hello")
     check("embed_text() goes straight to the local fallback with no keys configured at all",

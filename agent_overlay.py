@@ -1,6 +1,7 @@
 """
-Floating Agent Overlay — now with a real "brain": Gemini (primary) with
-Groq and Mistral as fast backup providers, spoken replies, and voice input
+Floating Agent Overlay — now with a real "brain": whichever chat models you
+add in Settings -> Keys & Connect (picked automatically per task), spoken
+replies, and voice input
 with a "Friday" wake word (typing is still available on request).
 
 A frameless, transparent, always-on-top circle that pins itself to the
@@ -63,20 +64,17 @@ CONFIRMATION_ACTION_VERBS if you want to tune the trigger.
 Setup:
     pip install -r requirements.txt
     python agent_overlay.py  (or launch_ide.py for the IDE)
-    Then open the Settings panel and add a chat model. Task-matched models
-    are tried first, with other compatible connections available as fallbacks.
-    The Settings panel is the ONLY place Friday reads API keys
-    from -- .env is never consulted for model access.
+    Then open Settings -> Keys & Connect and add at least one chat model.
+    That panel is the ONLY place Friday gets models and API keys from --
+    there is no .env file and no built-in model.
 
-You only need one of the three keys. Together, Gemini, Groq, and Mistral
-make up the "think" part of the brain (the LLM step) — Gemini is tried
-first, then Groq, then Mistral, each one kicking in automatically only if
-every provider before it has no key, is out of quota, or errors out (in
-whatever order you've actually configured keys for).
+One model is enough; more give Friday choices. For every step the router
+(model_router.py) picks the best fit among the models you added -- fast
+ones for quick replies, the strongest for planning, coding and review --
+and if one fails it moves on to the next best automatically.
 """
 
 
-import math
 import inspect
 import os
 import random
@@ -85,6 +83,15 @@ import socket
 import sys
 import threading
 import time
+
+# Started as a script (`python agent_overlay.py`, RUN_FRIDAY.bat) this module
+# is named "__main__". Register it under its real name as well, so that
+# `import agent_overlay` elsewhere (the Chat panel's reply path, act_script)
+# reaches THIS running Friday -- its Qt invoker, workers and settings --
+# instead of loading a second, never-started copy (which made Chat answer
+# "Friday's model runtime is not ready yet").
+if __name__ == "__main__":
+    sys.modules.setdefault("agent_overlay", sys.modules[__name__])
 
 # google-genai (the Gemini SDK) logs a one-time, purely informational
 # WARNING the first time it sees automatic function calling used via
@@ -104,15 +111,18 @@ logging.getLogger("google_genai").setLevel(logging.ERROR)
 
 import json
 
-from PySide6.QtCore import Qt, QPropertyAnimation, QEasingCurve, Property, QRectF, QPointF, QTimer, QThread, QObject, Signal
-from PySide6.QtGui import QPainter, QColor, QPen, QBrush, QGuiApplication, QAction, QPainterPath, QKeySequence, QShortcut
+from PySide6.QtCore import Qt, QPoint, QRectF, QTimer, QThread, QObject, Signal
+from PySide6.QtGui import (QPainter, QColor, QPen, QBrush, QGuiApplication, QAction,
+                           QActionGroup)
 from PySide6.QtWidgets import (
-    QApplication, QWidget, QMenu, QLineEdit, QHBoxLayout, QVBoxLayout,
-    QListWidget, QListWidgetItem,
+    QApplication, QWidget, QMenu, QLineEdit, QHBoxLayout,
 )
 
 import agent_tools
+import permissions  # Settings -> Permissions (mic, spoken replies, updates)
+import friday_theme  # circle -> Theme: grey / black / white for every panel
 import app_panels
+import chat_media
 import memory
 
 # ---- Tunables ----------------------------------------------------------
@@ -125,20 +135,14 @@ BORDER_WIDTH = 2.2
 
 FILL_COLOR = QColor(20, 20, 24, 140)          # translucent dark fill
 BORDER_COLOR = QColor(255, 255, 255, 210)      # circle outline (idle)
-BORDER_COLOR_HOVER = QColor(255, 255, 255, 255)
 BORDER_COLOR_LISTENING = QColor(59, 130, 246)   # blue, only while listening
-BORDER_COLOR_LOADING = QColor(255, 255, 255, 210)  # spinner-ring color while loading
 BORDER_COLOR_WORKING = QColor(232, 163, 61, 240)   # orange: a panel is mid-task
 BORDER_COLOR_RESPONDING = QColor(46, 204, 113)  # green, only while responding
 BORDER_COLOR_ERROR = QColor(231, 76, 60)        # red, responding-with-error
 
-ICON_COLOR = QColor(255, 255, 255, 235)        # waveform / spinner / equalizer color
-
-# Equalizer (RESPONDING) bars
-WAVE_BAR_COUNT = 7
-WAVE_ENVELOPE = [0.40, 0.65, 0.85, 1.00, 0.85, 0.65, 0.40]
-
-LISTEN_RAMP_MS = 700          # time for the flat line to grow into a full waveform
+# (The listening waveform, loading spinner, responding equalizer and every
+# transition between them are drawn and animated by
+# friday_overlay/qml/Circle.qml, which uses these same colours.)
 
 # How long the response bubble stays up before auto-returning to idle
 # (rough "reading time" based on reply length), unless dismissed sooner.
@@ -170,72 +174,13 @@ STATE_LOADING = "loading"
 STATE_RESPONDING = "responding"
 
 
-def _load_env_file(path=None):
-    """Reads KEY=VALUE pairs from a local .env file into os.environ.
-
-    Values already set in the real environment take priority (so you can
-    still override via a real env var if you want), but for most people
-    the .env file next to this script is the single place to put keys.
-    """
-    path = path or os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
-    if not os.path.exists(path):
-        return
-    with open(path, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            key, _, value = line.partition("=")
-            key = key.strip()
-            value = value.strip().strip('"').strip("'")
-            if key:
-                os.environ.setdefault(key, value)
-
-
-_load_env_file()
-
-GEMINI_MODEL = "gemini-3.8-flash"
-# If the primary model is overloaded/unavailable/retired, try these next,
-# in order, before giving up. "gemini-flash-latest" is a Google-maintained
-# alias that always points at their current recommended Flash model, so
-# it's the most future-proof fallback as models get retired over time.
-FALLBACK_MODELS = ["gemini-flash-latest", "gemini-flash-lite-latest"]
-RETRIES_PER_MODEL = 2          # extra attempts on the *same* model before moving on
-RETRY_BACKOFF_SECONDS = 1.5    # multiplied by attempt number between retries
-
-# Hard ceiling on a single network request to any provider. Without this,
-# a stalled connection (TCP connects fine but the server/a proxy/a VPN
-# silently never sends a reply -- a real, observed failure mode, not a
-# hypothetical one) hangs the underlying SDK call forever: no exception,
-# no retry, no fallback to the next provider, nothing -- Friday just sits
-# there looking unresponsive with no way to tell the difference between
-# "thinking" and "stuck." Every provider client below is now built with
-# this explicit timeout so a stall surfaces as a real, catchable error
-# (classified as connectivity-related by _looks_like_connectivity_error
-# below, which arms the same automatic-retry-once-back-online machinery
-# a hard connection failure already does) within a bounded, known time
-# instead of an indefinite hang.
-AI_REQUEST_TIMEOUT_SECONDS = 30
-
-# How many local tool-call round trips Groq/Mistral's own manual
-# tool-calling loop (_run_tool_loop below) allows within a single reply,
-# before giving up and telling the user to rephrase/split the request.
-# (Gemini doesn't use this at all -- passing it plain Python functions
-# turns on the SDK's *own* automatic function calling, which runs its
-# whole multi-turn loop internally, inside one network call, with its
-# own internal cap.) A real multi-file build easily needs far more than
-# a handful of these: fetching a skill doc, reading/listing the
-# workspace, then a create+write pair per file -- a modest multi-page
-# site (HTML/CSS/JS, maybe a couple of extra pages) can genuinely need
-# 15-25+ round trips on its own. An ordinary chat reply only needs a
-# couple at most and returns as soon as the model stops requesting
-# tools either way, so a generous ceiling here costs nothing for small
-# asks and only matters for the substantial ones it was too low for.
-# Deliberately higher for genuine coding work (the IDE's own embedded
-# chat panel, `ide_scoped=True` -- see AIWorker.__init__) than for the
-# circle's general-purpose chat, which rarely needs this many.
-TOOL_LOOP_MAX_ITERATIONS = 10
-TOOL_LOOP_MAX_ITERATIONS_IDE = 40
+# Models and keys come ONLY from Settings -> Keys & Connect. There is no
+# .env file, no environment-variable key and no built-in model name: each
+# call uses the Settings entry's own key and own model, and when it fails
+# Friday moves on to the next best model the user added (model_router.py).
+# Retries, request timeouts, step/tool/time/token budgets and context
+# limits all live in the harness (harness/loop.py Budget.chat()/ide(),
+# harness/adapters.py) -- one set of numbers for every model.
 
 
 
@@ -247,8 +192,8 @@ def _load_system_prompt(path=None):
 
     Edit personality.md to change how the assistant talks, introduces
     itself, banters, and handles emotional topics — no code changes
-    needed. This is sent to whichever provider (Gemini/Groq/Mistral)
-    actually answers, so the personality is consistent across all three.
+    needed. This is sent to whichever Settings model actually answers
+    (through the harness), so the personality is consistent across all.
     """
     path = path or os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "personality.md"
@@ -375,27 +320,6 @@ SYSTEM_PROMPT = (
 )
 
 
-# Groq: a second, very fast LLM provider used as backup. If the user's
-# Settings-panel Gemini entry is out of quota or errors out, their Groq
-# entry kicks in automatically (and vice versa). Keys come ONLY from the
-# Settings panel. Get a free key at https://console.groq.com/keys — no
-# credit card required, then add it in Settings.
-# Groq retired llama-3.3-70b-versatile AND llama-3.1-8b-instant for
-# free/developer tiers on 2026-08-16 (console.groq.com/docs/deprecations) --
-# their own recommended replacements are the gpt-oss pair below. (qwen/
-# qwen3.6-27b, the other suggested replacement, was itself retired
-# 2026-09-14, so it is NOT used here.)
-GROQ_MODEL = "openai/gpt-oss-120b"
-GROQ_FALLBACK_MODELS = ["openai/gpt-oss-20b"]
-
-# Mistral: a third LLM provider, tried last if both Gemini and Groq are
-# unavailable/unconfigured/exhausted. French-made, generous free "Experiment"
-# tier. Get a free key (no credit card, phone verification) at
-# https://console.mistral.ai/api-keys. Gemini, Groq, and Mistral together
-# make up the "think" stage of the brain — whichever one actually answers,
-# the rest of the app (display + speech) doesn't care which provider it was.
-MISTRAL_MODEL = "mistral-small-latest"
-MISTRAL_FALLBACK_MODELS = ["ministral-8b-latest"]
 
 # Text-to-speech: speaks the reply out loud using the OS's default voice
 # (SAPI5 on Windows via pyttsx3 — fully offline, no API, no cost).
@@ -435,9 +359,10 @@ from overlay_speech import (  # noqa: F401 -- re-export used by tests
 
 
 # -------------------------------------------------------------------------
-# Connectivity-error classification, shared by all three providers'
-# outer catch-alls in AIWorker (_try_gemini/_try_groq/_try_mistral) and
-# by AIWorker.run()'s own error-combining logic below. The one goal: any
+# Connectivity-error classification, shared by the harness's model
+# adapters (harness/adapters.py tags a connectivity ProviderError with
+# CONNECTIVITY_ERROR_TAG) and by AIWorker.run()'s own error-combining
+# logic below. The one goal: any
 # time a provider call failed because *the internet itself* isn't
 # reachable right now -- not because of a bad API key, a quota limit, or
 # the provider's own servers being down -- that failure is tagged with
@@ -452,7 +377,7 @@ from overlay_speech import (  # noqa: F401 -- re-export used by tests
 # comes back" (see _ConnectivityRetryTracker) instead of surfacing a
 # dead-end error the user would otherwise have to manually retry.
 # -------------------------------------------------------------------------
-CONNECTIVITY_ERROR_TAG = "🔌 No internet connection detected"
+from harness.adapters import CONNECTIVITY_ERROR_TAG  # noqa: E402 -- one definition, shared
 
 # What the user sees when a provider technically "succeeded" but its final
 # message contained zero text (the old "(empty response)" bubble -- seen
@@ -470,71 +395,25 @@ AUTO_CONTINUE_EMPTY_REPLIES_MAX = 2
 
 
 # -------------------------------------------------------------------------
-# Text-level tool calls -- the last-resort tier's action dial.
-#
-# Settings entries added with "+ Add Model" are plain-text (chat-
-# completions) calls, no native function schemas -- and several free
-# models answer action requests by writing tool calls INTO their reply
-# text in various dialects (<tool_call>name<arg_key>k</arg_key>
-# <arg_value>v</arg_value></tool_call>, Hermes JSON, name(k=v), or a
-# bare name). Before this, those replies rendered raw -- the user saw
-# pseudo-XML and nothing actually happened (live screenshot: a build
-# request answered with literal markup for ide_create_folder).
-#
-# Instead, the markup is now stripped from the visible text and the
-# call is EXECUTED through the exact same agent_tools.call_tool desk
-# the native loop uses (same ide-scoped whitelist, same narration
-# events), then the result is handed back to the model for its next
-# turn. A reply without markup answers plainly, as before.
+# Tool use runs through ONE production harness (harness/ package) for
+# every model: native function calling where the connection supports it,
+# text-markup calls otherwise -- both executed through agent_tools.
+# call_tool, with markup never reaching the chat. The parser names below
+# are re-exported for the rest of this module and its tests.
 # -------------------------------------------------------------------------
-TEXT_TOOL_CALL_ROUNDS_MAX = 6
+import harness  # noqa: E402
+from harness import markup as _markup  # noqa: E402
+from harness.loop import EMPTY_REPLY_TEXT as _HARNESS_EMPTY_TEXT  # noqa: E402
 
-_TEXT_TOOL_CALL_RE = re.compile(
-    r"<tool_call>(?P<body>.*?)</tool_call>", re.DOTALL | re.IGNORECASE)
-_ARG_PAIR_RE = re.compile(
-    r"<arg_key>\s*(?P<k>.*?)\s*</arg_key>\s*"
-    r"<arg_value>\s*(?P<v>.*?)\s*</arg_value>",
-    re.DOTALL | re.IGNORECASE)
-_FN_CALL_RE = re.compile(
-    r"^(?P<name>[A-Za-z_][\w.]*)\s*\((?P<args>.*)\)\s*$", re.DOTALL)
-_BARE_NAME_RE = re.compile(r"^[A-Za-z_][\w.]*$")
+assert _HARNESS_EMPTY_TEXT == EMPTY_REPLY_FALLBACK_NO_TRANSCRIPT
+_extract_text_tool_calls = _markup.extract_calls
+_coerce_tool_value = _markup._coerce_tool_value
+_resolve_text_tool_name = _markup._resolve_text_tool_name
+_remap_tool_args = _markup._remap_tool_args
+_text_tool_guide = _markup._text_tool_guide
 
-# --- dialect 5: the pipe-delimited family (live screenshot: a build
-# request answered in <|tool_call_begin|><|tool_call|>NAME
-# <|tool_call_arg|>{json}<|tool_call_end|> tokens, which then rendered
-# raw into the chat and executed NOTHING). Segments may sit inside a
-# <|tool_calls_section_begin|> wrapper, arrive bare, or dangle
-# unterminated on a mid-stream cut -- all three are recognized.
-_PIPE_SEGMENT_RE = re.compile(
-    r"<\|tool_call\|>\s*(?P<name>[A-Za-z_][\w.\-]*)"
-    r"(?:\s*<\|tool_call_arg\|>\s*(?P<args>.*?))?"
-    r"(?=<\|tool_call\|>|<\|tool_calls?_section_(?:begin|end)\|>"
-    r"|<\|tool_call_begin\|>|<\|tool_call_end\|>|$)",
-    re.DOTALL | re.IGNORECASE)
-_PIPE_CONTROL_TOKENS_RE = re.compile(
-    r"<\|tool_calls_section_(?:begin|end)\|>|<\|tool_call_(?:begin|end)\|>"
-    r"|<\|tool_call_arg\|>", re.IGNORECASE)
-
-# A pipe begin/end BLOCK whose body skipped the inner <|tool_call|>
-# token and carries direct JSON/Hermes text instead; the block body is
-# handed to the same body-parser the XML dialect uses.
-_PIPE_BLOCK_RE = re.compile(
-    r"<\|tool_call_begin\|>(?P<body>.*?)(?:<\|tool_call_end\|>|$)",
-    re.DOTALL | re.IGNORECASE)
-
-# The lazy-model stall (live 2026-10-22 reply to "BUILD ME A WEB
-# CALCULATOR": "Let me check what's currently open in your workspace
-# before I build anything new." -- then silence). An action-shaped
-# request answered by prose that ANNOUNCES acting, with no tool call
-# anywhere, is a stuck start, not an answer: the engine pushes the
-# model ONCE to issue the real calls (or honestly say why it can't).
-_ACTION_REQUEST_RE = re.compile(
-    r"\b(build|creat|make|writ|implement|fix|delet|rename|mov|copy|open|"
-    r"run|execut|generat|add|remov|edit|chang|updat|scaffold|spin|"
-    r"install|set ?up|deploy|refactor)\w*", re.IGNORECASE)
-_ACTION_INTENT_RE = re.compile(
-    r"\b(let me|i'?ll|i will|i'?m (?:going|about) to|going to|about to|"
-    r"first,? i'?ll|before i|i (?:need|have) to)\b", re.IGNORECASE)
+# A direct "create/rename/delete <file|folder>" request in the IDE chat
+# skips the Act Script classifier and goes straight to the harness.
 _IDE_DIRECT_FS_REQUEST_RE = re.compile(
     r"^\s*(?:(?:please|go ahead and|let['’]s)\s+)?"
     r"(?:(?:can|could|would)\s+you\s+(?:please\s+)?|"
@@ -542,278 +421,6 @@ _IDE_DIRECT_FS_REQUEST_RE = re.compile(
     r"(?:create|make|add|write|rename|move|copy|delete|remove)\b"
     r".{0,240}\b(?:file|folder|directory)\b",
     re.IGNORECASE)
-
-
-def _parse_pipe_segment(match):
-    """One <|tool_call|> segment -> (name, args), or None when the args
-    JSON is broken -- we never invent arguments for a call we cannot
-    read (no-fabrication law); the segment simply isn't executed."""
-    name = (match.group("name") or "").strip()
-    if not _BARE_NAME_RE.match(name):
-        return None
-    raw = (match.group("args") or "").strip()
-    if not raw:
-        return name, {}
-    if raw.startswith("{"):
-        try:
-            data = json.loads(raw)
-        except Exception:  # noqa: BLE001
-            return None
-        return (name, data) if isinstance(data, dict) else None
-    kwargs = {m.group("k").strip(): _coerce_tool_value(m.group("v"))
-              for m in _KWARG_RE.finditer(raw)}
-    return name, kwargs
-_KWARG_RE = re.compile(
-    r"(?P<k>[A-Za-z_][\w]*)\s*=\s*(?P<v>.*?)(?:,\s*(?=[A-Za-z_][\w]*\s*=)|$)",
-    re.DOTALL)
-
-
-def _coerce_tool_value(v):
-    """Best-effort typing for values that travel as text: 'true'/123/
-    quoted strings become real bool/int/str, JSON lists/dicts parse.
-    Anything else stays the string it arrived as -- tools are tolerant."""
-    v = (v or "").strip()
-    if not v:
-        return v
-    head = v[0]
-    if (head in "[{\"" or v.lower() in ("true", "false", "null")
-            or head.isdigit() or (head in "+-" and len(v) > 1
-                                  and v[1].isdigit())):
-        try:
-            return json.loads(v)
-        except Exception:  # noqa: BLE001
-            return v
-    return v
-
-def _parse_tool_call_body(body):
-    """One <tool_call> ... </tool_call> body -> (name, args), any dialect.
-    Returns None when the body carries no recognizable tool call at
-    all, so the caller never fabricates a call from prose."""
-    body = (body or "").strip()
-    if not body:
-        return None
-    pair = _ARG_PAIR_RE.search(body)
-    if pair:
-        head = body[:pair.start()].strip()
-        if _BARE_NAME_RE.match(head):
-            args = {k.strip(): _coerce_tool_value(v)
-                    for k, v in _ARG_PAIR_RE.findall(body)}
-            return head, args
-    if body.startswith("{"):
-        try:
-            data = json.loads(body)
-            name = str(data.get("name") or "").strip()
-            args = data.get("arguments") or data.get("args") or {}
-            if isinstance(name, str) and _BARE_NAME_RE.match(name) \
-                    and isinstance(args, dict):
-                return name, args
-        except Exception:  # noqa: BLE001
-            pass
-    fn = _FN_CALL_RE.match(body)
-    if fn and _BARE_NAME_RE.match(fn.group("name")):
-        kwargs = {m.group("k").strip(): _coerce_tool_value(m.group("v"))
-                  for m in _KWARG_RE.finditer(fn.group("args"))}
-        return fn.group("name"), kwargs
-    if _BARE_NAME_RE.match(body):
-        return body, {}
-    return None
-
-
-def _extract_text_tool_calls(text):
-    """All recognizable <tool_call> blocks in a reply -> (calls,
-    visible_text). The markup is STRIPPED from what the user sees --
-    visible_text keeps the model's real prose and never leaks the
-    pseudo-XML. An unterminated trailing tag (a mid-stream cutoff)
-    is still parsed and still stripped when it parses cleanly."""
-    text = text or ""
-    calls = []
-    # Dialect 5 first: <|...|> control tokens are unambiguous tool
-    # syntax, so every trace leaves the visible text whether or not a
-    # segment ended up executable. The user never sees a pipe token.
-    for m in _PIPE_SEGMENT_RE.finditer(text):
-        parsed = _parse_pipe_segment(m)
-        if parsed:
-            calls.append(parsed)
-    visible = _PIPE_SEGMENT_RE.sub("", text)
-
-    def _pipe_block_sub(m):
-        parsed = _parse_tool_call_body(m.group("body"))
-        if parsed:
-            calls.append(parsed)
-            return ""
-        return m.group("body") or ""   # unparseable stays as evidence
-
-    visible = _PIPE_BLOCK_RE.sub(_pipe_block_sub, visible)
-    visible = _PIPE_CONTROL_TOKENS_RE.sub("", visible)
-    for m in _TEXT_TOOL_CALL_RE.finditer(visible):
-        parsed = _parse_tool_call_body(m.group("body"))
-        if parsed:
-            calls.append(parsed)
-    visible = _TEXT_TOOL_CALL_RE.sub("", visible)
-    idx = visible.lower().find("<tool_call>")
-    if idx != -1:
-        parsed = _parse_tool_call_body(visible[idx + len("<tool_call>"):])
-        if parsed:
-            calls.append(parsed)
-        visible = visible[:idx]
-    return calls, visible.strip()
-
-
-def _resolve_text_tool_name(name, ide_scoped):
-    """Model-invented spellings -> real tool ids. Exact match first,
-    then the ide_ prefix default (IDE chat), then a single close match
-    among the allowed ids -- strict enough that 'delete_everything'
-    can never resolve onto anything existing. Returns None when no
-    match is defensible, and refuses anything outside the IDE-chat
-    whitelist in ide_scoped mode, the same rule call_tool enforces."""
-    import agent_tools
-    allowed = set(agent_tools.IDE_CHAT_TOOL_NAMES) if ide_scoped \
-        else set(agent_tools.TOOL_FUNCTIONS)
-    if name in allowed:
-        return name
-    if ide_scoped and ("ide_" + name) in allowed:
-        return "ide_" + name
-    import difflib
-    close = difflib.get_close_matches(name, sorted(allowed), n=1, cutoff=0.78)
-    return close[0] if close else None
-
-
-def _remap_tool_args(name, args):
-    """Free models alias parameter names ('name' instead of 'path')
-    constantly. When a tool takes exactly ONE parameter and the model
-    passed exactly one value under a different key, ride it onto the
-    real parameter; anything else passes through untouched (a wrong
-    key on a multi-arg tool is the model's problem to retry, fed back
-    as the tool's own TypeError message)."""
-    import agent_tools
-    if not isinstance(args, dict) or len(args) != 1:
-        return args
-    func = agent_tools.TOOL_FUNCTIONS.get(name)
-    if func is None:
-        return args
-    import inspect
-    try:
-        params = list(inspect.signature(func).parameters)
-    except Exception:  # noqa: BLE001
-        return args
-    if len(params) != 1 or params[0] in args:
-        return args
-    (only_value,) = args.values()
-    return {params[0]: only_value}
-
-
-def _run_text_tool_entry(entry, role, system_prompt, user_prompt,
-                         ide_scoped):
-    """One last-resort entry turned action-capable: ask the model,
-    execute any text-level tool calls in its reply through the shared
-    call_tool desk, feed results back, repeat until a clean prose
-    answer (or the round cap). Returns (ok, text, error) -- the same
-    (ok, text, error) shape _attempt_settings_entry uses."""
-    import act_script
-    results = act_script.call_model(role, entry["id"], system_prompt,
-                                    user_prompt)
-    if not results.ok:
-        return False, None, results.error
-    transcript = []          # (name, args, result) -- real executions
-    seen_calls = set()
-    reply = results.text or ""
-    nudged = False
-    for _round in range(TEXT_TOOL_CALL_ROUNDS_MAX):
-        calls, visible = _extract_text_tool_calls(reply)
-        if not calls:
-            if visible:
-                # The lazy-model stall: the reply TALKS about acting
-                # but carries no call, so nothing happens and the user
-                # waits forever. Push the model exactly ONCE to issue
-                # the real calls; if it still answers in prose, that
-                # prose is the honest final answer.
-                if (ide_scoped and not nudged
-                        and _ACTION_REQUEST_RE.search(user_prompt or "")
-                        and _ACTION_INTENT_RE.search(visible)):
-                    nudged = True
-                    nudge = (
-                        "(System continuation -- the user asked you to "
-                        "ACT (their request: \"" + (user_prompt or "")[:300]
-                        + "\"), and your reply said you WOULD act but "
-                        "included NO tool call, so nothing actually "
-                        "happened. Issue the real tool calls NOW -- one "
-                        "per line, in whatever tool-call markup form "
-                        "you use -- or, if you cannot act, reply in "
-                        "plain prose explaining why. Never announce an "
-                        "action without emitting the call that does "
-                        "it.)")
-                    nxt = act_script.call_model(
-                        role, entry["id"], system_prompt, nudge)
-                    if not nxt.ok:
-                        return True, (
-                            visible + "  (I pushed the model to run the "
-                            "action it announced, but the follow-up "
-                            "call failed: " + str(nxt.error) + ".)"), None
-                    reply = nxt.text or ""
-                    continue
-                return True, visible, None
-            break            # markup-only tail handled below via transcript
-        import agent_tools
-        fresh, repeated = [], []
-        for cname, cargs in calls:
-            real = _resolve_text_tool_name(cname, ide_scoped)
-            if real is None:
-                transcript.append((f"(unknown: {cname})", cargs,
-                                   "not executed -- no such tool"))
-                continue
-            mapped = _remap_tool_args(real, cargs)
-            canon = (real, json.dumps(mapped, sort_keys=True, default=str))
-            if canon in seen_calls:
-                repeated.append(real)
-                continue
-            seen_calls.add(canon)
-            out = agent_tools.call_tool(
-                real, json.dumps(mapped), ide_scoped=ide_scoped)
-            transcript.append((real, mapped, out))
-            fresh.append((real, mapped, out))
-        if not fresh:
-            break            # the model only repeated itself or named
-                             # unknown tools -- stop WITHOUT burning calls
-        log_lines = ("\n".join(
-            f"- {n}({json.dumps(a, default=str)[:160]}) -> {r[:300]}"
-            for n, a, r in transcript))
-        followup = (
-            "(System continuation -- you asked for these tool calls "
-            "in your last message; each ran for real. Results so far:\n"
-            f"{log_lines}\n\nThe user's original request was: "
-            f"{user_prompt}\n\nContinue from these results: issue the "
-            "next step the same way, or if everything the user wanted is "
-            "now done, reply with ONLY the short closing message they "
-            "should see -- no tags, no markup.)")
-        nxt = act_script.call_model(role, entry["id"], system_prompt,
-                                    followup)
-        if not nxt.ok:
-            return True, _text_tool_transcript_summary(
-                transcript, f" (the follow-up call failed: {nxt.error})"), None
-        reply = nxt.text or ""
-    # Round cap or an unanswerable final reply: honest close-out mined
-    # from the REAL transcript, never pretending beyond it.
-    return True, _text_tool_transcript_summary(transcript), None
-
-
-def _text_tool_transcript_summary(transcript, suffix=""):
-    """When a turn ends mid-actions without a model-authored closing
-    line, build the close-out from what ACTUALLY ran so the user still
-    gets a truthful, readable answer instead of silence or leftover
-    markup."""
-    done = [f"{n}" for n, a, r in transcript if not n.startswith("(")]
-    skipped = [n for n, a, r in transcript if n.startswith("(")]
-    parts = []
-    if done:
-        parts.append("Action" + ("s" if len(done) != 1 else "")
-                     + " completed: " + ", ".join(done) + ".")
-    if skipped:
-        parts.append("I couldn't run: " + ", ".join(skipped) + " "
-                 "(no matching tool exists). ")
-    if not parts:
-        parts.append("(The model's reply contained nothing but a tool "
-                     "call tag it didn't finish -- nothing ran yet.)")
-    return " ".join(parts).strip() + suffix
 
 
 def _ide_act_script_protocol(prompt):
@@ -835,7 +442,7 @@ def _ide_act_script_protocol(prompt):
     except Exception:  # noqa: BLE001
         return False, ""
     try:
-        providers = act_script.available_providers("thinking")
+        providers = act_script.available_providers("classify")
         if not providers:
             return False, ""
         route, _ = act_script.thinking_classify(prompt, providers[0])
@@ -852,7 +459,7 @@ def _ide_act_script_protocol(prompt):
 def _is_empty_model_reply(text):
     """Recognizes every flavor of a provider-succeeded-but-empty reply:
     the bare fallback constant and the transcript-mined variant (see
-    _empty_reply_fallback / the Gemini paths' own mining)."""
+    harness.loop.EMPTY_REPLY_TEXT / harness.loop.empty_reply_summary)."""
     t = (text or "").strip()
     return (t == EMPTY_REPLY_FALLBACK_NO_TRANSCRIPT
             or t.startswith("(My closing reply came back empty"))
@@ -860,18 +467,11 @@ def _is_empty_model_reply(text):
 # -------------------------------------------------------------------------
 # Per-provider short-term circuit breaker.
 #
-# AI_REQUEST_TIMEOUT_SECONDS (see its own comment further below) fixed a
-# real indefinite-hang bug, but on its own it created a *new*, milder
-# but still real problem: if one specific configured provider is
-# reliably unreachable for this user (a firewall/VPN/ISP route that
-# blocks just that one vendor's domain while everything else on the
-# internet works completely fine, for example) — run() still tries it
-# FIRST, in the same fixed Gemini -> Groq -> Mistral order, on *every
-# single message*, each time paying that provider's full timeout before
-# falling through to whichever one actually works. That's exactly what
-# "it does eventually answer, but it's slow every single time" looks
-# like from the user's side — a real, reported symptom, not a
-# hypothetical one.
+# The harness gives every request a hard read timeout
+# (harness.adapters.READ_TIMEOUT_S), but if one configured model is
+# reliably unreachable for this user (a firewall/VPN/ISP route blocking
+# just that vendor), every message would still pay its full timeout
+# before failing over -- "it answers, but it's slow every time".
 #
 # The fix: the *first* failure for a given provider always gets its
 # full, honest timeout and attempt -- this is never used to avoid ever
@@ -889,7 +489,7 @@ _provider_last_connectivity_failure = {}  # provider name -> time.time() of last
 
 
 def _provider_recently_unreachable(name):
-    """True if `name` (\"Gemini\"/\"Groq\"/\"Mistral\") failed for a
+    """True if the model entry `name` failed for a
     connectivity reason within the last PROVIDER_SKIP_COOLDOWN_SECONDS."""
     with _provider_circuit_lock:
         last_fail = _provider_last_connectivity_failure.get(name)
@@ -962,9 +562,8 @@ def _looks_like_connectivity_error(exc):
         socket.gaierror, socket.timeout, ConnectionError, TimeoutError, OSError,
     ]
     try:
-        # All three provider SDKs (google-genai/groq/mistralai) use httpx
-        # under the hood, so a request that hits AI_REQUEST_TIMEOUT_SECONDS
-        # above raises one of these -- not a plain TimeoutError/OSError,
+        # httpx-based clients (some tools and the Settings checkers still
+        # use it) raise one of these on a timeout -- not a plain TimeoutError/OSError,
         # and its str() is often just a bare "timed out" with none of the
         # phrases in _CONNECTIVITY_ERROR_MARKERS, so without this it would
         # wrongly fall through to a generic, unhelpful "error: timed out"
@@ -994,26 +593,29 @@ def _looks_like_connectivity_error(exc):
 # Agent Mode: the circle's own position is now completely independent of
 # the IDE (it stays pinned to its usual top-right-of-screen spot, or
 # wherever the user has dragged it, the whole time) — the only thing
-# that still relates the two is the open/close "pop" animation (see
-# get_circle_rect() below and ide.py's _play_open_animation/
-# _play_close_animation), which uses the circle's *current* on-screen
-# spot as the point the IDE visually grows out of / shrinks back into.
+# that still relates the two is the IDE's minimize pill, which hangs
+# under the circle's *current* on-screen spot (see get_circle_rect()
+# below).
 # -------------------------------------------------------------------------
 
 
 class AIWorker(QThread):
-    """The "think" part of the brain: runs one prompt through Gemini, then
-    Groq, then Mistral as backups, off the UI thread. Tries whichever
-    provider(s) have an API key configured, in that order — each one only
-    kicks in if every provider before it fails outright (no key, out of
-    quota, erroring, etc.). Whichever one actually answers, the rest of
-    the app (text display + speech) doesn't need to know or care which."""
+    """The "think" part of the brain: runs one prompt off the UI thread
+    through the models the user added in Settings -> Keys & Connect --
+    nothing else. model_router.py ranks them for this turn (fast models
+    for chat replies, strong coding models for IDE work, vision models
+    when images are attached); if the best one fails, the next best is
+    tried, and a short note says so (routeNote). Whichever one answers,
+    the rest of the app (text display + speech) doesn't need to care."""
 
     succeeded = Signal(str)
     failed = Signal(str)
+    # One short plain line about routing for a progress feed, e.g.
+    # "Gemini Flash didn't answer (rate limit) — switched to GPT-OSS".
+    routeNote = Signal(str)
 
     def __init__(self, prompt, parent=None, summarize_only=False, ide_scoped=False,
-                 chat_history="", chat_surface=False):
+                 chat_history="", chat_surface=False, preferred_entry_id=""):
         """`summarize_only=True` is used for the voice cross-check
         confirmation step (see _needs_confirmation near the top of this
         file): wraps `prompt` in CONFIRMATION_SUMMARY_INSTRUCTION and
@@ -1036,6 +638,9 @@ class AIWorker(QThread):
         self._summarize_only = summarize_only
         self._ide_scoped = ide_scoped
         self._chat_surface = bool(chat_surface)
+        # The Chat panel's model picker: this Settings entry is tried
+        # first; the rest of the usual plan stays behind it as fallback.
+        self._preferred_entry_id = str(preferred_entry_id or "")
         self._chat_history = str(chat_history or "")
         self._prompt = (
             CONFIRMATION_SUMMARY_INSTRUCTION.format(command=prompt)
@@ -1050,7 +655,7 @@ class AIWorker(QThread):
         # call here would block the UI before the background thread even
         # starts. It's computed once, up front, in run() instead (see
         # below) -- still a single lookup shared across the
-        # Gemini/Groq/Mistral fallback chain, just on the right thread.
+        # harness's whole model failover, just on the right thread.
         # Skipped entirely for the confirmation-summary call: that call
         # already can't act on anything (no tools), and burning an extra
         # embedding call just to phrase a yes/no question back isn't
@@ -1063,10 +668,6 @@ class AIWorker(QThread):
         # thread, not __init__ on the UI thread). See
         # agent_tools.get_environment_snapshot().
         self._environment_context = ""
-        # Settings API keys already attempted during run(); the final
-        # custom-entry tier skips matching keys so a failed credential
-        # is not retried in a different dispatch path.
-        self._attempted_api_keys = set()
 
     def _system_prompt(self):
         """SYSTEM_PROMPT (personality.md + thinking_skills.md +
@@ -1089,12 +690,32 @@ class AIWorker(QThread):
             "\n\nThis is Friday's written Chat panel, not spoken voice output. "
             "Answer naturally in text, using Markdown and the level of detail "
             "appropriate to the user's request. Preserve continuity with the "
-            "conversation context below. Do not claim to have opened or read "
-            "attached files; this panel currently provides filenames only."
+            "conversation context below. Files the user attaches are read by "
+            "the Chat panel: their extracted text is inside the user's message "
+            "between '=== File' markers, and images (photos, screenshots, "
+            "scanned PDF pages, video frames) are attached as images when the "
+            "model can see them. Use that content directly and never say you "
+            "can't open files; if a file's note says part of it couldn't be "
+            "read, tell the user which part. "
+            "This Chat panel CAN generate images: it hands image requests to "
+            "Friday's Image Generation engine (the provider set up under "
+            "Settings -> Image Generation) and the finished picture appears "
+            "right here in the conversation. So never say you can't generate, "
+            "draw or create images, and never offer to enable, open or switch "
+            "to an image tool or panel. Whenever the user wants a new picture "
+            "or a change to one made earlier (\"make it bluer\", \"now at "
+            "night\", \"another one\"), reply with at most one short sentence "
+            "and then, on its own line, exactly: [[generate_image: <a complete, "
+            "self-contained, detailed description of the picture> | aspect=<1:1, "
+            "16:9, 9:16, 4:3 or 3:4>]]. Write the full description every time "
+            "(it can't see earlier pictures), and don't describe the result "
+            "as if you had already seen it."
             if self._chat_surface else ""
         )
+        ide_guidance = IDE_CHAT_PROGRESS_GUIDANCE if self._ide_scoped else ""
         return (SYSTEM_PROMPT + profile_block + self._memory_context
-                + self._environment_context + self._chat_history + chat_guidance)
+                + self._environment_context + self._chat_history + chat_guidance
+                + ide_guidance)
 
     def _load_memory_context(self):
         """Does the actual automatic-recall lookup and stores it in
@@ -1107,7 +728,8 @@ class AIWorker(QThread):
         if self._summarize_only:
             return
         try:
-            self._memory_context = memory.build_context_block(self._prompt)
+            self._memory_context = memory.build_context_block(
+                chat_media.recall_text(self._prompt))
         except Exception:  # noqa: BLE001
             pass  # memory is a courtesy -- never block a reply on it
 
@@ -1125,456 +747,25 @@ class AIWorker(QThread):
             pass  # same courtesy-only spirit as memory above
 
 
-    # -- Gemini ------------------------------------------------------------
-    @staticmethod
-    def _classify_gemini_quota_error(exc):
-        """Google's 429s always say status RESOURCE_EXHAUSTED, for both
-        per-minute rate limits *and* per-day quota exhaustion — but the
-        error details embed a quotaId that says which one, plus sometimes
-        a suggested retryDelay. Returns (is_daily, retry_after_seconds).
-        """
-        text = str(getattr(exc, "details", "") or exc)
-        is_daily = "perday" in text.lower().replace(" ", "")
-        match = re.search(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"', text)
-        retry_after = float(match.group(1)) if match else None
-        return is_daily, retry_after
-
-    @classmethod
-    def _gemini_friendly_message(cls, exc):
-        code = getattr(exc, "code", None)
-        if code == 429:
-            is_daily, retry_after = cls._classify_gemini_quota_error(exc)
-            if is_daily:
-                return (
-                    "⏳ Gemini's free daily quota is used up. It resets at "
-                    "midnight Pacific time — try again later, or check "
-                    "usage at aistudio.google.com/usage."
-                )
-            wait_note = f" (~{int(retry_after)}s)" if retry_after else ""
-            return f"⏳ Gemini rate limit hit{wait_note}."
-        if code in (401, 403):
-            return "🔑 Gemini API key problem — check this entry's key in the Settings panel."
-        if code == 404:
-            return "🔍 Gemini model not found/retired. Update GEMINI_MODEL in agent_overlay.py."
-        return f"⚠️ Gemini error: {exc}"
-
-    def _try_gemini_with(self, api_key, model=None):
-        """One Gemini attempt with an explicit credential -- the ONLY
-        call path now. The api_key always comes from the Settings panel
-        entry being tried (run()'s `_attempt_settings_entry`), so a key
-        the user added or edited there is genuinely what gets dialed."""
-        if not api_key:
-            return False, None, None  # simply not configured — not an error
-
-        try:
-            from google import genai
-            from google.genai import types, errors
-        except Exception as exc:
-            return False, None, f"⚠️ google-genai not installed: {exc}"
-
-        try:
-            # HttpOptions.timeout is milliseconds, not seconds -- see
-            # AI_REQUEST_TIMEOUT_SECONDS's own comment above for why this
-            # is set explicitly at all (the SDK's own default is no
-            # timeout whatsoever, i.e. an indefinite hang on a stalled
-            # connection).
-            client = genai.Client(
-                api_key=api_key,
-                http_options=types.HttpOptions(
-                    timeout=int(AI_REQUEST_TIMEOUT_SECONDS * 1000)),
-            )
-            config_kwargs = {"system_instruction": self._system_prompt()}
-            if not self._summarize_only:
-                # Passing plain Python functions here turns on Gemini's
-                # automatic function calling: the SDK introspects each
-                # function's type hints/docstring, calls it locally
-                # whenever the model requests it, and feeds the result
-                # back in — response.text is already the final answer.
-                # Omitted entirely for the cross-check summary call (see
-                # AIWorker.__init__) so it's physically unable to act.
-                config_kwargs["tools"] = (
-                    agent_tools.get_ide_chat_gemini_tools() if self._ide_scoped
-                    else agent_tools.get_active_gemini_tools()
-                )
-            config = types.GenerateContentConfig(**config_kwargs)
-
-            # Try the primary model first, then each fallback in turn.
-            # Within each model, retry a couple of times on 5xx/overload
-            # errors (these are usually transient) before moving on.
-            primary_model = model or GEMINI_MODEL
-            models_to_try = [primary_model] + [
-                m for m in FALLBACK_MODELS if m != primary_model
-            ]
-            last_error = None
-
-            for model_name in models_to_try:
-                for attempt in range(RETRIES_PER_MODEL + 1):
-                    try:
-                        response = client.models.generate_content(
-                            model=model_name,
-                            contents=self._prompt,
-                            config=config,
-                        )
-                        text = (getattr(response, "text", None) or "").strip()
-                        return True, (text or EMPTY_REPLY_FALLBACK_NO_TRANSCRIPT), None
-                    except errors.ServerError as exc:
-                        last_error = exc
-                        if attempt < RETRIES_PER_MODEL:
-                            time.sleep(RETRY_BACKOFF_SECONDS * (attempt + 1))
-                        continue
-                    except errors.ClientError as exc:
-                        last_error = exc
-                        code = getattr(exc, "code", None)
-                        if code in (401, 403):
-                            return False, None, self._gemini_friendly_message(exc)
-                        if code == 429:
-                            is_daily, retry_after = self._classify_gemini_quota_error(exc)
-                            if is_daily:
-                                break
-                            if attempt < RETRIES_PER_MODEL:
-                                wait_s = retry_after or (
-                                    RETRY_BACKOFF_SECONDS * (attempt + 1)
-                                )
-                                time.sleep(min(wait_s, 10))
-                                continue
-                        break
-
-            return False, None, (
-                self._gemini_friendly_message(last_error)
-                if last_error is not None
-                else "⚠️ Gemini: all models unavailable."
-            )
-        except Exception as exc:  # noqa: BLE001
-            if _looks_like_connectivity_error(exc):
-                return False, None, f"{CONNECTIVITY_ERROR_TAG} (Gemini)."
-            return False, None, f"⚠️ Gemini error: {exc}"
-
-    # -- shared tool-call loop (Groq + Mistral) -------------------------------
-    @staticmethod
-    def _empty_reply_fallback(messages):
-        """Honest closing text for the (rare) case a provider completes
-        without ANY final message: mine the real tool transcript rather
-        than printing a bare "(empty response)". Names what actually
-        happened, stays truthful about the reply being empty, and tells
-        the user exactly how to proceed."""
-        tool_results = [m for m in messages if m.get("role") == "tool"]
-        if not tool_results:
-            return EMPTY_REPLY_FALLBACK_NO_TRANSCRIPT
-        names = list(dict.fromkeys(
-            m.get("name", "a tool") for m in tool_results))
-        last = (tool_results[-1].get("content") or "").strip().splitlines()
-        hint = (last[-1].strip() if last else "")[:120]
-        return (
-            f"(My closing reply came back empty, but I did complete "
-            f"{len(tool_results)} action{'s' if len(tool_results) != 1 else ''}: "
-            f"{', '.join(names)}."
-            + (f" The last one returned: \u2018{hint}\u2019. " if hint else " ")
-            + "Say 'continue' to keep going.)"
-        )
-
-    @staticmethod
-    def _run_tool_loop(create_fn, messages, ide_scoped=False,
-                        max_iterations=TOOL_LOOP_MAX_ITERATIONS):
-        """Multi-turn tool-calling loop shared by Groq and Mistral — both
-        expose the same OpenAI-style response shape (response.choices[0]
-        .message, with .tool_calls entries exposing .id/.function.name/
-        .function.arguments). Executes any requested tool call locally via
-        agent_tools.call_tool and feeds the result back in, repeating until
-        the model returns a final plain-text answer (or the iteration cap
-        is hit, to guarantee this always terminates).
-
-        `create_fn(messages)` should perform exactly one API call and
-        return the raw response object. `messages` is mutated in place as
-        the conversation grows. `ide_scoped` is forwarded straight to
-        agent_tools.call_tool() -- see AIWorker.__init__'s docstring.
-        """
-        for _ in range(max_iterations):
-            response = create_fn(messages)
-            message = response.choices[0].message
-            tool_calls = getattr(message, "tool_calls", None)
-            if not tool_calls:
-                final = (message.content or "").strip()
-                if final:
-                    return final
-                # The model ended with a completely EMPTY message even
-                # though it just did real work (seen live: a finished
-                # build whose reply bubble literally said "(empty
-                # response)"). A silent bubble is unacceptable -- give
-                # it exactly one chance to close out properly with a
-                # plain-text summary of what it actually did (max two
-                # extra round trips, outside the iteration cap, no more
-                # acting). If even that comes back empty, the caller's
-                # own honest fallback text takes over instead.
-                for _followup in range(2):
-                    messages.append({"role": "assistant", "content": ""})
-                    messages.append({"role": "user", "content": (
-                        "(System note, not from the user: your last message "
-                        "came back completely empty -- no text at all. Do not "
-                        "call any more tools; just write the closing reply the "
-                        "user should have seen: a short summary in your normal "
-                        "voice of what you actually did, what worked, and "
-                        "anything still blocked and why.)"
-                    )})
-                    followup = create_fn(messages)
-                    followup_text = (
-                        followup.choices[0].message.content or "").strip()
-                    if followup_text:
-                        return followup_text
-                return ""
-
-            # Reasoning text the model emitted alongside its tool calls:
-            # show it as a visible "thought" row in the IDE chat panel's
-            # task-steps card, so the user sees the reasoning thread that
-            # leads to each action (the tool calls themselves are
-            # narrated by agent_tools.call_tool below).
-            if ide_scoped and (message.content or "").strip():
-                agent_tools.report_ide_task_step(
-                    "thought",
-                    "Thought — " + (message.content or "").strip().replace("\n", " ")[:140],
-                    "done")
-
-            messages.append({
-                "role": "assistant",
-                "content": message.content or "",
-                "tool_calls": [
-                    {
-                        "id": tc.id,
-                        "type": "function",
-                        "function": {
-                            "name": tc.function.name,
-                            "arguments": tc.function.arguments,
-                        },
-                    }
-                    for tc in tool_calls
-                ],
-            })
-            for tc in tool_calls:
-                result = agent_tools.call_tool(
-                    tc.function.name, tc.function.arguments, ide_scoped=ide_scoped
-                )
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": tc.id,
-                    "name": tc.function.name,
-                    "content": result,
-                })
-
-        return (
-            "Reached the tool-call limit before finishing — try rephrasing "
-            "or breaking the request into smaller steps."
-        )
-
-    # -- Groq ----------------------------------------------------------------
-    @staticmethod
-    def _groq_friendly_message(exc):
-        import groq
-
-        if isinstance(exc, groq.RateLimitError):
-            return "⏳ Groq rate limit hit."
-        if isinstance(exc, (groq.AuthenticationError, groq.PermissionDeniedError)):
-            return "🔑 Groq API key problem — check this entry's key in the Settings panel."
-        if isinstance(exc, groq.NotFoundError):
-            return "🔍 Groq model not found. Update GROQ_MODEL in agent_overlay.py."
-        if isinstance(exc, groq.InternalServerError):
-            return "⚠️ Groq's servers are having issues. Try again shortly."
-        if isinstance(exc, (groq.APIConnectionError, groq.APITimeoutError)):
-            return f"{CONNECTIVITY_ERROR_TAG} (Groq)."
-        if _looks_like_connectivity_error(exc):
-            return f"{CONNECTIVITY_ERROR_TAG} (Groq)."
-        return f"⚠️ Groq error: {exc}"
-
-    def _try_groq_with(self, api_key, model=None):
-        """One Groq attempt with an explicit credential -- see
-        _try_gemini_with()'s docstring for the Settings-panel-only
-        key-source rule this follows."""
-        if not api_key:
-            return False, None, None  # simply not configured — not an error
-
-        try:
-            import groq
-        except Exception as exc:
-            return False, None, f"⚠️ groq package not installed: {exc}"
-
-        try:
-            # See AI_REQUEST_TIMEOUT_SECONDS's comment above -- explicit
-            # here for the same reason, even though Groq's own SDK
-            # default (60s) is already bounded rather than infinite.
-            client = groq.Groq(api_key=api_key, timeout=AI_REQUEST_TIMEOUT_SECONDS)
-            primary_model = model or GROQ_MODEL
-            models_to_try = [primary_model] + [
-                m for m in GROQ_FALLBACK_MODELS if m != primary_model
-            ]
-            last_error = None
-
-            for model_name in models_to_try:
-                for attempt in range(RETRIES_PER_MODEL + 1):
-                    try:
-                        messages = [
-                            {"role": "system", "content": self._system_prompt()},
-                            {"role": "user", "content": self._prompt},
-                        ]
-
-                        def _create(msgs, _model=model_name):
-                            kwargs = {}
-                            if not self._summarize_only:
-                                # Omitted entirely for the cross-check
-                                # summary call (see AIWorker.__init__) so
-                                # it's physically unable to act.
-                                kwargs["tools"] = (
-                                    agent_tools.get_ide_chat_tool_schemas()
-                                    if self._ide_scoped
-                                    else agent_tools.get_active_tool_schemas()
-                                )
-                                kwargs["tool_choice"] = "auto"
-                            return client.chat.completions.create(
-                                model=_model, messages=msgs, **kwargs
-                            )
-
-                        text = self._run_tool_loop(
-                            _create, messages, ide_scoped=self._ide_scoped,
-                            max_iterations=(TOOL_LOOP_MAX_ITERATIONS_IDE
-                                            if self._ide_scoped
-                                            else TOOL_LOOP_MAX_ITERATIONS),
-                        )
-                        return True, (text or self._empty_reply_fallback(messages)), None
-                    except (groq.RateLimitError, groq.InternalServerError,
-                            groq.APIConnectionError, groq.APITimeoutError) as exc:
-                        # Transient — worth a short retry, then fall back.
-                        last_error = exc
-                        if attempt < RETRIES_PER_MODEL:
-                            time.sleep(RETRY_BACKOFF_SECONDS * (attempt + 1))
-                        continue
-                    except (groq.AuthenticationError, groq.PermissionDeniedError) as exc:
-                        return False, None, self._groq_friendly_message(exc)
-                    except groq.APIStatusError as exc:
-                        # Model-specific problem — move to next fallback.
-                        last_error = exc
-                        break
-
-            return False, None, (
-                self._groq_friendly_message(last_error)
-                if last_error is not None
-                else "⚠️ Groq: all models unavailable."
-            )
-        except Exception as exc:  # noqa: BLE001
-            if _looks_like_connectivity_error(exc):
-                return False, None, f"{CONNECTIVITY_ERROR_TAG} (Groq)."
-            return False, None, f"⚠️ Groq error: {exc}"
-
-    # -- Mistral -----------------------------------------------------------
-    @staticmethod
-    def _mistral_friendly_message(exc):
-        # The mistralai SDK doesn't use one exception class per status code
-        # (unlike Groq) — everything raises the same error type with a
-        # `.status_code` attribute, so classify off of that instead.
-        status = getattr(exc, "status_code", None)
-        if status == 429:
-            return "⏳ Mistral rate limit hit."
-        if status in (401, 403):
-            return "🔑 Mistral API key problem — check this entry's key in the Settings panel."
-        if status == 404:
-            return "🔍 Mistral model not found. Update MISTRAL_MODEL in agent_overlay.py."
-        if status is not None and status >= 500:
-            return "⚠️ Mistral's servers are having issues. Try again shortly."
-        if _looks_like_connectivity_error(exc):
-            return f"{CONNECTIVITY_ERROR_TAG} (Mistral)."
-        return f"⚠️ Mistral error: {exc}"
-
-    def _try_mistral_with(self, api_key, model=None):
-        """One Mistral attempt with an explicit credential -- see
-        _try_gemini_with()'s docstring for the Settings-panel-only
-        key-source rule this follows."""
-        if not api_key:
-            return False, None, None  # simply not configured — not an error
-
-        try:
-            from mistralai.client import Mistral
-            from mistralai.client.errors import MistralError
-        except Exception as exc:
-            return False, None, f"⚠️ mistralai not installed: {exc}"
-
-        try:
-            # See AI_REQUEST_TIMEOUT_SECONDS's comment above.
-            client = Mistral(
-                api_key=api_key,
-                timeout_ms=int(AI_REQUEST_TIMEOUT_SECONDS * 1000),
-            )
-            primary_model = model or MISTRAL_MODEL
-            models_to_try = [primary_model] + [
-                m for m in MISTRAL_FALLBACK_MODELS if m != primary_model
-            ]
-            last_error = None
-
-            for model_name in models_to_try:
-                for attempt in range(RETRIES_PER_MODEL + 1):
-                    try:
-                        messages = [
-                            {"role": "system", "content": self._system_prompt()},
-                            {"role": "user", "content": self._prompt},
-                        ]
-
-                        def _create(msgs, _model=model_name):
-                            kwargs = {}
-                            if not self._summarize_only:
-                                # Omitted entirely for the cross-check
-                                # summary call (see AIWorker.__init__) so
-                                # it's physically unable to act.
-                                kwargs["tools"] = (
-                                    agent_tools.get_ide_chat_tool_schemas()
-                                    if self._ide_scoped
-                                    else agent_tools.get_active_tool_schemas()
-                                )
-                                kwargs["tool_choice"] = "auto"
-                            return client.chat.complete(
-                                model=_model, messages=msgs, **kwargs
-                            )
-
-                        text = self._run_tool_loop(
-                            _create, messages, ide_scoped=self._ide_scoped,
-                            max_iterations=(TOOL_LOOP_MAX_ITERATIONS_IDE
-                                            if self._ide_scoped
-                                            else TOOL_LOOP_MAX_ITERATIONS),
-                        )
-                        return True, (text or self._empty_reply_fallback(messages)), None
-                    except MistralError as exc:
-                        last_error = exc
-                        status = getattr(exc, "status_code", None)
-                        if status in (401, 403):
-                            return False, None, self._mistral_friendly_message(exc)
-                        if status == 429 or (status is not None and status >= 500):
-                            # Transient — worth a short retry, then fall back.
-                            if attempt < RETRIES_PER_MODEL:
-                                time.sleep(RETRY_BACKOFF_SECONDS * (attempt + 1))
-                                continue
-                        # Any other status (400/404/422/etc.), or retries
-                        # exhausted — move on to the next fallback model.
-                        break
-
-            return False, None, (
-                self._mistral_friendly_message(last_error)
-                if last_error is not None
-                else "⚠️ Mistral: all models unavailable."
-            )
-        except Exception as exc:  # noqa: BLE001
-            if _looks_like_connectivity_error(exc):
-                return False, None, f"{CONNECTIVITY_ERROR_TAG} (Mistral)."
-            return False, None, f"⚠️ Mistral error: {exc}"
-
     def _settings_pool_plan(self):
         """Ordered Settings-panel entries this reply should try, with
         full tool-calling. The panel is the ONLY source of truth for
-        configured models. The task-matched models are ordered first,
-        followed by all other compatible chat models. Builtin providers
-        use native function calling; custom OpenAI-compatible connections
-        use the IDE-scoped text-tool bridge. Never raises -- a settings
-        hiccup means "no panel entries"."""
+        configured models; model_router ranks them for this turn (IDE
+        work -> coding profile, chat -> fast profile, attached images ->
+        models that can see them). The Chat panel's picked model, if
+        any, goes first. Every entry runs through the same harness
+        (harness/ package): native function calling where the connection
+        supports it, text-markup tool calls where it doesn't. Never raises
+        -- a settings hiccup means "no panel entries"."""
         try:
             import act_script
         except Exception:  # noqa: BLE001
             return []
         role = "coding" if self._ide_scoped else "voice"
+        needs = ("image_input",) if chat_media.has_media(self._prompt) else ()
         try:
-            pool = act_script.region_pool(role)
+            pool = (act_script.region_pool(role, needs) if needs
+                    else act_script.region_pool(role))
         except Exception: # noqa: BLE001
             return []
         if not pool:
@@ -1593,113 +784,50 @@ class AIWorker(QThread):
                 continue
             seen.add(fingerprint)
             plan.append(entry)
+        if self._preferred_entry_id:
+            chosen = [e for e in plan if e.get("id") == self._preferred_entry_id]
+            plan = chosen + [e for e in plan if e.get("id") != self._preferred_entry_id]
         return plan
-
-    def _attempt_settings_entry(self, entry):
-        """One real, tool-capable call against a Settings-panel entry,
-        dispatched by its check_kind to whichever provider path above
-        speaks its dialect. Returns (ok, text_or_none, friendly_error)."""
-        kind = (entry.get("check_kind") or "").strip()
-        key = entry.get("api_key") or ""
-        model = entry.get("model") or None
-        if kind == "gemini":
-            return self._try_gemini_with(key, model)
-        if kind == "groq":
-            return self._try_groq_with(key, model)
-        if kind == "mistral":
-            return self._try_mistral_with(key, model)
-        if kind == "generic_http":
-            import act_script
-
-            role = "coding" if self._ide_scoped else "voice"
-            if self._summarize_only:
-                # This worker exists only to confirm a transcription; do
-                # not interpret model-authored tool-call markup as action.
-                result = act_script.call_model(
-                    role, entry["id"], self._system_prompt(), self._prompt)
-                return (result.ok,
-                        result.text if result.ok else None,
-                        None if result.ok else result.error)
-            return _run_text_tool_entry(
-                entry, role, self._system_prompt(), self._prompt,
-                self._ide_scoped)
-        return False, None, None
-
-    def _try_voice_extras(self):
-        """Returns (ok, text_or_none, friendly_error_or_none). Last-
-        resort tier, tried only after Gemini/Groq/Mistral above have
-        all already failed or aren't configured: any remaining model
-        connection, such as a second key or custom endpoint. Routes
-        through act_script.py's shared-pool dispatch (region_pool/
-        call_model) so this never duplicates that logic. Note the real
-        trade-off: native function-calling requires schemas the generic
-        chat-completions path doesn't send, so actions from this tier
-        arrive as TEXT-LEVEL tool calls -- <tool_call>markup the model
-        writes into its prose -- rescued and executed by
-        _run_text_tool_entry above (stripped from the visible text, run
-        through the same call_tool desk, same IDE whitelist). Models
-        that never emit markup simply answer in plain prose. It's why
-        this tier only ever runs after every tool-capable builtin
-        option hasalready been exhausted, never before: native tool
-        calling stays the preferred channel; this is the safety net
-        that keeps action requests honest when only generic entries
-        exist.
-        """
-        try:
-            import act_script
-        except Exception:  # noqa: BLE001
-            return False, None, None  # Act Script unavailable -- silently skip, not an error
-
-        try:
-            # Keep task ordering: compatible models formerly assigned to
-            # this task are tried before the rest of the shared pool.
-            entries = act_script.region_pool(
-                "coding" if self._ide_scoped else "voice")
-        except Exception:  # noqa: BLE001
-            return False, None, None
-
-        # Skip whichever entries were already tried this run -- either
-        # Entry keys already attempted by run()'s own Tier-0 plan above
-        # (their keys are collected in self._attempted_api_keys there)
-        # are skipped -- only an entry genuinely beyond those is worth a
-        # fresh attempt here.
-        already_tried_keys = set(getattr(self, "_attempted_api_keys", set()))
-        extras = [e for e in entries if e.get("api_key") not in already_tried_keys]
-        if not extras:
-            return False, None, None
-
-        role = "coding" if self._ide_scoped else "voice"
-        failures = []  # (entry name, real error) for EVERY model, not just
-        # the last one -- a screen that shed GLM's and Kimi's errors and
-        # surfaced only DeepSeek's (the last attempt in the tier) taught
-        # the wrong lesson entirely: with several shared models the
-        # failure line must tell you what EVERY one of them said.
-        for entry in extras:
-            # Text-only entries still become ACTION-capable here through
-            # the text-level tool-call rescue above (markup stripped from
-            # what the user sees; each call executed through the same
-            # call_tool desk as native function calling).
-            ok, text, err = _run_text_tool_entry(
-                entry, role, self._system_prompt(), self._prompt,
-                self._ide_scoped)
-            if ok:
-                return True, text, None
-            name = (entry.get("name") or entry.get("model")
-                    or entry.get("id") or "model").strip()
-            failures.append((name, err or "unknown error"))
-        if not failures:
-            return False, None, None
-        if len(failures) == 1:
-            _name, err = failures[0]
-            return False, None, f"⚠️ Other connected models: {err}"
-        lines = [f"⚠️ Other connected models: none of the "
-                 f"{len(failures)} models answered —"]
-        lines += [f"  {name}: {err}" for name, err in failures]
-        return False, None, "\n".join(lines)
 
     # -- entry point ---------------------------------------------------------
     def run(self):
-        # Resolve the shared Settings pool, with task-matched models first.
+        # The Chat panel's Stop button interrupts this thread; act_script's
+        # model rotation checks it too, so no further models are tried.
+        self.answered_by = ""
+        try:
+            import act_script
+            act_script.set_stop_check(self.isInterruptionRequested)
+            if not self._ide_scoped:
+                # Chat/circle: route notes go to this worker's own feed.
+                # IDE turns keep act_script's default (IDE progress lines).
+                act_script.set_route_note_sink(self.routeNote.emit)
+        except Exception:  # noqa: BLE001
+            act_script = None
+        try:
+            self._run_turn()
+        finally:
+            if act_script is not None:
+                act_script.set_stop_check(None)
+                act_script.set_route_note_sink(None)
+
+    def _note_route(self, text):
+        """A short routing note: an IDE progress line for IDE turns, the
+        routeNote signal (the Chat panel's status line) otherwise."""
+        if self._ide_scoped:
+            try:
+                agent_tools.report_ide_task_step(
+                    "tool", str(text)[:150], "done",
+                    step_id=f"route:{time.time_ns()}")
+            except Exception:  # noqa: BLE001
+                pass
+            return
+        try:
+            self.routeNote.emit(str(text))
+        except RuntimeError:
+            pass
+
+    def _run_turn(self):
+        # Resolve the Settings pool, ranked for this turn by model_router.
         role = "coding" if self._ide_scoped else "voice"
         try:
             import act_script
@@ -1749,53 +877,115 @@ class AIWorker(QThread):
                 self.succeeded.emit(protocol_text)
                 return
 
-        def _attempt(name, try_fn):
-            """Runs one provider's _try_X(), wired into the circuit
-            breaker above: skips the call entirely (near-zero cost)
-            if this provider just failed for a connectivity reason very
-            recently, clears its cooldown the moment it actually
-            succeeds, and starts its cooldown the moment it fails for a
-            connectivity reason -- see PROVIDER_SKIP_COOLDOWN_SECONDS's
-            own comment for why this exists at all."""
-            if _provider_recently_unreachable(name):
-                return False, None, _skipped_provider_message(name)
-            ok, text, err = try_fn()
-            if ok:
-                _record_provider_recovered(name)
-            elif err and CONNECTIVITY_ERROR_TAG in err:
-                _record_provider_connectivity_failure(name)
-            return ok, text, err
-
-        # Settings-panel-only, by design: the ONLY keys Friday ever dials
-        # are ones the user deliberately added in the Settings panel.
-        # The old env-var provider tiers (GEMINI/GROQ/MISTRAL from .env)
-        # are gone -- no silent environmental key fallback anywhere.
-        # Region-aware: Coding drives the IDE's build/chat work, Voice
-        # drives the circle's chat. Each attempt rides the circuit
-        # breaker so a cooked network doesn't stall every turn.
-        panel_errors = []
-        self._attempted_api_keys = set()
-        for entry in self._settings_pool_plan():
-            label = (entry.get("name") or entry.get("check_kind")
-                     or "Settings model").strip()
-            ok, text, err = _attempt(
-                label, lambda e=entry: self._attempt_settings_entry(e))
-            if ok:
-                self.succeeded.emit(text or EMPTY_REPLY_FALLBACK_NO_TRANSCRIPT)
-                return
-            self._attempted_api_keys.add(entry.get("api_key") or "")
-            if err:
-                panel_errors.append((label, err))
-
-        # Last resort across compatible Settings connections; custom
-        # entries use the documented text-level tool-call path.
-        # Not wired into the circuit breaker above -- it's already the
-        # last resort, so there's no "skip it" cost to save here.
-        extra_ok, extra_text, extra_err = self._try_voice_extras()
-        if extra_ok:
-            self.succeeded.emit(extra_text)
+        # Settings-panel-only, by design: the ONLY keys and models Friday
+        # ever dials are ones the user deliberately added in Settings ->
+        # Keys & Connect. The router ranks them per turn; the harness
+        # walks that plan, failing over (with a short note) and carrying
+        # completed work forward. Each entry rides the circuit breaker so
+        # a cooked network doesn't stall every turn.
+        result = self._run_harness()
+        if (not result.ok and not result.stopped
+                and self._should_retry_without_media(result.errors, None)):
+            # Every model refused (often: a text-only model was handed an
+            # image). Ask once more with the files' text only and a note so
+            # the model can tell the user to pick a vision model.
+            self._prompt = chat_media.without_media(
+                self._prompt, chat_media.media_rejected_note(self._prompt))
+            first_errors = result.errors
+            result = self._run_harness()
+            if not result.ok and not result.errors:
+                result.errors = first_errors
+        if result.ok:
+            self.answered_by = result.answered_by or self.answered_by
+            self.succeeded.emit(result.text or EMPTY_REPLY_FALLBACK_NO_TRANSCRIPT)
             return
+        if result.stopped:
+            self.failed.emit("Stopped by the user.")
+            return
+        self._emit_failure(result.errors, None)
 
+    def _harness_plan(self):
+        """The ranked plan for this turn: _settings_pool_plan() first (the
+        picked model, then the router's order -- vision models first when
+        images are attached), then any other runnable Settings model as a
+        last resort."""
+        plan = list(self._settings_pool_plan())
+        try:
+            import act_script
+            rest = act_script.region_pool("coding" if self._ide_scoped else "voice")
+        except Exception:  # noqa: BLE001
+            rest = []
+        seen = {(e.get("check_kind"), e.get("api_key"), e.get("model")) for e in plan}
+        for entry in rest:
+            fp = (entry.get("check_kind"), entry.get("api_key"), entry.get("model"))
+            if fp in seen or not entry.get("api_key"):
+                continue
+            seen.add(fp)
+            plan.append(entry)
+        return plan
+
+    def _harness_config(self):
+        """Everything the harness needs for this turn."""
+        import model_router
+
+        def gate(label):
+            if _provider_recently_unreachable(label):
+                return _skipped_provider_message(label)
+            return None
+
+        def report(label, ok, err):
+            if ok:
+                _record_provider_recovered(label)
+            elif err and CONNECTIVITY_ERROR_TAG in err:
+                _record_provider_connectivity_failure(label)
+
+        def thought(text):
+            agent_tools.report_ide_task_step("thought", text, "done")
+
+        def label_of(entry):
+            return (entry.get("name") or model_router.label(entry)
+                    or entry.get("check_kind") or "Settings model").strip()
+
+        return harness.RunConfig(
+            system=self._system_prompt(),
+            prompt=self._prompt,
+            plan=self._harness_plan(),
+            ide_scoped=self._ide_scoped,
+            # The voice cross-check summary call is physically unable to
+            # act: no tools offered, no markup executed.
+            tools_enabled=not self._summarize_only,
+            # The Chat panel makes pictures with its own [[generate_image]]
+            # line (see _system_prompt), not the tool.
+            exclude_tools=("generate_image",) if self._chat_surface else (),
+            budget=harness.Budget.ide() if self._ide_scoped else harness.Budget.chat(),
+            surface=("ide" if self._ide_scoped else
+                     "summary" if self._summarize_only else
+                     "chat" if self._chat_surface else "voice"),
+            stop_check=self.isInterruptionRequested,
+            on_route_note=self._note_route,
+            on_thought=thought if self._ide_scoped else None,
+            entry_gate=gate,
+            entry_report=report,
+            label_of=label_of,
+        )
+
+    def _run_harness(self):
+        return harness.run(self._harness_config())
+
+    def _should_retry_without_media(self, panel_errors, extra_err):
+        """True when this turn carried media and at least one model's
+        refusal looks like it was about that media (e.g. a text-only model
+        given an image) rather than a key, quota or network problem."""
+        if not chat_media.has_media(self._prompt):
+            return False
+        errors = [err for _name, err in panel_errors if err] + (
+            [extra_err] if extra_err else [])
+        if not errors:
+            return False
+        return any(chat_media.looks_like_media_rejection(err) or " 400" in err
+                   or "400 " in err for err in errors)
+
+    def _emit_failure(self, panel_errors, extra_err):
         # Everything the user actually configured in Settings failed (or
         # nothing is configured) — surface the most useful combination
         # of messages we have.
@@ -1833,11 +1023,11 @@ class AIWorker(QThread):
 # Asking the circle to "open settings" used to mean a full AIWorker run:
 # classify, a real model call, an open_app tool call, THEN the panel --
 # several seconds of intelligence spent on a purely local UI action that
-# needs none. Three fast paths now skip the model entirely (with the AI
+# needs none. Two fast paths now skip the model entirely (with the AI
 # path still there untouched for everything genuinely conversational):
 # this command recognizer (typed **and** spoken input, see
-# CircleOverlay._on_query_submitted), the circle's right-click "Open
-# panel" menu, and the Ctrl+K type-to-filter launcher.
+# CircleOverlay._on_query_submitted) and the circle's right-click "Open
+# panel" menu.
 _PANEL_OPEN_FILLERS = {
     "the", "a", "an", "my", "please", "panel", "app", "window",
     "again", "now", "for", "me", "ok", "okay",
@@ -1882,85 +1072,6 @@ def _resolve_panel_open_command(text):
             if key:
                 matches.add(key)
     return matches.pop() if len(matches) == 1 else None
-
-
-class PanelLauncherPopup(QWidget):
-    """Ctrl+K-style instant panel launcher: type a few letters to filter
-    Friday's panels (from app_panels.KNOWN_APPS -- same source as the
-    open_app tool), Enter/click to open with ZERO model call. Esc or
-    losing focus dismisses without opening anything."""
-
-    opened = Signal(str)  # app_panels key
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        _translucent_panel(self)
-        self.setFixedSize(320, 280)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 10, 10, 10)
-        layout.setSpacing(6)
-        self.edit = QLineEdit(self)
-        self.edit.setPlaceholderText("Open panel — type to filter, Enter to open")
-        self.list = QListWidget(self)
-        self.list.setStyleSheet(
-            "QListWidget { background: transparent; color: white; border: none;"
-            "  font-size: 13px; outline: none; }"
-            "QListWidget::item { padding: 6px 8px; border-radius: 6px; }"
-            "QListWidget::item:selected { background: #3b82f6; }")
-        layout.addWidget(self.edit)
-        layout.addWidget(self.list)
-        self.edit.textChanged.connect(self._refilter)
-        self.edit.returnPressed.connect(self._commit_current)
-        self.list.itemActivated.connect(self._commit_item)
-        self.list.itemClicked.connect(self._commit_item)
-
-        self._refilter("")  # populate immediately, like every Ctrl+K launcher
-
-    def _refilter(self, needle):
-        needle = (needle or "").strip().lower()
-        parts = [p for p in needle.split() if p]
-        self.list.clear()
-        for key, meta in app_panels.KNOWN_APPS.items():
-            hay = f"{key} {meta['label']} {' '.join(meta['aliases'])}".lower()
-            if all(p in hay for p in parts):
-                item = QListWidgetItem(meta["label"], self.list)
-                item.setData(Qt.UserRole, key)
-        if self.list.count():
-            self.list.setCurrentRow(0)
-
-    def _commit_item(self, item):
-        if item is None:
-            return
-        self.opened.emit(item.data(Qt.UserRole))
-        self.hide()
-
-    def _commit_current(self):
-        item = self.list.currentItem()
-        if item is None and self.list.count():
-            item = self.list.item(0)
-        self._commit_item(item)
-
-    def keyPressEvent(self, event):
-        if event.key() == Qt.Key_Escape:
-            self.hide()
-            return
-        if event.key() in (Qt.Key_Down, Qt.Key_Up) and self.edit.hasFocus():
-            self.list.setFocus()
-            self.list.keyPressEvent(event)
-            self.edit.setFocus()
-            return
-        super().keyPressEvent(event)
-
-    def show_near(self, circle_geo):
-        x = circle_geo.x() + min(circle_geo.width(), 80)
-        y = circle_geo.y() + circle_geo.height() + 8
-        self.move(x, y)
-        self.edit.clear()
-        self._refilter("")
-        self.show()
-        self.raise_()
-        self.activateWindow()
-        self.edit.setFocus()
 
 
 def _translucent_panel(widget):
@@ -2028,8 +1139,8 @@ class _MainThreadInvoker(QObject):
     GUI thread -- its only job is running an arbitrary callable there on
     request, no matter which thread asked. See _on_qt_main_thread()'s
     docstring for why this exists: _ide_chat_ask() can be entered from a
-    thread Qt doesn't own at all (the IDE's own dedicated Tk thread, when
-    a message comes from its embedded chat panel), and even the AIWorker
+    a thread Qt doesn't own at all (Friday's background tool-calling
+    thread, for instance), and even the AIWorker
     callbacks it sets up for itself run on AIWorker's own background
     QThread rather than this one (see that docstring too). A signal
     connected with Qt.QueuedConnection is the standard, supported way to
@@ -2056,6 +1167,109 @@ _main_thread_invoker = None  # built in main() below, on the real Qt
                              # thread, once a QApplication exists
 
 
+def _apply_theme_everywhere(name, source=None):
+    """friday_theme listener (any thread): restyle everything that's open
+    to `name`. ide.C has already been switched in place, so anything
+    opened from now on builds in the new theme too.
+
+      * IDE windows -- re-themed in place on the GUI thread (set_theme keeps
+        the buffers, cursor, terminal and geometry); `source` is skipped when
+        it's the IDE window whose own menu started the switch.
+      * app panels -- Settings/Chat/To-do (QML) re-read their palette;
+        Image/Video Generation and embedded apps are recoloured in place.
+      * the minimized-panel pills.
+    """
+    for app in list(getattr(agent_tools, "_ide_apps", None) or []):
+        if app is source:
+            continue
+        try:
+            app.run_later(0, lambda a=app: a.set_theme(name, _from_friday=True))
+        except Exception:  # noqa: BLE001 -- window already gone
+            pass
+    manager = getattr(agent_tools, "_panel_manager", None)
+    if manager is not None and hasattr(manager, "apply_theme"):
+        try:
+            manager.apply_theme(name)
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        from friday_overlay import pills as _pills
+        _pills.apply_theme(name)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+_MENU_ICONS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           "friday_overlay", "icons")
+
+
+def _menu_stylesheet(name=None, arrow_side="right"):
+    """The circle's right-click menu in Friday's theme. `arrow_side` is
+    where the submenu arrows sit and which way they face: "left" when the
+    circle is on the right half of the screen (menus open toward the
+    middle), "right" otherwise."""
+    c = friday_theme.qml_colors(name)
+    side = "left" if arrow_side == "left" else "right"
+    tone = "dark" if (name or friday_theme.live()) == "white" else "light"
+    icon = os.path.join(_MENU_ICONS, f"menu_arrow_{side}_{tone}.svg").replace("\\", "/")
+    icon_hi = os.path.join(_MENU_ICONS, f"menu_arrow_{side}_{tone}hi.svg").replace("\\", "/")
+    arrows = (
+        f"QMenu::right-arrow {{ image: url({icon}); width: 10px; height: 10px;"
+        f" subcontrol-origin: padding; subcontrol-position: {side} center;"
+        f" margin-{side}: 7px; }}"
+        f"QMenu::right-arrow:selected {{ image: url({icon_hi}); }}"
+    )
+    return arrows + (
+        f"QMenu {{ background: {c['panel']}; color: {c['fg']};"
+        f" border: 1px solid {c['border']}; border-radius: 8px; padding: 4px; }}"
+        f"QMenu::item {{ padding: 5px 22px 5px 22px; border-radius: 5px; }}"
+        f"QMenu::item:selected {{ background: {c['hover']}; color: {c['fg_bright']}; }}"
+        f"QMenu::item:disabled {{ color: {c['fg_faint']}; }}"
+        f"QMenu::separator {{ height: 1px; background: {c['border_soft']}; margin: 4px 8px; }}"
+        f"QMenu::indicator {{ width: 12px; height: 12px; left: 6px; }}"
+    )
+
+
+class _SubmenuSide(QObject):
+    """Opens a submenu on the chosen side of its parent menu ("left" when
+    Friday's circle is on the right half of the screen), as long as it
+    fits on that screen."""
+
+    def __init__(self, submenu, side):
+        super().__init__(submenu)
+        self.side = side
+        submenu.installEventFilter(self)
+
+    def eventFilter(self, obj, event):
+        from PySide6.QtCore import QEvent
+        if event.type() == QEvent.Show:
+            QTimer.singleShot(0, lambda m=obj: self._place(m))
+        return False
+
+    def _place(self, sub):
+        try:
+            parent = sub.parentWidget()
+            while parent is not None and not isinstance(parent, QMenu):
+                parent = parent.parentWidget()
+            if parent is None or not parent.isVisible():
+                return
+            pg, sg = parent.geometry(), sub.geometry()
+            screen = QGuiApplication.screenAt(pg.center()) or QGuiApplication.primaryScreen()
+            area = screen.availableGeometry()
+            if self.side == "left":
+                x = pg.left() - sg.width() + 3
+                if x < area.left():
+                    return
+            else:
+                x = pg.right() - 3
+                if x + sg.width() > area.right() + 1:
+                    return
+            if x != sg.x():
+                sub.move(x, sg.y())
+        except RuntimeError:
+            pass
+
+
 def _on_qt_main_thread(fn):
     """Runs fn() on the Qt GUI thread -- safe to call from any thread,
     including ones Qt has never heard of (e.g. the IDE's own dedicated
@@ -2065,8 +1279,7 @@ def _on_qt_main_thread(fn):
     timers, animations, and repaints are only safe to touch from the one
     thread that owns it. Before this existed, _ide_chat_ask() called
     straight into `ov._enter_state(...)` from whatever thread invoked it
-    -- the IDE's Tk thread, for a message typed into its embedded chat
-    panel -- and `_settle()` below did the same thing again from
+    -- a background thread, in the worst case -- and `_settle()` below did the same thing again from
     AIWorker's own background QThread once the AI call finished. Both
     are genuine Qt threading violations, not just theoretical: calling
     QTimer.singleShot() from a thread with no Qt event dispatcher of its
@@ -2181,6 +1394,50 @@ def _extract_decision_options(text):
     items = [s.strip() for s in _OPTIONS_ITEM_RE.findall(m.group(1))]
     items = [s for s in items if s][:4]
     return cleaned, (items if items else None)
+
+
+# Follow-up 23: the IDE chat's closing reply = a formal written summary
+# (shown) + {{SPOKEN: ...}} -- a short conversational version Friday
+# reads out loud. The tag is a pure signal, never shown or stored.
+_SPOKEN_TAG_RE = re.compile(r"\{\{\s*SPOKEN\s*:\s*(.*?)\}\}", re.IGNORECASE | re.DOTALL)
+_SUMMARY_HEAD_RE = re.compile(
+    r"(?im)^\s*(?:#{1,6}\s*|\*\*|__)?\s*(?:summary|what i did|what was done|work summary)\b")
+
+
+def _extract_spoken_summary(text):
+    """Returns (clean_text, spoken_or_None): every {{SPOKEN: ...}} tag is
+    removed from the text; the first non-empty one is the spoken line."""
+    if not text:
+        return text, None
+    spoken = None
+    for m in _SPOKEN_TAG_RE.finditer(text):
+        said = " ".join(m.group(1).split()).strip().strip('"').strip()
+        if said and spoken is None:
+            spoken = said
+    if not _SPOKEN_TAG_RE.search(text):
+        return text, None
+    return _SPOKEN_TAG_RE.sub("", text).strip(), spoken
+
+
+def _has_written_summary(text):
+    """True when the reply already carries its own Summary section."""
+    return bool(text and _SUMMARY_HEAD_RE.search(text))
+
+
+def _ide_closing_reply(reply, facts):
+    """(display_text, spoken_or_None) for a FINISHED IDE-chat task: strip
+    {{SPOKEN}}; when the model left out the written summary or the spoken
+    line, fill them in from the real work log (agent_tools.ide_turn_facts)
+    so the user always gets both after real work."""
+    reply, spoken = _extract_spoken_summary(reply or "")
+    if facts.get("did_work"):
+        if not _has_written_summary(reply):
+            ledger = agent_tools.compose_ide_work_summary(facts)
+            if ledger:
+                reply = (reply.rstrip() + "\n\n" + ledger) if reply.strip() else ledger
+        if not spoken:
+            spoken = agent_tools.compose_ide_spoken_summary(facts) or None
+    return reply, spoken
 
 
 def _accepts_options_arg(fn):
@@ -2324,6 +1581,71 @@ _pending_chat_workers = set()  # keeps each _ide_chat_ask() AIWorker alive
                                # keeps its worker alive via self._worker)
 
 
+# Follow-up 23: how Friday reports on work in the IDE chat (step-by-step
+# progress messages instead of a task card, then a formal summary and a
+# spoken version). Appended to the system prompt of every IDE-scoped turn.
+IDE_CHAT_PROGRESS_GUIDANCE = (
+    "\n\nIDE CHAT -- HOW YOU REPORT YOUR WORK. The user follows your work as "
+    "messages in the IDE chat; there is no task card. "
+    "1) While you work, keep them informed with ide_progress_update(message): "
+    "one to three plain first-person sentences saying what you're doing next "
+    "and why, what you noticed in the last results (an error, a missing tool "
+    "or package, something surprising), the approach you chose, and how "
+    "you'll test it. Call it in the SAME turn as the action calls it "
+    "describes (never on a turn of its own) -- at the start, whenever your "
+    "plan changes, after a failure (say what the error actually means and "
+    "how you'll fix it), before running tests, and before installing "
+    "anything. Your real actions (writing files, running commands, tests) "
+    "already appear under your message by themselves, with their results, "
+    "so don't repeat file contents or list every file there. "
+    "2) Test what you build: run it, run its tests, and for web pages open "
+    "them in the browser preview; report real exit codes and errors. For a "
+    "website or app screen, follow the frontend_skill folder's compulsory "
+    "steps: ide_get_frontend_skill() first (it includes the INDEX and the "
+    "PROJECT_TYPE selector); name the project type (landing, marketing, SPA "
+    "or web app) in your first progress update; then "
+    "ide_get_frontend_skill_doc(name) for each step as you reach it "
+    "(workflow, appearance, interface), ide_frontend_deal(..., "
+    "project_type=...) for the palette and type (take the first), "
+    "ide_frontend_install_kit() for the CSS/JS system, and "
+    "ide_frontend_check_page(..., project_type=...) on the built page -- "
+    "fix every FAIL before the summary, and say in it what you could not "
+    "check. "
+    "3) When the request is finished, your final reply is a formal written "
+    "summary under a '### Summary' heading: what you built or changed (real "
+    "paths), anything you installed and why, the problems you found and how "
+    "you fixed them, how you verified it (commands and results), anything "
+    "NOT verified, and how to run or use it. Then, on its own last line, "
+    "add {{SPOKEN: ...}} -- two or three natural spoken sentences Friday "
+    "reads aloud, first person, no Markdown, no file paths or code, ending "
+    "by asking whether any changes are needed. Example: {{SPOKEN: I've built "
+    "the calculator, checked the code and made sure it runs in the browser. "
+    "Your machine didn't have Node installed, so I installed it, and I fixed "
+    "a couple of errors along the way. Tell me if there's anything you'd "
+    "like changed.}} Leave out the summary and SPOKEN tag when you're only "
+    "asking the user a question or pausing for their decision."
+)
+
+# Whether the IDE chat's last reply paused for the user's decision (see
+# _ide_chat_ask: the next real message continues that same task).
+_ide_chat_task_state = {"awaiting_decision": False}
+
+
+def _speak_ide_summary(text):
+    """Main thread only. Friday reads the IDE task's spoken summary out
+    loud through the circle (queued until he's idle, so it never talks
+    over a live exchange). Settings -> Permissions "voice replies" off =
+    nothing is spoken; the written summary is in the chat either way."""
+    ov = _circle_overlay
+    if ov is None or not text:
+        return
+    if not permissions.is_allowed("voice_replies"):
+        return
+    speak = getattr(ov, "speak_panel_summary", None)
+    if speak is not None:
+        speak(text)
+
+
 def _ide_chat_ask(text, on_done, is_auto_continue=False,
                    _empty_retry=0):
     """Registered with agent_tools.set_chat_handler() in main() below.
@@ -2331,14 +1653,11 @@ def _ide_chat_ask(text, on_done, is_auto_continue=False,
     a spoken/typed command goes through -- and calls on_done(ok, result)
 
     once finished. This is called directly, in-process, by the IDE's own
-    embedded 'Friday AI Chat' panel (ide.py's ChatSidePanel) -- no socket,
-    no separate process, just a plain function call. Note that this
-    still crosses a real thread boundary, though: the IDE runs its own
-    dedicated Tk mainloop() thread (see agent_tools._TkThreadBridge), so
-    this function's own body executes *there*, not on this process's Qt
-    GUI thread -- any touch of `ov` (CircleOverlay, a QWidget) below goes
-    through _on_qt_main_thread() rather than calling it directly, for
-    exactly that reason. The AIWorker itself is built (and its signals
+    embedded 'Friday AI Chat' panel (friday_ide/chat_ops.py) -- no socket,
+    no separate process, just a plain function call. It may be entered
+    from a thread other than the Qt GUI thread, so any touch of `ov`
+    (CircleOverlay, a QWidget) below goes through _on_qt_main_thread()
+    rather than calling it directly. The AIWorker itself is built (and its signals
     connected, and started) entirely on the Qt main thread too, for a
     more subtle reason than ov -- see _start_worker()'s own docstring
     below, this is what was actually silently swallowing every reply
@@ -2440,9 +1759,23 @@ def _ide_chat_ask(text, on_done, is_auto_continue=False,
         # as the await-decision tag just above. `decision_options` is
         # None unless the model actually offered concrete choices.
         reply, decision_options = _extract_decision_options(reply)
+        # Follow-up 23: a finished task closes with the formal written
+        # summary (shown) and a conversational spoken version (read out).
+        # A reply that pauses for the user's decision isn't the end of
+        # the task -- no summary/speech yet, the tag is just dropped.
+        spoken_summary = None
+        if is_pending_decision:
+            reply, _unused = _extract_spoken_summary(reply)
+        else:
+            try:
+                facts = agent_tools.ide_turn_facts()
+            except Exception:  # noqa: BLE001 -- never lose the reply over this
+                facts = {}
+            reply, spoken_summary = _ide_closing_reply(reply, facts)
+        _ide_chat_task_state["awaiting_decision"] = bool(is_pending_decision)
         # Unlike the circle's own voice/typed chat path, this reply is
         # never spoken -- the IDE's "Friday AI Chat" panel is a plain
-        # text bubble (ide.py's ChatSidePanel._add_bubble) -- so
+        # text bubble (friday_ide/chat_ops.py) -- so
         # speech_delivery.md's bracket cues ([pause]/[sighs]/[whispers]/
         # ...) would just show up as literal bracket noise here instead
         # of doing anything useful. Clean them out once, up front, and
@@ -2484,9 +1817,13 @@ def _ide_chat_ask(text, on_done, is_auto_continue=False,
         # The panel's FULL report: this reply text is exactly what the
         # user finds back in the IDE chat on restore; the circle also
         # speaks it then (see _on_panel_restored).
+        # (A spoken summary, when there is one, is what's read back on
+        # restore -- the formal Markdown version stays in the chat.)
         agent_tools.store_panel_report(
             "ide",
-            clean_reply or "The IDE finished its task.")
+            spoken_summary or clean_reply or "The IDE finished its task.")
+        if spoken_summary and not agent_tools.is_panel_minimized("ide"):
+            _on_qt_main_thread(lambda: _speak_ide_summary(spoken_summary))
         if agent_tools.is_panel_minimized("ide"):
             announcement = (
                 "Sir, the IDE needs your permission before proceeding."
@@ -2504,7 +1841,7 @@ def _ide_chat_ask(text, on_done, is_auto_continue=False,
             on_done(True, clean_reply, _opts)
         else:
             # Backward-compatible with any `on_done` written before the
-            # `options` parameter existed (2-arg signature) -- ide.py's
+            # `options` parameter existed (2-arg signature) -- the IDE's
             # real callback always accepts it, but tests/other callers
             # that only ever cared about (ok, text) shouldn't have to be
             # rewritten just because a feature they don't exercise grew
@@ -2555,7 +1892,7 @@ def _ide_chat_ask(text, on_done, is_auto_continue=False,
         wherever it was constructed -- not wherever run() itself
         actually executes, and not wherever .connect() happened to be
         called from either. Build it on a thread with no Qt event
-        dispatcher of its own (the IDE's Tk thread, in particular) and
+        dispatcher of its own (a plain Python worker thread, say) and
         that queued delivery is silently never pumped: on_ok/on_fail
         then never fire at all, which is the actual, complete
         explanation for messages typed into the IDE's chat panel
@@ -2588,16 +1925,22 @@ def _ide_chat_ask(text, on_done, is_auto_continue=False,
         worker.finished.connect(_cleanup)
         worker.start()
 
-    _on_qt_main_thread(_start_worker)
     if not is_auto_continue:
-        # A real user message = a genuinely new task: restart step
-        # numbering and mark the panel as actively WORKING so the
-        # circle spinner + orange panel/pill borders light up (see
-        # agent_tools.register_panel_status_listener + the circle's
-        # working ring). Auto-continue/retry rounds deliberately skip
-        # this -- they belong to the same ongoing task.
-        agent_tools.begin_ide_task_step_sequence()
+        # A real user message = a genuinely new task: start a fresh work
+        # log (what the closing summary reports) and mark the panel as
+        # actively WORKING so the circle spinner + orange panel/pill
+        # borders light up (see agent_tools.register_panel_status_listener
+        # + the circle's working ring). Auto-continue/retry rounds skip
+        # this -- they belong to the same ongoing task -- and so does the
+        # user's answer to a question Friday paused on: the summary at
+        # the end must cover the whole request, not just the part after
+        # "yes, go ahead". Done BEFORE the worker starts so its first
+        # action can't be wiped by the reset.
+        if not _ide_chat_task_state.get("awaiting_decision"):
+            agent_tools.begin_ide_task_step_sequence()
+        _ide_chat_task_state["awaiting_decision"] = False
         agent_tools.report_panel_status("ide", "working")
+    _on_qt_main_thread(_start_worker)
 
 
 def _ide_chat_auto_continue(question):
@@ -2672,12 +2015,12 @@ _pending_label_workers = set()  # keeps each _ide_speak_label() SpeechWorker
 def _ide_speak_label(text):
     """Registered with agent_tools.set_speak_label_handler() in main()
     below. Speaks `text` aloud through Friday's own configured voice --
-    called directly, in-process, from the Tk side of this shared main
-    thread, by ide.py's minimized-panel "pill" (see MinimizedPill) when
+    called directly, in-process, by a minimized-panel "pill" (see
+    friday_overlay/pills.py's MinimizedPill) when
     it's hovered, to announce which panel it represents (e.g. "IDE").
 
     Deliberately silent (not an error, just a no-op) if speech is off,
-    if there's no circle at all (e.g. ide.py running standalone), or if
+    if there's no circle at all (e.g. the IDE running standalone), or if
     Friday is already mid-conversation (not idle) -- this is a minor
     cosmetic cue and must never interrupt, queue behind, or compete with
     a real voice/typed exchange already in progress. Also silently
@@ -2685,6 +2028,8 @@ def _ide_speak_label(text):
     playing, rather than piling them up.
     """
     if not (ENABLE_SPEECH and text and text.strip()):
+        return
+    if not permissions.is_allowed("announcements"):
         return
     ov = _circle_overlay
     if ov is None or ov._state != STATE_IDLE:
@@ -2707,7 +2052,7 @@ def _announce_panel_event(text):
     """Best-effort: hands `text` to the circle's own proactive
     panel-status announcement queue (see CircleOverlay.announce_panel_event)
     if a circle is actually on screen right now. No-ops otherwise (e.g.
-    a standalone `python ide.py` run with no Friday circle at all).
+    a standalone `python launch_ide.py` run with no Friday circle at all).
     Always call this via _on_qt_main_thread(...) from a non-Qt thread --
     announce_panel_event can start a QTimer.
     """
@@ -2736,8 +2081,6 @@ class CircleOverlay(QWidget):
 
         self.resize(WINDOW_SIZE, WINDOW_SIZE)
 
-        self._scale = 1.0
-        self._hover = False
         self._state = STATE_IDLE
         # Panels currently executing work (IDE builds etc). While any
         # exist and the circle itself is idle, the ring just spins --
@@ -2756,17 +2099,22 @@ class CircleOverlay(QWidget):
         # right-side panel) ended in an error, so STATE_RESPONDING can be
         # painted red instead of green -- and so _push_ide_status() can
         # tell the IDE which color its own border glow should be.
-        self._last_was_error = False
+        self._error_flag = False
 
-        self._anim = QPropertyAnimation(self, b"scale")
-        self._anim.setDuration(220)
-        self._anim.setEasingCurve(QEasingCurve.OutBack)
-
-        self._pulse_phase = 0.0
-        self._listen_elapsed_ms = 0
-        self._anim_timer = QTimer(self)
-        self._anim_timer.setInterval(33)
-        self._anim_timer.timeout.connect(self._tick_animation)
+        # Every visual state and transition of the circle lives in QML
+        # (friday_overlay/qml/Circle.qml); this widget only tells it what
+        # to show -- see _sync_visual(). If QtQuick can't load at all, a
+        # plain painted circle stands in (see paintEvent).
+        self._pressed = False
+        self._visual = None
+        self._visual_view = None
+        try:
+            from friday_overlay import circle as _circle_qml
+            self._visual_view, self._visual = _circle_qml.create_circle_view(
+                self, BASE_DIAMETER, ACTIVE_SCALE)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[Friday] circle animations unavailable ({exc}); "
+                  "showing a plain circle", file=sys.stderr, flush=True)
 
         # Safety-net: guarantees we move on from Responding even if speech
         # fails/hangs/is disabled (normally _on_speech_finished beats it).
@@ -2785,14 +2133,6 @@ class CircleOverlay(QWidget):
         self.input_popup.submitted.connect(self._on_query_submitted)
         self.input_popup.cancelled.connect(lambda: self._enter_state(STATE_IDLE))
         self.input_popup.edit.textChanged.connect(self._on_listen_activity)
-
-        # Ctrl+K instant panel launcher -- same zero-AI fast path as
-        # the 'open <panel>' command recognizer and the right-click
-        # quick-open menu (see _resolve_panel_open_command above).
-        self.panel_launcher = PanelLauncherPopup()
-        self.panel_launcher.opened.connect(self._open_panel_by_key)
-        self._launcher_shortcut = QShortcut(QKeySequence("Ctrl+K"), self)
-        self._launcher_shortcut.activated.connect(self.show_panel_launcher)
 
         # -- voice input: wake word + speech-to-text --------------------
         self._voice_worker = None
@@ -2862,13 +2202,47 @@ class CircleOverlay(QWidget):
         if app_ is not None:
             app_.aboutToQuit.connect(self._shutdown_voice_worker)
 
+        # Switching the microphone off in Settings closes a mic that's
+        # already listening (listeners can fire on any thread).
+        self._permissions_listener = lambda changed: (
+            "microphone" in changed and _on_qt_main_thread(self._apply_mic_permission))
+        permissions.add_listener(self._permissions_listener)
+        self.destroyed.connect(
+            lambda *_a, fn=self._permissions_listener: permissions.remove_listener(fn))
+
+        # Theme (right-click -> Theme): one choice restyles every open panel.
+        friday_theme.add_listener(_apply_theme_everywhere)
+        self.destroyed.connect(
+            lambda *_a: friday_theme.remove_listener(_apply_theme_everywhere))
+
         self._position_top_right()
         self.setMouseTracking(True)
+        # Minimized-panel pills: one QML stack pinned under this circle
+        # (friday_overlay/pills.py) -- the IDE and the app panels hand
+        # their pills to it from their own Tk threads.
+        try:
+            from friday_overlay import pills as _pills
+            _pills.install(self)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[Friday] minimized-panel pills unavailable ({exc})",
+                  file=sys.stderr, flush=True)
+        # Panel clock: a small separate panel just above the open panel,
+        # shown while any panel is on screen (friday_overlay/clock.py).
+        try:
+            from friday_overlay import clock as _clock
+            _clock.install(speaker=self.announce_panel_event)   # alarms / reminders out loud
+        except Exception as exc:  # noqa: BLE001
+            print(f"[Friday] panel clock unavailable ({exc})",
+                  file=sys.stderr, flush=True)
 
     # -- voice chat gate (STT on demand only) ------------------------------
     def _voice_driver_factory(self):
         """Called by the gate ONLY when the user explicitly turns voice
         chat on -- the mic is otherwise never touched."""
+        if not permissions.is_allowed("microphone"):
+            return {"ok": False,
+                    "reason": ("microphone access is turned off in "
+                               "Settings -> Permissions")}
         if not ENABLE_VOICE_MODE:
             return {"ok": False,
                     "reason": ("voice input isn't available in this "
@@ -2885,6 +2259,14 @@ class CircleOverlay(QWidget):
             return {"ok": True, "worker": worker}
         except Exception as ex:  # noqa: BLE001
             return {"ok": False, "reason": str(ex)}
+
+    def _apply_mic_permission(self):
+        if not permissions.is_allowed("microphone"):
+            try:
+                if self._voice_gate.enabled:
+                    self._voice_gate.set_enabled(False)
+            except Exception:  # noqa: BLE001
+                pass
 
     def _on_voice_chat_changed(self, enabled):
         """Gate-compatible UI hook: voice-listening flags get reset when
@@ -2958,8 +2340,8 @@ class CircleOverlay(QWidget):
     def _physical_pixel_ratio(self):
         """Best-effort devicePixelRatio for whichever screen this circle
         is currently on — used by get_circle_rect() below to convert its
-        own logical-pixel geometry into the physical-pixel space ide.py's
-        Tk window geometry calls use (see _declare_dpi_awareness).
+        own logical-pixel geometry into physical screen pixels, the space
+        Friday's panel placement works in (see _declare_dpi_awareness).
         Returns 1.0 (a no-op) on anything that fails, which is also
         simply the correct value on Linux/macOS."""
         try:
@@ -2976,14 +2358,12 @@ class CircleOverlay(QWidget):
 
     def get_circle_rect(self):
         """(center_x, center_y, diameter) of this circle on screen right
-        now, in *physical* screen pixels — the space ide.py's own Tk
-        window geometry calls use, not Qt's own logical pixels (see
-        _physical_pixel_ratio). Used purely cosmetically by
-        agent_tools._AgentHost.get_circle_rect() to give the IDE's
-        open/close "pop" animation (ide.py's _play_open_animation/
-        _play_close_animation) a point to grow out of / shrink back
-        into. None if, for any reason, a sane rect can't be worked out —
-        the animation just plays as a plain fade instead, Agent Mode
+        now, in *physical* screen pixels — the space Friday's panel
+        placement works in, not Qt's own logical pixels (see
+        _physical_pixel_ratio). Used by agent_tools._AgentHost.
+        get_circle_rect() to hang minimized-panel pills under the
+        circle. None if, for any reason, a sane rect can't be worked out —
+        the pills just fall back to a default spot, Agent Mode
         itself is entirely unaffected either way."""
         try:
             dpr = self._physical_pixel_ratio()
@@ -2995,26 +2375,27 @@ class CircleOverlay(QWidget):
         except Exception:  # noqa: BLE001
             return None
 
-    # -- animated "scale" property ------------------------------------
-    def getScale(self):
-        return self._scale
+    # -- what the QML circle shows -----------------------------------------
+    @property
+    def _last_was_error(self):
+        return self._error_flag
 
-    def setScale(self, value):
-        self._scale = value
-        self.update()
+    @_last_was_error.setter
+    def _last_was_error(self, value):
+        self._error_flag = bool(value)
+        self._sync_visual()
 
-    scale = Property(float, getScale, setScale)
-
-    # -- animation tick (waveform / spinner / equalizer) -----------------
-    def _tick_animation(self):
-        self._pulse_phase += 0.18
-        if self._pulse_phase > 2 * math.pi:
-            self._pulse_phase -= 2 * math.pi
-        if self._state == STATE_LISTENING:
-            self._listen_elapsed_ms = min(
-                self._listen_elapsed_ms + self._anim_timer.interval(), LISTEN_RAMP_MS
-            )
-        self.update()
+    def _sync_visual(self):
+        """Hand the current state to the QML circle (which animates every
+        change itself); repaint the plain fallback circle otherwise."""
+        if getattr(self, "_visual", None) is not None:
+            self._visual.update(
+                state=self._state,
+                pressed=bool(getattr(self, "_pressed", False)),
+                error=bool(self._error_flag),
+                working=bool(self._panels_working))
+        else:
+            self.update()
 
     # -- state machine -----------------------------------------------------
     def _enter_state(self, state, show_input=True):
@@ -3024,13 +2405,8 @@ class CircleOverlay(QWidget):
         self._command_timeout_timer.stop()
 
         if state == STATE_IDLE:
-            target_scale = 1.0
-            self._anim_timer.stop()
-            # Unless a panel is still mid-task: the idle working ring
-            # keeps spinning until the task actually completes (or
-            # a circle interaction temporarily supersedes it).
-            if self._panels_working:
-                self._anim_timer.start()
+            # (a panel still mid-task keeps the idle working ring spinning
+            # -- Circle.qml shows it whenever state is idle and working)
             self.input_popup.hide()
             self._capturing_voice_command = False
             if self._voice_worker is not None:
@@ -3058,10 +2434,6 @@ class CircleOverlay(QWidget):
                 QTimer.singleShot(0, self._flush_panel_announcements)
 
         elif state == STATE_LISTENING:
-            target_scale = ACTIVE_SCALE
-            self._pulse_phase = 0.0
-            self._listen_elapsed_ms = 0
-            self._anim_timer.start()
             if show_input:
                 # Typed text box (manual click, or the "bring up text chat"
                 # voice command) — mic stays paused while you type.
@@ -3075,25 +2447,17 @@ class CircleOverlay(QWidget):
                 self.input_popup.hide()
 
         elif state == STATE_LOADING:
-            target_scale = 1.0
-            self._anim_timer.start()
             self.input_popup.hide()
             if self._voice_worker is not None:
                 self._voice_worker.pause()
 
         elif state == STATE_RESPONDING:
-            target_scale = ACTIVE_SCALE
-            self._anim_timer.start()
             # Mic stays paused through the whole reply so it never hears
             # (and reacts to) Friday's own voice coming out of the speakers.
             if self._voice_worker is not None:
                 self._voice_worker.pause()
 
-        self._anim.stop()
-        self._anim.setStartValue(self._scale)
-        self._anim.setEndValue(target_scale)
-        self._anim.start()
-        self.update()
+        self._sync_visual()
         self._push_ide_status()
 
     def _push_ide_status(self):
@@ -3102,9 +2466,9 @@ class CircleOverlay(QWidget):
         _enter_state calls this.
 
         App-panel updates are posted to their Tk host without waiting;
-        the IDE update is separately marshaled to its Tk thread. This
+        the IDE update is separately posted to the Qt GUI thread. This
         method can run on Qt's main thread or another thread, so neither
-        path touches a Tk widget directly."""
+        path touches a window directly."""
         state, is_error = self._state, bool(self._last_was_error)
         agent_tools.report_friday_status(state, is_error)
         app = agent_tools._ide_app
@@ -3390,19 +2754,12 @@ class CircleOverlay(QWidget):
         self._sync_working_ring()
 
     def _sync_working_ring(self):
-        """The working ring needs the pulse timer to keep ticking while
-        idle (unlike a steady state, the spinner is drawn from
-        _pulse_phase). During any real circle interaction its own
-        animation supersedes and the spinner isn't drawn at all -- the
-        panel keeps working, the ring pauses visually, and resumes the
-        moment Friday is idle again."""
-        if (self._state == STATE_IDLE and self._panels_working
-                and not self._anim_timer.isActive()):
-            self._anim_timer.start()
-        elif (self._state == STATE_IDLE and not self._panels_working
-                and self._anim_timer.isActive()):
-            self._anim_timer.stop()  # consistent with a normal idle stop
-        self.update()
+        """The orange working ring shows while Friday is idle and a panel
+        is mid-task. During any real circle interaction that state's own
+        animation supersedes it -- the panel keeps working, the ring
+        pauses visually, and resumes the moment Friday is idle again
+        (all decided in Circle.qml from state + working)."""
+        self._sync_visual()
 
     def _on_panel_restored(self, key):
         """A tracked panel just became visible again: if Friday finished
@@ -3438,9 +2795,26 @@ class CircleOverlay(QWidget):
         """
         if not text:
             return
+        if not permissions.is_allowed("announcements"):
+            return  # Settings -> Permissions: spoken status updates off
         if (self._pending_panel_announcements
                 and self._pending_panel_announcements[-1] == text):
             return  # the exact same announcement is already queued
+        self._pending_panel_announcements.append(text)
+        if self._state == STATE_IDLE:
+            self._flush_panel_announcements()
+
+    def speak_panel_summary(self, text):
+        """A panel's spoken task summary (e.g. the IDE's "I've built and
+        checked the calculator..."). Same idle-aware queue as
+        announce_panel_event, but it's a reply to the user's own request,
+        so it follows "voice replies" (checked by the caller and again
+        in _show_response) rather than the "announcements" switch."""
+        if not text:
+            return
+        if (self._pending_panel_announcements
+                and self._pending_panel_announcements[-1] == text):
+            return
         self._pending_panel_announcements.append(text)
         if self._state == STATE_IDLE:
             self._flush_panel_announcements()
@@ -3593,7 +2967,8 @@ class CircleOverlay(QWidget):
         actually about to produce audio -- is what flips it to
         Responding, keeping the animation in sync with the sound.
         """
-        will_speak = speak and ENABLE_SPEECH and bool(text.strip())
+        will_speak = (speak and ENABLE_SPEECH and bool(text.strip())
+                      and permissions.is_allowed("voice_replies"))
 
         if not will_speak:
             # Nothing will be spoken (TTS off/unavailable/empty reply) —
@@ -3651,129 +3026,41 @@ class CircleOverlay(QWidget):
 
     # -- painting ------------------------------------------------------
     def paintEvent(self, event):
+        """Only used when QtQuick couldn't load: a plain, static circle in
+        the state's colour so Friday is still visible and clickable. The
+        real visuals and animations are in friday_overlay/qml/Circle.qml."""
+        if self._visual is not None:
+            return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-
-        diameter = BASE_DIAMETER * self._scale
+        big = self._state in (STATE_LISTENING, STATE_RESPONDING)
+        diameter = BASE_DIAMETER * (ACTIVE_SCALE if big else 1.0)
         rect = QRectF(0, 0, diameter, diameter)
         rect.moveCenter(QRectF(0, 0, self.width(), self.height()).center())
-
-        painter.setPen(Qt.NoPen)
+        if self._state == STATE_RESPONDING:
+            border = BORDER_COLOR_ERROR if self._error_flag else BORDER_COLOR_RESPONDING
+        elif self._state == STATE_LISTENING:
+            border = BORDER_COLOR_LISTENING
+        elif self._state == STATE_IDLE and self._panels_working:
+            border = BORDER_COLOR_WORKING
+        else:
+            border = BORDER_COLOR
         painter.setBrush(QBrush(FILL_COLOR))
+        painter.setPen(QPen(border, BORDER_WIDTH))
         painter.drawEllipse(rect)
 
-        if self._state == STATE_LOADING:
-            self._draw_loading_ring(painter, rect)
-        else:
-            if self._state == STATE_RESPONDING:
-                border = BORDER_COLOR_ERROR if self._last_was_error \
-                    else BORDER_COLOR_RESPONDING
-            elif self._state == STATE_LISTENING:
-                border = BORDER_COLOR_LISTENING
-            elif self._hover:
-                border = BORDER_COLOR_HOVER
-            else:
-                border = BORDER_COLOR
-            painter.setPen(QPen(border, BORDER_WIDTH))
-            painter.setBrush(Qt.NoBrush)
-            painter.drawEllipse(rect)
+    def resizeEvent(self, event):
+        if self._visual_view is not None:
+            self._visual_view.setGeometry(0, 0, self.width(), self.height())
+        super().resizeEvent(event)
 
-        if self._state == STATE_LISTENING:
-            self._draw_listening_wave(painter, rect)
-        elif self._state == STATE_RESPONDING:
-            self._draw_equalizer(painter, rect)
-        elif (self._state == STATE_IDLE and self._panels_working
-                and not self._last_was_error):
-            self._draw_working_ring(painter, rect)
-
-    def _draw_listening_wave(self, painter, circle_rect):
-        diameter = circle_rect.width()
-        cx = circle_rect.center().x()
-        cy = circle_rect.center().y()
-
-        amplitude_ratio = self._listen_elapsed_ms / LISTEN_RAMP_MS
-        line_width = diameter * 0.62
-        max_amp = diameter * 0.17 * amplitude_ratio
-        stroke_width = max(1.6, diameter * 0.045)
-
-        num_points = 28
-        path = QPainterPath()
-        for i in range(num_points + 1):
-            t = i / num_points
-            x = cx - line_width / 2 + t * line_width
-            envelope = math.sin(math.pi * t)
-            y = cy + max_amp * envelope * math.sin(6.0 * t + self._pulse_phase * 2.2)
-            point = QPointF(x, y)
-            if i == 0:
-                path.moveTo(point)
-            else:
-                path.lineTo(point)
-
-        pen = QPen(ICON_COLOR, stroke_width)
-        pen.setCapStyle(Qt.RoundCap)
-        pen.setJoinStyle(Qt.RoundJoin)
-        painter.setPen(pen)
-        painter.setBrush(Qt.NoBrush)
-        painter.drawPath(path)
-
-    def _draw_working_ring(self, painter, circle_rect):
-        """Same spinner as loading, orange: at least one panel is
-        mid-task right now (distinct from the circle's own reply flow,
-        which owns the loading/listening/responding visuals)."""
-        pen = QPen(BORDER_COLOR_WORKING, BORDER_WIDTH)
-        pen.setCapStyle(Qt.RoundCap)
-        painter.setPen(pen)
-        painter.setBrush(Qt.NoBrush)
-        rotation_deg = (self._pulse_phase * (180.0 / math.pi) * 3.0) % 360.0
-        start_angle = int(-rotation_deg * 16)
-        painter.drawArc(circle_rect, start_angle, 270 * 16)
-
-    def _draw_loading_ring(self, painter, circle_rect):
-        pen = QPen(BORDER_COLOR_LOADING, BORDER_WIDTH)
-        pen.setCapStyle(Qt.RoundCap)
-        painter.setPen(pen)
-        painter.setBrush(Qt.NoBrush)
-
-        rotation_deg = (self._pulse_phase * (180.0 / math.pi) * 3.0) % 360.0
-        start_angle = int(-rotation_deg * 16)
-        span_angle = 270 * 16
-        painter.drawArc(circle_rect, start_angle, span_angle)
-
-    def _draw_equalizer(self, painter, circle_rect):
-        diameter = circle_rect.width()
-        cx = circle_rect.center().x()
-        cy = circle_rect.center().y()
-
-        bar_width = diameter * 0.09
-        gap = diameter * 0.035
-        max_height = diameter * 0.60
-
-        total_width = WAVE_BAR_COUNT * bar_width + (WAVE_BAR_COUNT - 1) * gap
-        start_x = cx - total_width / 2
-
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QBrush(ICON_COLOR))
-
-        for i, env in enumerate(WAVE_ENVELOPE):
-            wobble = (abs(math.sin(self._pulse_phase * 1.6 + i * 0.9)) * 0.5) + 0.5
-            bar_h = max(bar_width, env * max_height * wobble)
-
-            bar_rect = QRectF(
-                start_x + i * (bar_width + gap),
-                cy - bar_h / 2,
-                bar_width,
-                bar_h,
-            )
-            painter.drawRoundedRect(bar_rect, bar_width / 2, bar_width / 2)
-
-    # -- hover state -----------------------------------------------------
-    def enterEvent(self, event):
-        self._hover = True
-        self.update()
-
+    # -- pointer ---------------------------------------------------------
     def leaveEvent(self, event):
-        self._hover = False
-        self.update()
+        # The circle doesn't react to hovering; only a press shows (and is
+        # released if the pointer slips off mid-press).
+        if self._pressed:
+            self._pressed = False
+            self._sync_visual()
 
     # -- click to toggle state / drag to move -----------------------------
     def mousePressEvent(self, event):
@@ -3785,6 +3072,8 @@ class CircleOverlay(QWidget):
             # by mouse movement (drag) or an early release (normal click)
             self._long_press_fired = False
             self._long_press_timer.start(LONG_PRESS_MS)
+            self._pressed = True
+            self._sync_visual()
 
     def mouseMoveEvent(self, event):
         if self._drag_offset is not None:
@@ -3793,6 +3082,8 @@ class CircleOverlay(QWidget):
                     (current - self._press_global_pos).manhattanLength() > 4):
                 self._dragged = True
                 self._long_press_timer.stop()  # gesture became a drag
+                self._pressed = False
+                self._sync_visual()
                 self._drag_panel_restore_timer.stop()
                 if self._drag_suspended_panel is None:
                     self._drag_suspended_panel = (
@@ -3810,6 +3101,8 @@ class CircleOverlay(QWidget):
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton:
             self._long_press_timer.stop()
+            self._pressed = False
+            self._sync_visual()
             if self._long_press_fired:
                 # that press already toggled voice chat at the timeout --
                 # it must not also open the input popup on release
@@ -3847,32 +3140,69 @@ class CircleOverlay(QWidget):
 
     def _open_panel_by_key(self, key):
         """Point-and-click half of the instant-open path (right-click
-        menu, Ctrl+K launcher): open it, and don't speak or narrate
+        menu): open it, and don't speak or narrate
         anything -- the panel popping up IS the feedback."""
         agent_tools.open_app(key)
 
-    def show_panel_launcher(self):
-        self.panel_launcher.show_near(self.geometry())
-
     # -- right-click menu --------------------------------------------------
+    def _menu_side(self):
+        """Where the right-click menu's arrows point: toward the middle of
+        the screen -- "left" with the circle on the right half."""
+        from friday_overlay.side import widget_on_right
+        return "left" if widget_on_right(self) else "right"
+
     def _build_context_menu(self):
+        side = self._menu_side()
         menu = QMenu(self)
+        menu.setProperty("fridayArrowSide", side)
+        menu.setStyleSheet(_menu_stylesheet(arrow_side=side))
         open_menu = menu.addMenu("Open panel (instant -- no AI)")
+        _SubmenuSide(open_menu, side)
         for key, meta in app_panels.KNOWN_APPS.items():
             act = open_menu.addAction(meta["label"])
             act.triggered.connect(lambda _=False, k=key: self._open_panel_by_key(k))
-        menu.addSeparator()
-        launcher_action = QAction("Quick launcher   (Ctrl+K)", self)
-        launcher_action.triggered.connect(self.show_panel_launcher)
-        menu.addAction(launcher_action)
+        theme_menu = self._build_theme_menu(menu)
+        _SubmenuSide(theme_menu, side)
+        menu.addMenu(theme_menu)
         menu.addSeparator()
         quit_action = QAction("Quit", self)
         quit_action.triggered.connect(QApplication.instance().quit)
         menu.addAction(quit_action)
         return menu
 
+    def _build_theme_menu(self, parent):
+        """Theme > Grey (default) / Black / White -- every open panel
+        follows, and the choice is remembered."""
+        theme_menu = QMenu("Theme", parent)
+        theme_menu.setStyleSheet(_menu_stylesheet(
+            arrow_side=parent.property("fridayArrowSide") or "right"))
+        group = QActionGroup(theme_menu)
+        group.setExclusive(True)
+        now = friday_theme.live()
+        for name in friday_theme.THEME_NAMES:
+            label = friday_theme.LABELS[name]
+            if name == friday_theme.DEFAULT:
+                label += " (default)"
+            act = QAction(label, theme_menu)
+            act.setCheckable(True)
+            act.setChecked(name == now)
+            act.setData(name)
+            act.triggered.connect(lambda _=False, n=name: self.set_theme(n))
+            group.addAction(act)
+            theme_menu.addAction(act)
+        return theme_menu
+
+    def set_theme(self, name):
+        """Switch Friday's theme for every open panel (grey/black/white)."""
+        return friday_theme.set_theme(name)
+
     def contextMenuEvent(self, event):
-        self._build_context_menu().exec(event.globalPos())
+        menu = self._build_context_menu()
+        pos = event.globalPos()
+        if menu.property("fridayArrowSide") == "left":
+            # open toward the middle of the screen: to the left of the pointer
+            pos = pos - QPoint(menu.sizeHint().width(), 0)
+        menu.exec(pos)
 
 
 # How long the circle must be HELD (not clicked, not dragged) before
@@ -3883,14 +3213,14 @@ LONG_PRESS_MS = 900
 
 def _declare_dpi_awareness():
     """Windows only: explicitly request Per-Monitor-V2 DPI awareness for
-    this process, the same way ide/ide.py does, and for the same reason —
+    this process, so that —
     Win32 APIs return coordinates *virtualized* (i.e. silently rescaled)
     to whatever DPI the *calling* process claims to be aware of, not the
     real physical pixels, unless the caller has actually opted in.
     Without this, on any display with Windows scaling other than 100%
     CircleOverlay.get_circle_rect() (which converts its own logical
-    on-screen position into the physical-pixel space ide.py's Tk window
-    geometry calls use, for the open/close pop animation's origin point)
+    on-screen position into physical pixels, for panel placement and the
+    minimize pills)
     would drift or land in the wrong place entirely — this must run
     before QApplication() so Qt doesn't get to decide DPI awareness for
     us first."""
@@ -3937,17 +3267,15 @@ def _force_close_ide():
     be left orphaned behind. No panel Friday ever creates should be able to
     outlive Friday itself.
 
-    The IDE's Tk root now lives on its own dedicated thread (see
-    agent_tools._TkThreadBridge) rather than sharing this one, so it
-    can't be destroyed directly from here -- that has to be marshaled
-    onto its own thread via Tk's thread-safe .after(0, ...) scheduling,
-    same as every other cross-thread call into the IDE. Bounded wait so
-    a wedged IDE thread can never hang Friday's own shutdown.
+    The IDE windows live on the Qt GUI thread; closing them is posted
+    there (agent_tools._post_on_main), same as every other cross-thread
+    call into the IDE. Bounded wait so a wedged event loop can never
+    hang Friday's own shutdown.
     """
     if not agent_tools._ide_apps:
         return
     try:
-        # Fire-and-forget on the Tk-owning thread; close the full workspace
+        # Fire-and-forget on the GUI thread; close the full workspace
         # group before Friday's Qt process exits.
         agent_tools._post_on_main(agent_tools._close_workspace_group)
         deadline = time.time() + 2.0
@@ -3957,8 +3285,74 @@ def _force_close_ide():
         pass
 
 
+def _running_qthreads():
+    """Every Python-created QThread that is still running (speech, AI calls,
+    the mic listener, the Chat's read-aloud ...)."""
+    import gc
+    found = []
+    for obj in gc.get_objects():
+        try:
+            if isinstance(obj, QThread) and obj.isRunning():
+                found.append(obj)
+        except (RuntimeError, ReferenceError):   # C++ side already gone
+            continue
+    return found
+
+
+def _stop_background_threads(timeout=3.0):
+    """Wired to QApplication.aboutToQuit (and run once more after the event
+    loop ends): ask Friday's speech threads to stop and give every running
+    QThread a moment to finish. Qt aborts the whole process with "QThread:
+    Destroyed while thread is still running" if one is torn down mid-run --
+    e.g. quitting while Kokoro is still loading its model. Returns the
+    threads that are still running afterwards."""
+    threads = _running_qthreads()
+    for thread in threads:
+        stop = getattr(thread, "request_stop", None)      # SpeechWorker
+        if callable(stop):
+            try:
+                stop()
+            except Exception:  # noqa: BLE001
+                pass
+    deadline = time.monotonic() + timeout
+    for thread in threads:
+        remaining = int((deadline - time.monotonic()) * 1000)
+        if remaining <= 0:
+            break
+        try:
+            thread.wait(remaining)
+        except (RuntimeError, ReferenceError):
+            pass
+    return _running_qthreads()
+
+
+def _exit_without_thread_abort(code):
+    """Leave the process. If a background thread is still busy (a slow AI
+    request, a model that is still loading) end the process directly --
+    the OS stops the thread -- instead of letting Qt abort on it."""
+    if _stop_background_threads(timeout=1.0):
+        try:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        except Exception:  # noqa: BLE001
+            pass
+        os._exit(code if isinstance(code, int) else 0)
+    sys.exit(code)
+
+
+def _init_web_engine():
+    """Qt WebEngine (the Browser panel's Chromium) has to be initialised
+    before the QApplication exists. Never blocks startup if it's missing."""
+    try:
+        import friday_browser
+        friday_browser.initialize_web_engine()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[Friday] Browser panel unavailable: {exc}")
+
+
 def main():
     _declare_dpi_awareness()
+    _init_web_engine()
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(True)
 
@@ -3975,15 +3369,13 @@ def main():
     # Lets the IDE's embedded "Friday AI Chat" panel (shown only while
     # agent-controlled) talk to the exact same AI brain this circle
     # uses. agent_tools' own IDE-lifecycle tools reach across onto
-    # whichever thread the IDE's Tk mainloop is running on by
-    # themselves now (see agent_mode_on()/_TkThreadBridge) -- nothing
+    # the Qt GUI thread by themselves (see agent_mode_on()/
+    # _QtThreadBridge) -- nothing
     # to wire up here for that any more.
     agent_tools.set_chat_handler(_ide_chat_ask)
 
-    # Lets the IDE's open/close "pop" animation (ide.py's
-    # _play_open_animation/_play_close_animation) know where this circle
-    # currently is on screen, so the window can visibly grow out of it /
-    # shrink back into it -- purely cosmetic, see get_circle_rect()'s
+    # Lets the IDE's minimize pill know where this circle currently is on
+    # screen, so it hangs right under it -- see get_circle_rect()'s
     # docstring for the None-is-fine fallback.
     agent_tools.set_circle_rect_provider(overlay.get_circle_rect)
 
@@ -3994,10 +3386,13 @@ def main():
     agent_tools.set_speak_label_handler(_ide_speak_label)
 
     app.aboutToQuit.connect(_force_close_ide)
+    app.aboutToQuit.connect(_stop_background_threads)
+    import token_meter
+    app.aboutToQuit.connect(token_meter.flush)   # usage is batched to disk
 
     overlay.show()
     _hide_console_window()
-    sys.exit(app.exec())
+    _exit_without_thread_abort(app.exec())
 
 
 if __name__ == "__main__":

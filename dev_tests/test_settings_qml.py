@@ -184,10 +184,15 @@ class WindowTests(unittest.TestCase):
         QMetaObject.invokeMethod(win, "animatedClose")
         pump(until=lambda: "window" not in settings_qml._open)
 
-    def test_friday_menu_has_the_preview_entry(self):
+    def test_friday_menu_reaches_settings_through_open_panel(self):
+        # The circle's right-click menu is "Open panel" / "Theme" / "Quit";
+        # Settings is one of the Open panel entries (KNOWN_APPS), and the
+        # old separate "Open Settings (QML preview)" item is gone.
         source = (ROOT / "agent_overlay.py").read_text(encoding="utf-8")
-        self.assertIn("Open Settings (QML preview)", source)
-        self.assertIn("settings_qml.open_settings_window()", source)
+        self.assertIn("app_panels.KNOWN_APPS.items()", source)
+        self.assertNotIn("Open Settings (QML preview)", source)
+        import app_panels
+        self.assertIn("settings", app_panels.KNOWN_APPS)
 
 
 if __name__ == "__main__":

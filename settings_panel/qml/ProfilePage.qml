@@ -2,14 +2,53 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import QtQuick.Dialogs
+import QtQuick.Effects
 
-// "Profile": who the user is. Same fields and encrypted store as before.
+// "Profile": who the user is -- the first page Settings opens on.
+// Layout: a header card with the photo on top (live name, handles and a
+// completeness meter), then one card per section, and a Save bar pinned
+// to the bottom so it is always in reach. Same fields, same
+// backend.saveProfile() keys, same encrypted store as before.
 Item {
     id: page
     required property ConfirmDialog confirm
     property var profile: ({})
 
-    readonly property int contentWidth: Math.min(width - 36, 1280)
+    readonly property int contentWidth: Math.min(width - 36, 1100)
+    readonly property bool wide: contentWidth >= 640
+
+    // -- profile completeness (7 items) -----------------------------------
+    property int linksFilled: 0
+    readonly property var completion: [
+        nameF.text.trim().length > 0,
+        devF.text.trim().length > 0,
+        bioF.text.trim().length > 0,
+        interestsF.text.trim().length > 0,
+        goalsF.text.trim().length > 0,
+        photoF.text.trim().length > 0,
+        linksFilled > 0
+    ]
+    readonly property int completeCount: completion.filter(x => x).length
+    readonly property int completePercent: Math.round(100 * completeCount / completion.length)
+
+    readonly property string initials: {
+        const words = nameF.text.trim().split(/\s+/).filter(w => w.length)
+        if (!words.length) return ""
+        const first = words[0][0], last = words.length > 1 ? words[words.length - 1][0] : ""
+        return (first + last).toUpperCase()
+    }
+    readonly property string handlesText: devF.text.split(",")
+        .map(s => s.trim()).filter(s => s.length)
+        .map(s => s[0] === "@" ? s : "@" + s).join("  \u00b7  ")
+
+    function countLinks() {
+        let n = 0
+        for (let i = 0; i < linkRepeater.count; ++i) {
+            const item = linkRepeater.itemAt(i)
+            if (item && item.field.text.trim().length) n++
+        }
+        linksFilled = n
+    }
 
     function load() {
         profile = backend.loadProfile()
@@ -29,9 +68,11 @@ Item {
         authors.clear(); (profile.github_authors || []).forEach(r => authors.append({username: r.username || "", email: r.email || "", token: r.token || ""}))
         creds.clear(); (profile.credentials || []).forEach(r => creds.append({site: r.site || "", email: r.email || "", username: r.username || "", password: r.password || ""}))
         refreshPhoto()
+        countLinks()
     }
 
     function refreshPhoto() { avatar.source = backend.photoUrl(photoF.text) }
+    function clearPhoto() { photoF.text = ""; refreshPhoto() }
 
     function collect() {
         const links = {}
@@ -58,7 +99,52 @@ Item {
         }
     }
 
+    function save() {
+        saveStatus.text = backend.saveProfile(page.collect())
+        statusFade.restart()
+    }
+
     Component.onCompleted: load()
+
+    // Friday changed the profile while this page is open (a web login he
+    // saved, or a field he updated for you): bring his change in without
+    // touching anything you've edited here and not saved yet.
+    function refreshFromVault(site) {
+        const old = profile || {}
+        const fresh = backend.loadProfile()
+        const same = (field, key) => { if (field.text === (old[key] || "")) field.text = fresh[key] || "" }
+        same(nameF, "name"); same(devF, "dev_names"); same(bioF, "bio")
+        same(interestsF, "interests"); same(goalsF, "goals"); same(photoF, "photo")
+        const oldLinks = old.links || {}, newLinks = fresh.links || {}
+        for (let i = 0; i < linkRepeater.count; ++i) {
+            const item = linkRepeater.itemAt(i)
+            if (item.field.text === (oldLinks[item.linkKey] || "")) item.field.text = newLinks[item.linkKey] || ""
+        }
+        if (appsF.text === (old.connected_apps || []).join(", ")) appsF.text = (fresh.connected_apps || []).join(", ")
+        const oldSites = {}
+        ;(old.credentials || []).forEach(r => oldSites[String(r.site || "").toLowerCase()] = r)
+        const want = String(site || "").toLowerCase()
+        ;(fresh.credentials || []).forEach(r => {
+            const key = String(r.site || "").toLowerCase()
+            let found = -1
+            for (let i = 0; i < creds.count; ++i)
+                if (String(creds.get(i).site).toLowerCase() === key) { found = i; break }
+            const row = {site: r.site || "", email: r.email || "", username: r.username || "", password: r.password || ""}
+            if (found < 0 && !(key in oldSites)) creds.append(row)          // new (not one you removed)
+            else if (found >= 0 && key === want) creds.set(found, row)       // the one Friday just saved
+        })
+        profile = fresh
+        refreshPhoto()
+        countLinks()
+        saveStatus.text = want ? "Friday saved a login for " + site + " to Web passwords."
+                               : "Friday updated your profile."
+        statusFade.restart()
+    }
+
+    Connections {
+        target: backend
+        function onProfileChanged(site) { page.refreshFromVault(site) }
+    }
 
     ListModel { id: emails }
     ListModel { id: authors }
@@ -71,11 +157,18 @@ Item {
         onAccepted: { photoF.text = backend.localPath(selectedFile.toString()); page.refreshPhoto() }
     }
 
+    Shortcut {
+        sequences: [StandardKey.Save]
+        enabled: page.enabled && page.visible
+        onActivated: page.save()
+    }
+
     Flickable {
         id: flick
-        anchors { top: parent.top; bottom: parent.bottom; horizontalCenter: parent.horizontalCenter }
+        objectName: "profileFlick"
+        anchors { top: parent.top; bottom: saveBar.top; horizontalCenter: parent.horizontalCenter }
         width: page.contentWidth
-        contentHeight: col.implicitHeight + 70
+        contentHeight: col.implicitHeight + 24
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         SmoothWheel { id: wheel; flick: flick }
@@ -85,231 +178,496 @@ Item {
         ColumnLayout {
             id: col
             width: flick.width
-            spacing: 4
+            spacing: 12
 
-            Heading { text: "Who you are"; Layout.topMargin: 12 }
-            Label2 { text: "Real name" }
-            FField { id: nameF; placeholderText: "e.g. Ada Lovelace"; Layout.fillWidth: true }
-            Label2 { text: "Dev names / handles (comma-separated)" }
-            FField { id: devF; placeholderText: "e.g. alovelace, ada-dev"; Layout.fillWidth: true }
-            Label2 { text: "Bio \u2014 describe yourself (this text is what Friday reads to know you)" }
-            TextArea {
-                id: bioF
-                Layout.fillWidth: true
-                Layout.preferredHeight: Math.max(84, contentHeight + 20)
-                Behavior on Layout.preferredHeight { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-                wrapMode: TextEdit.Wrap
-                color: theme.fg
-                font.pixelSize: 12
-                selectByMouse: true
-                selectionColor: theme.hover
-                padding: 10
-                background: Rectangle {
-                    radius: 8; color: theme.input; border.width: 1
-                    border.color: bioF.activeFocus ? theme.accent : theme.border
-                    Behavior on border.color { ColorAnimation { duration: 160 } }
-                }
-            }
-            Label2 { text: "Interests \u2014 what you care about" }
-            FField { id: interestsF; placeholderText: "e.g. AI agents, music production, fintech"; Layout.fillWidth: true }
-            Label2 { text: "Goals \u2014 what you're working toward" }
-            FField { id: goalsF; placeholderText: "e.g. ship a SaaS, pass finals, learn Rust"; Layout.fillWidth: true }
+            // == Header: photo on top =====================================
+            Card {
+                id: headerCard
+                objectName: "profileHeader"
+                Layout.topMargin: 6
+                padding: 20
 
-            Heading { text: "Photo" }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 6
-                FField { id: photoF; placeholderText: "path to an image file, or an https:// URL"; Layout.fillWidth: true; onEditingFinished: page.refreshPhoto() }
-                FButton { text: "Browse\u2026"; variant: "ghost"; onClicked: photoPicker.open() }
-                FButton { text: "Preview"; variant: "ghost"; onClicked: page.refreshPhoto() }
-                FButton { text: "\u2715"; variant: "danger"; onClicked: { photoF.text = ""; page.refreshPhoto() } }
-            }
-            Item {
-                Layout.preferredHeight: 64
-                Layout.fillWidth: true
-                Rectangle {
-                    id: avatarFrame
-                    width: 56; height: 56; radius: 28
-                    y: 4
-                    color: theme.input
-                    border.color: theme.border
-                    clip: true
-                    Image {
-                        id: avatar
-                        anchors.fill: parent
-                        fillMode: Image.PreserveAspectCrop
-                        asynchronous: true
-                        sourceSize: Qt.size(112, 112)
-                        opacity: status === Image.Ready ? 1 : 0
-                        scale: status === Image.Ready ? 1 : 0.85
-                        Behavior on opacity { NumberAnimation { duration: 260 } }
-                        Behavior on scale { NumberAnimation { duration: 320; easing.type: Easing.OutBack } }
-                    }
-                }
-                Text {
-                    anchors { left: avatarFrame.right; leftMargin: 12; verticalCenter: avatarFrame.verticalCenter }
-                    text: avatar.status === Image.Error ? "(couldn't load that photo \u2014 check the path/URL)"
-                        : avatar.status === Image.Loading ? "loading\u2026"
-                        : avatar.source.toString() === "" ? "(no photo yet)" : ""
-                    color: theme.fg_dim
-                    font.pixelSize: 11
-                }
-            }
-
-            Heading { text: "Links" }
-            Repeater {
-                id: linkRepeater
-                model: [["website", "Website"], ["portfolio", "Portfolio"], ["github", "GitHub"],
-                        ["twitter", "Twitter / X"], ["linkedin", "LinkedIn"], ["telegram", "Telegram"]]
-                delegate: ColumnLayout {
-                    required property var modelData
-                    readonly property string linkKey: modelData[0]
-                    property alias field: linkField
+                RowLayout {
                     Layout.fillWidth: true
-                    spacing: 2
-                    Label2 { text: modelData[1] }
-                    FField { id: linkField; placeholderText: "https://"; Layout.fillWidth: true }
-                }
-            }
+                    spacing: 20
 
-            Heading { text: "Emails" }
-            Note { text: "Mailboxes Friday can work for you (read / send / sign-ups). With 2 or more, Friday asks which one to use. Passwords are encrypted, masked, and never reach any prompt. Setup only for now: no mail action happens yet." }
-            AnimatedList {
-                model: emails
-                delegate: SecretRow {
-                    required property int index
-                    required property string address
-                    required property string password
-                    title: address
-                    secret: password
-                    onRemove: page.confirm.ask("Remove email", "Are you sure you want to remove " + address + "?", () => emails.remove(index))
-                }
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 6
-                FField { id: newAddr; placeholderText: "email address"; Layout.fillWidth: true }
-                FField { id: newEpass; placeholderText: "password"; secret: true; Layout.fillWidth: true }
-                FButton {
-                    text: "+ Add email"
-                    onClicked: {
-                        if (!newAddr.text.trim().length) return
-                        emails.append({address: newAddr.text.trim(), password: newEpass.text})
-                        newAddr.text = ""; newEpass.text = ""
+                    // Round avatar with an accent ring; click to pick a photo.
+                    Item {
+                        id: avatarBox
+                        objectName: "profileAvatar"
+                        Layout.preferredWidth: 112
+                        Layout.preferredHeight: 112
+                        Layout.alignment: Qt.AlignTop
+
+                        Rectangle {          // accent ring
+                            anchors.fill: parent
+                            radius: width / 2
+                            color: "transparent"
+                            border.width: 3
+                            border.color: avatarHover.hovered ? theme.fg_bright : theme.accent
+                            Behavior on border.color { ColorAnimation { duration: 160 } }
+                        }
+                        Rectangle {          // face: initials / "+" behind the photo
+                            id: face
+                            anchors { fill: parent; margins: 6 }
+                            radius: width / 2
+                            color: theme.input
+                            border.color: theme.border
+                            Text {
+                                anchors.centerIn: parent
+                                visible: avatar.status !== Image.Ready
+                                text: page.initials.length ? page.initials : "+"
+                                color: page.initials.length ? theme.fg_bright : theme.fg_faint
+                                font.pixelSize: page.initials.length ? 34 : 40
+                                font.bold: true
+                            }
+                        }
+                        Image {
+                            id: avatar
+                            objectName: "profilePhoto"
+                            readonly property bool roundCrop: GraphicsInfo.api !== GraphicsInfo.Software
+                            anchors.fill: face
+                            // software renderer: no mask, so keep the square photo
+                            // inside the circle instead of spilling over the ring
+                            anchors.margins: roundCrop ? 0 : Math.round(face.width * 0.1464) + 2
+                            fillMode: Image.PreserveAspectCrop
+                            asynchronous: true
+                            sourceSize: Qt.size(224, 224)
+                            opacity: status === Image.Ready ? 1 : 0
+                            scale: status === Image.Ready ? 1 : 0.9
+                            Behavior on opacity { NumberAnimation { duration: 260 } }
+                            Behavior on scale { NumberAnimation { duration: 320; easing.type: Easing.OutBack } }
+                            // Round crop on GPU backends; the software renderer
+                            // has no shaders, so there the photo stays square.
+                            layer.enabled: roundCrop
+                            layer.effect: MultiEffect {
+                                maskEnabled: true
+                                maskSource: avatarMask
+                                maskThresholdMin: 0.5
+                                maskSpreadAtMin: 1.0
+                            }
+                        }
+                        Item {
+                            id: avatarMask
+                            anchors.fill: face
+                            layer.enabled: true
+                            visible: false
+                            Rectangle { anchors.fill: parent; radius: width / 2; color: "black" }
+                        }
+                        Rectangle {          // hover veil
+                            anchors.fill: face
+                            radius: width / 2
+                            color: "#000000"
+                            opacity: avatarHover.hovered ? 0.35 : 0
+                            Behavior on opacity { NumberAnimation { duration: 160 } }
+                            Text {
+                                anchors.centerIn: parent
+                                text: avatar.status === Image.Ready ? "Change" : "Upload"
+                                color: "#ffffff"
+                                font.pixelSize: 12
+                                font.bold: true
+                            }
+                        }
+                        Rectangle {          // edit badge
+                            width: 30; height: 30; radius: 15
+                            anchors { right: parent.right; bottom: parent.bottom; rightMargin: 2; bottomMargin: 2 }
+                            color: theme.accent
+                            border.width: 3
+                            border.color: theme.panel
+                            Text { anchors.centerIn: parent; text: "\u270E"; color: theme.editor; font.pixelSize: 13; font.bold: true }
+                        }
+                        HoverHandler { id: avatarHover; cursorShape: Qt.PointingHandCursor }
+                        TapHandler { onTapped: photoPicker.open() }
                     }
-                }
-            }
 
-            Heading { text: "Connect apps" }
-            Label2 { text: "Apps you use (comma-separated) \u2014 context so Friday knows your toolbox" }
-            FField { id: appsF; placeholderText: "e.g. VS Code, GitHub, Figma, Slack"; Layout.fillWidth: true }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.alignment: Qt.AlignTop
+                        spacing: 4
 
-            Heading { text: "GitHub authors" }
-            Note { text: "Commit identities for YOUR GitHub accounts (username + email). A clone carrying one of these usernames commits as that author automatically; other repos let you pick. The token is that account's own access token for GitHub actions (masked, never prompted)." }
-            AnimatedList {
-                model: authors
-                delegate: Item {
-                    id: authorRow
-                    required property int index
-                    required property string username
-                    required property string email
-                    required property string token
-                    width: ListView.view.width
-                    height: 36
-                    RowLayout {
-                        anchors.fill: parent
-                        spacing: 8
-                        Text { text: authorRow.username; color: theme.fg; font.pixelSize: 12; font.bold: true }
-                        Text { text: authorRow.email; color: theme.fg_dim; font.pixelSize: 11 }
-                        FField {
-                            id: tokField
+                        Text {
+                            objectName: "profileHeaderName"
                             Layout.fillWidth: true
-                            secret: true
-                            placeholderText: "token (optional)"
-                            text: authorRow.token
-                            onTextEdited: authors.setProperty(authorRow.index, "token", text)
+                            text: nameF.text.trim().length ? nameF.text.trim() : "Your name"
+                            color: nameF.text.trim().length ? theme.fg_bright : theme.fg_faint
+                            font.pixelSize: 22
+                            font.bold: true
+                            elide: Text.ElideRight
                         }
-                        FCheck { text: "Show"; checked: tokField.reveal; onToggled: tokField.reveal = checked }
-                        FButton {
-                            text: "\u2715"; compact: true; variant: "danger"
-                            onClicked: page.confirm.ask("Remove GitHub author",
-                                "Are you sure you want to remove the GitHub author " + authorRow.username + "?",
-                                () => authors.remove(authorRow.index))
+                        Text {
+                            objectName: "profileHeaderHandles"
+                            Layout.fillWidth: true
+                            text: page.handlesText.length ? page.handlesText : "Add your dev handles below"
+                            color: page.handlesText.length ? theme.fg_dim : theme.fg_faint
+                            font.pixelSize: 12
+                            elide: Text.ElideRight
                         }
-                    }
-                }
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 6
-                FField { id: newGhUser; placeholderText: "github username"; Layout.fillWidth: true }
-                FField { id: newGhMail; placeholderText: "author email"; Layout.fillWidth: true }
-                FField { id: newGhTok; placeholderText: "token (optional)"; secret: true; Layout.fillWidth: true }
-                FButton {
-                    text: "+ Add author"
-                    onClicked: {
-                        if (!newGhUser.text.trim().length) return
-                        authors.append({username: newGhUser.text.trim(), email: newGhMail.text.trim(), token: newGhTok.text.trim()})
-                        newGhUser.text = ""; newGhMail.text = ""; newGhTok.text = ""
+
+                        Text {
+                            objectName: "profileSummary"
+                            Layout.fillWidth: true
+                            Layout.topMargin: 6
+                            text: "Who you are, and the accounts Friday uses for you. Passwords are encrypted and never reach the AI."
+                            color: theme.fg_faint
+                            font.pixelSize: 11
+                            wrapMode: Text.WordWrap
+                        }
+
+                        // completeness meter
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Layout.topMargin: 8
+                            spacing: 10
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.maximumWidth: 320
+                                height: 6; radius: 3
+                                color: theme.input
+                                border.color: theme.border_soft
+                                Rectangle {
+                                    objectName: "profileCompletionFill"
+                                    height: parent.height; radius: 3
+                                    width: parent.width * page.completeCount / page.completion.length
+                                    color: page.completeCount === page.completion.length ? theme.success : theme.accent
+                                    Behavior on width { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
+                                    Behavior on color { ColorAnimation { duration: 220 } }
+                                }
+                            }
+                            Text {
+                                objectName: "profileCompletionLabel"
+                                text: "Profile " + page.completePercent + "% complete"
+                                color: theme.fg_dim
+                                font.pixelSize: 11
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Layout.topMargin: 10
+                            spacing: 6
+                            FButton { objectName: "uploadPhoto"; text: "Upload photo\u2026"; onClicked: photoPicker.open() }
+                            FButton {
+                                objectName: "removePhoto"
+                                text: "\u2715  Remove photo"
+                                variant: "ghost"
+                                enabled: photoF.text.length > 0
+                                onClicked: page.clearPhoto()
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+                        FField {
+                            id: photoF
+                            Layout.fillWidth: true
+                            Layout.topMargin: 2
+                            placeholderText: "\u2026or paste an image path / https:// URL and press Enter"
+                            onEditingFinished: page.refreshPhoto()
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            visible: text.length > 0
+                            text: avatar.status === Image.Error ? "Couldn't load that photo \u2014 check the path or URL."
+                                : avatar.status === Image.Loading ? "Loading photo\u2026" : ""
+                            color: avatar.status === Image.Error ? theme.danger : theme.fg_faint
+                            font.pixelSize: 11
+                            wrapMode: Text.WordWrap
+                        }
                     }
                 }
             }
 
-            Heading { text: "Web passwords" }
-            Note { text: "Stored encrypted inside Friday's local store and shown only as masks \u2014 Friday never reads them into prompts or speaks them." }
-            AnimatedList {
-                model: creds
-                delegate: SecretRow {
-                    required property int index
-                    required property string site
-                    required property string email
-                    required property string username
-                    required property string password
-                    title: site
-                    subtitle: [email, username].filter(s => s.length).join("  \u00b7  ")
-                    secret: password
-                    onRemove: page.confirm.ask("Remove web password",
-                        "Are you sure you want to remove the web password for " + site + "?",
-                        () => creds.remove(index))
-                }
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 6
-                FField { id: newSite; placeholderText: "site url"; Layout.fillWidth: true }
-                FField { id: newMail; placeholderText: "email (optional)"; Layout.fillWidth: true }
-                FField { id: newUser; placeholderText: "username"; Layout.fillWidth: true }
-                FField { id: newPass; placeholderText: "password"; secret: true; Layout.fillWidth: true }
-                FButton {
-                    text: "Add"
-                    variant: "ghost"
-                    onClicked: {
-                        if (!newSite.text.trim().length) return
-                        creds.append({site: newSite.text.trim(), email: newMail.text, username: newUser.text, password: newPass.text})
-                        newSite.text = ""; newMail.text = ""; newUser.text = ""; newPass.text = ""
-                    }
-                }
-            }
+            // == About you ================================================
+            Card {
+                objectName: "cardAbout"
+                title: "About you"
+                uses: "Friday reads this to know who you are and answer your way."
+                permission: "profile"
 
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.topMargin: 18
-                Text {
-                    id: saveStatus
-                    color: text.indexOf("FAILED") >= 0 ? theme.danger : theme.success
-                    font.pixelSize: 12
-                    opacity: 0
+                GridLayout {
                     Layout.fillWidth: true
-                    elide: Text.ElideRight
+                    columns: page.wide ? 2 : 1
+                    columnSpacing: 12
+                    rowSpacing: 2
+                    Label2 { text: "Real name"; Layout.preferredWidth: 1 }
+                    Label2 { text: "Dev names / handles (comma-separated)"; visible: page.wide; Layout.preferredWidth: 1 }
+                    FField { id: nameF; placeholderText: "e.g. Ada Lovelace"; Layout.fillWidth: true; Layout.preferredWidth: 1 }
+                    Label2 { text: "Dev names / handles (comma-separated)"; visible: !page.wide; Layout.preferredWidth: 1 }
+                    FField { id: devF; placeholderText: "e.g. alovelace, ada-dev"; Layout.fillWidth: true; Layout.preferredWidth: 1 }
                 }
-                FButton {
-                    text: "Save profile"
-                    variant: "primary"
-                    onClicked: {
-                        saveStatus.text = backend.saveProfile(page.collect())
-                        statusFade.restart()
+                Label2 { text: "Bio \u2014 describe yourself" }
+                TextArea {
+                    id: bioF
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.max(110, contentHeight + 22)
+                    Behavior on Layout.preferredHeight { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                    wrapMode: TextEdit.Wrap
+                    color: theme.fg
+                    font.pixelSize: 12
+                    selectByMouse: true
+                    selectionColor: theme.hover
+                    placeholderText: "A few sentences about who you are, what you do and how you like to work."
+                    placeholderTextColor: theme.fg_faint
+                    padding: 10
+                    background: Rectangle {
+                        radius: 8; color: theme.input; border.width: 1
+                        border.color: bioF.activeFocus ? theme.accent : theme.border
+                        Behavior on border.color { ColorAnimation { duration: 160 } }
                     }
                 }
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: page.wide ? 2 : 1
+                    columnSpacing: 12
+                    rowSpacing: 2
+                    Label2 { text: "Interests \u2014 what you care about"; Layout.preferredWidth: 1 }
+                    Label2 { text: "Goals \u2014 what you're working toward"; visible: page.wide; Layout.preferredWidth: 1 }
+                    FField { id: interestsF; placeholderText: "e.g. AI agents, music production, fintech"; Layout.fillWidth: true; Layout.preferredWidth: 1 }
+                    Label2 { text: "Goals \u2014 what you're working toward"; visible: !page.wide; Layout.preferredWidth: 1 }
+                    FField { id: goalsF; placeholderText: "e.g. ship a SaaS, pass finals, learn Rust"; Layout.fillWidth: true; Layout.preferredWidth: 1 }
+                }
+            }
+
+            // == Links ====================================================
+            Card {
+                objectName: "cardLinks"
+                title: "Links"
+                uses: "Friday opens these when you say \u201cmy GitHub\u201d, \u201cmy site\u201d\u2026"
+                subtitle: "Where people can find you."
+                permission: "profile"
+
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: page.wide ? 2 : 1
+                    columnSpacing: 12
+                    rowSpacing: 6
+                    Repeater {
+                        id: linkRepeater
+                        model: [["website", "Website"], ["portfolio", "Portfolio"], ["github", "GitHub"],
+                                ["twitter", "Twitter / X"], ["linkedin", "LinkedIn"], ["telegram", "Telegram"]]
+                        delegate: ColumnLayout {
+                            required property var modelData
+                            readonly property string linkKey: modelData[0]
+                            property alias field: linkField
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 1
+                            spacing: 2
+                            Label2 { text: modelData[1]; Layout.preferredWidth: 1 }
+                            FField {
+                                id: linkField
+                                placeholderText: "https://"
+                                Layout.fillWidth: true
+                                onTextChanged: page.countLinks()
+                            }
+                        }
+                    }
+                }
+            }
+
+            // == Emails ===================================================
+            Card {
+                objectName: "cardEmails"
+                title: "Friday's email"
+                uses: "Friday's own mailbox, not yours. He signs up to websites with it and reads the verification emails."
+                subtitle: "Gmail, Outlook, Yahoo and iCloud need an app password (and IMAP on). Encrypted; the AI never sees it."
+                permission: "email_read"
+
+                Empty { visible: emails.count === 0; text: "No email for Friday yet \u2014 add one so he can create accounts." }
+                AnimatedList {
+                    model: emails
+                    delegate: SecretRow {
+                        required property int index
+                        required property string address
+                        required property string password
+                        title: address
+                        secret: password
+                        onRemove: page.confirm.ask("Remove email", "Are you sure you want to remove " + address + "?", () => emails.remove(index))
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    FField { id: newAddr; placeholderText: "Friday's email address"; Layout.fillWidth: true }
+                    FField { id: newEpass; placeholderText: "app password"; secret: true; Layout.fillWidth: true }
+                    FButton {
+                        text: "+ Add email"
+                        onClicked: {
+                            if (!newAddr.text.trim().length) return
+                            emails.append({address: newAddr.text.trim(), password: newEpass.text})
+                            newAddr.text = ""; newEpass.text = ""
+                        }
+                    }
+                }
+            }
+
+            // == Connect apps =============================================
+            Card {
+                objectName: "cardApps"
+                title: "Apps you use"
+                uses: "Context, so Friday knows your toolbox."
+                subtitle: "Comma-separated."
+                permission: "profile"
+                FField { id: appsF; placeholderText: "e.g. VS Code, GitHub, Figma, Slack"; Layout.fillWidth: true }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    visible: appChips.count > 0
+                    Repeater {
+                        id: appChips
+                        model: appsF.text.split(",").map(s => s.trim()).filter(s => s.length)
+                        delegate: Rectangle {
+                            required property string modelData
+                            height: 24; radius: 12
+                            width: chipText.implicitWidth + 20
+                            color: theme.input
+                            border.color: theme.border
+                            Text { id: chipText; anchors.centerIn: parent; text: modelData; color: theme.fg_dim; font.pixelSize: 11 }
+                        }
+                    }
+                }
+            }
+
+            // == GitHub authors ===========================================
+            Card {
+                objectName: "cardAuthors"
+                title: "GitHub authors"
+                uses: "Friday commits and pushes your code as these accounts."
+                subtitle: "Username + email per account; the token is its access token (masked, never sent to the AI)."
+                permission: "git"
+
+                Empty { visible: authors.count === 0; text: "No GitHub authors yet." }
+                AnimatedList {
+                    model: authors
+                    delegate: Item {
+                        id: authorRow
+                        required property int index
+                        required property string username
+                        required property string email
+                        required property string token
+                        width: ListView.view.width
+                        height: 36
+                        RowLayout {
+                            anchors.fill: parent
+                            spacing: 8
+                            Text { text: authorRow.username; color: theme.fg; font.pixelSize: 12; font.bold: true }
+                            Text { text: authorRow.email; color: theme.fg_dim; font.pixelSize: 11 }
+                            FField {
+                                id: tokField
+                                Layout.fillWidth: true
+                                secret: true
+                                placeholderText: "token (optional)"
+                                text: authorRow.token
+                                onTextEdited: authors.setProperty(authorRow.index, "token", text)
+                            }
+                            FCheck { text: "Show"; checked: tokField.reveal; onToggled: tokField.reveal = checked }
+                            FButton {
+                                text: "\u2715"; compact: true; variant: "danger"
+                                onClicked: page.confirm.ask("Remove GitHub author",
+                                    "Are you sure you want to remove the GitHub author " + authorRow.username + "?",
+                                    () => authors.remove(authorRow.index))
+                            }
+                        }
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    FField { id: newGhUser; placeholderText: "github username"; Layout.fillWidth: true }
+                    FField { id: newGhMail; placeholderText: "author email"; Layout.fillWidth: true }
+                    FField { id: newGhTok; placeholderText: "token (optional)"; secret: true; Layout.fillWidth: true }
+                    FButton {
+                        text: "+ Add author"
+                        onClicked: {
+                            if (!newGhUser.text.trim().length) return
+                            authors.append({username: newGhUser.text.trim(), email: newGhMail.text.trim(), token: newGhTok.text.trim()})
+                            newGhUser.text = ""; newGhMail.text = ""; newGhTok.text = ""
+                        }
+                    }
+                }
+            }
+
+            // == Web passwords ============================================
+            Card {
+                objectName: "cardPasswords"
+                title: "Web passwords"
+                uses: "Friday signs in with these in his Browser. Accounts he creates, and logins you type when he asks, are saved here."
+                subtitle: "Encrypted and masked \u2014 passwords go straight into the page; the AI never sees them."
+                permission: "web_logins"
+
+                Empty { visible: creds.count === 0; text: "No saved web passwords." }
+                AnimatedList {
+                    model: creds
+                    delegate: SecretRow {
+                        required property int index
+                        required property string site
+                        required property string email
+                        required property string username
+                        required property string password
+                        title: site
+                        subtitle: [email, username].filter(s => s.length).join("  \u00b7  ")
+                        secret: password
+                        onRemove: page.confirm.ask("Remove web password",
+                            "Are you sure you want to remove the web password for " + site + "?",
+                            () => creds.remove(index))
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    FField { id: newSite; placeholderText: "site url"; Layout.fillWidth: true }
+                    FField { id: newMail; placeholderText: "email (optional)"; Layout.fillWidth: true }
+                    FField { id: newUser; placeholderText: "username"; Layout.fillWidth: true }
+                    FField { id: newPass; placeholderText: "password"; secret: true; Layout.fillWidth: true }
+                    FButton {
+                        text: "+ Add"
+                        onClicked: {
+                            if (!newSite.text.trim().length) return
+                            creds.append({site: newSite.text.trim(), email: newMail.text, username: newUser.text, password: newPass.text})
+                            newSite.text = ""; newMail.text = ""; newUser.text = ""; newPass.text = ""
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    JumpPills {
+        anchors { right: parent.right; bottom: saveBar.top; margins: 14 }
+        flick: flick
+        wheel: wheel
+    }
+
+    // == Save bar: pinned, always visible ====================================
+    Rectangle {
+        id: saveBar
+        objectName: "profileSaveBar"
+        anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+        height: 58
+        color: theme.panel
+        Rectangle { anchors { left: parent.left; right: parent.right; top: parent.top } height: 1; color: theme.border_soft }
+
+        RowLayout {
+            anchors { verticalCenter: parent.verticalCenter; horizontalCenter: parent.horizontalCenter }
+            width: page.contentWidth
+            spacing: 10
+            Text {
+                id: saveStatus
+                objectName: "profileSaveStatus"
+                color: text.indexOf("FAILED") >= 0 ? theme.danger : theme.success
+                font.pixelSize: 12
+                opacity: 0
+                Layout.fillWidth: true
+                elide: Text.ElideRight
+            }
+            Text {
+                text: "Encrypted on this device  \u00b7  Ctrl+S"
+                color: theme.fg_faint
+                font.pixelSize: 11
+                visible: saveStatus.opacity < 0.05
+            }
+            FButton {
+                objectName: "saveProfile"
+                text: "Save profile"
+                variant: "primary"
+                onClicked: page.save()
             }
         }
     }
@@ -321,19 +679,89 @@ Item {
         OpacityAnimator { target: saveStatus; to: 0; duration: 600 }
     }
 
-    JumpPills {
-        anchors { right: parent.right; bottom: parent.bottom; margins: 14 }
-        flick: flick
-        wheel: wheel
-    }
-
     // -- small local components -------------------------------------------
-    component Heading: Text {
-        color: theme.fg_bright
-        font.pixelSize: 14
-        font.bold: true
-        Layout.topMargin: 18
-        Layout.bottomMargin: 2
+    // A titled section card; children stack in a column inside it.
+    component Card: Rectangle {
+        id: card
+        default property alias content: cardBody.data
+        property string title
+        property string subtitle
+        property string uses             // what Friday does with this, in a few words
+        property string permission       // the Permissions switch that governs it
+        readonly property var permState: permission ? backend.permissionStates[permission] : null
+        readonly property bool allowed: !permState || (permState.on && !permState.blocked)
+        property int padding: 18
+        Layout.fillWidth: true
+        implicitHeight: cardCol.implicitHeight + 2 * padding
+        radius: 12
+        color: theme.panel
+        border.color: theme.border_soft
+        ColumnLayout {
+            id: cardCol
+            anchors { left: parent.left; right: parent.right; top: parent.top; margins: card.padding }
+            spacing: 8
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 3
+                visible: card.title.length > 0
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Text { text: card.title; color: theme.fg_bright; font.pixelSize: 15; font.bold: true; Layout.fillWidth: true }
+                    Rectangle {                         // is Friday allowed to use it?
+                        objectName: card.objectName + "_perm"
+                        visible: card.permission.length > 0
+                        implicitWidth: permText.implicitWidth + 16
+                        implicitHeight: 20
+                        radius: 10
+                        readonly property color tint: card.allowed ? theme.accent : theme.warn
+                        color: Qt.rgba(tint.r, tint.g, tint.b, 0.12)
+                        border.color: Qt.rgba(tint.r, tint.g, tint.b, 0.40)
+                        Text {
+                            id: permText
+                            anchors.centerIn: parent
+                            text: card.allowed ? "Friday can use this" : "Off in Permissions"
+                            color: parent.tint
+                            font.pixelSize: 10
+                            font.bold: true
+                        }
+                    }
+                }
+                RowLayout {                             // "Friday uses this to ..."
+                    objectName: card.objectName + "_uses"
+                    visible: card.uses.length > 0
+                    Layout.fillWidth: true
+                    spacing: 7
+                    Rectangle {
+                        Layout.alignment: Qt.AlignTop
+                        Layout.topMargin: 4
+                        width: 6; height: 6; radius: 3
+                        color: card.allowed ? theme.accent : theme.fg_faint
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: card.uses
+                        color: theme.fg
+                        font.pixelSize: 12
+                        wrapMode: Text.WordWrap
+                    }
+                }
+                Text {
+                    text: card.subtitle
+                    visible: text.length > 0
+                    color: theme.fg_faint
+                    font.pixelSize: 11
+                    wrapMode: Text.WordWrap
+                    Layout.fillWidth: true
+                }
+                Rectangle { Layout.fillWidth: true; Layout.topMargin: 6; height: 1; color: theme.border_soft }
+            }
+            ColumnLayout {
+                id: cardBody
+                Layout.fillWidth: true
+                spacing: 4
+            }
+        }
     }
     component Label2: Text {
         color: theme.fg_dim
@@ -342,11 +770,12 @@ Item {
         Layout.fillWidth: true
         wrapMode: Text.WordWrap
     }
-    component Note: Text {
+    component Empty: Text {
         color: theme.fg_faint
         font.pixelSize: 11
+        font.italic: true
         Layout.fillWidth: true
-        wrapMode: Text.WordWrap
+        Layout.bottomMargin: 4
     }
     // A non-scrolling list whose rows animate in and out.
     component AnimatedList: ListView {

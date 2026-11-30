@@ -22,6 +22,9 @@ reference screenshot of the user's own screen:
       Create New Workspace" prompt instead of the raw name. A real,
       explicitly-opened folder's own name must still be shown normally.
 
+Ported to the QML IDE: the Explorer's empty state and root label are
+read from the live QML scene / IDE state instead of Tk widgets.
+
 Kept in the persisted workspace (not /tmp) so it survives a fresh
 sandbox session.
 
@@ -31,13 +34,15 @@ Run with:
 import os
 import sys
 import tempfile
+import time
 
-import tkinter as tk
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "ide"))
+os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ide"))
-
+import friday_theme  # noqa: E402
+friday_theme.set_path(os.path.join(tempfile.mkdtemp(), "theme.json"))
 import ide as ide_mod  # noqa: E402
 
 CHECKS = []
@@ -51,31 +56,37 @@ def check(label, cond):
 def close(app):
     try:
         app.destroy()
-    except tk.TclError:
+    except Exception:  # noqa: BLE001
         pass
 
 
-def collect_texts(widget):
-    """All tk.Label text and Canvas create_text strings under a widget,
-    recursively -- used to inspect the empty-state UI's rendered copy
-    (including rounded_button(), which draws its label on a Canvas)."""
-    texts = []
-    try:
-        if isinstance(widget, tk.Label):
-            texts.append(widget.cget("text"))
-        if isinstance(widget, tk.Canvas):
-            for item in widget.find_all():
-                if widget.type(item) == "text":
-                    texts.append(widget.itemcget(item, "text"))
-    except tk.TclError:
-        pass
-    try:
-        children = widget.winfo_children()
-    except tk.TclError:
-        children = []
-    for child in children:
-        texts.extend(collect_texts(child))
-    return texts
+def pump(app, seconds=0.3):
+    end = time.time() + seconds
+    while time.time() < end:
+        app.process_events()
+        time.sleep(0.01)
+
+
+def visible_texts(app):
+    """Every visible Text/Button label in the window's QML scene."""
+    out = []
+
+    def walk(item):
+        try:
+            if not item.isVisible():
+                return
+            t = item.property("text")
+            if isinstance(t, str) and t:
+                out.append(t)
+            t = item.property("title")
+            if isinstance(t, str) and t:
+                out.append(t)
+            for child in item.childItems():
+                walk(child)
+        except RuntimeError:
+            pass
+    walk(app._win.contentItem())
+    return out
 
 
 def main():
@@ -85,39 +96,30 @@ def main():
     # ---------------- (a) exact agent-controlled geometry ----------------
     agent_app = ide_mod.IDEApp(start_dir=placeholder_dir, agent_controlled=True)
     try:
-        agent_app.update_idletasks()
-        sw = agent_app.winfo_screenwidth()
-        sh = agent_app.winfo_screenheight()
+        pump(agent_app)
+        sw = agent_app.screen_size()[0]
+        sh = agent_app.screen_size()[1]
         x, y, w, h = agent_app._final_geom
-
         exp_w, exp_h = int(sw * 0.897), int(sh * 0.894)
         exp_x, exp_y = int(sw * 0.034), int(sh * 0.074)
-
-        check("agent-controlled width matches the measured layout exactly",
-              w == exp_w)
-        check("agent-controlled height matches the measured layout exactly",
-              h == exp_h)
-        check("agent-controlled x position matches the measured layout exactly",
-              x == exp_x)
-        check("agent-controlled y position matches the measured layout exactly",
-              y == exp_y)
-        # Sanity: a clear, deliberate gap on every edge, consistent with
-        # the reference screenshot (not edge-to-edge/maximized).
+        check("agent-controlled width matches the measured layout exactly", w == exp_w)
+        check("agent-controlled height matches the measured layout exactly", h == exp_h)
+        check("agent-controlled x position matches the measured layout exactly", x == exp_x)
+        check("agent-controlled y position matches the measured layout exactly", y == exp_y)
         check("a real margin is left on the left edge", x > 0)
         check("a real margin is left on the top edge", y > 0)
         check("a real margin is left on the right edge", x + w < sw)
         check("a real margin is left on the bottom edge", y + h < sh)
-        check("the right-side clearance exceeds the left-side clearance",
-              sw - (x + w) > x)
+        check("the right-side clearance exceeds the left-side clearance", sw - (x + w) > x)
     finally:
         close(agent_app)
 
     # ---------------- (a) standalone geometry is unaffected ----------------
     standalone_app = ide_mod.IDEApp(start_dir=real_dir, agent_controlled=False)
     try:
-        standalone_app.update_idletasks()
-        sw = standalone_app.winfo_screenwidth()
-        sh = standalone_app.winfo_screenheight()
+        pump(standalone_app)
+        sw = standalone_app.screen_size()[0]
+        sh = standalone_app.screen_size()[1]
         x, y, w, h = standalone_app._final_geom
         check("standalone window is still centered horizontally",
               abs((x + w / 2) - sw / 2) <= 1)
@@ -129,64 +131,52 @@ def main():
     # ---------------- (b) placeholder workspace label ----------------
     ph_app = ide_mod.IDEApp(start_dir=placeholder_dir, agent_controlled=True)
     try:
-        ph_app.update_idletasks()
+        pump(ph_app)
         check("workspace_display_name() hides the raw friday-empty-* temp name",
               ph_app.workspace_display_name() == "Open Folder or Create New Workspace")
-
         ph_app._refresh_title()
         check("window title shows the friendly prompt, not the raw temp name",
               "Open Folder or Create New Workspace" in ph_app.title()
               and os.path.basename(placeholder_dir) not in ph_app.title())
 
-        ph_app.sidebar.show("explorer")
-        ph_app.update()
+        ph_app.show_sidebar_mode("explorer")
+        pump(ph_app)
         check("a genuinely empty placeholder shows the rich empty state, "
               "not a one-node tree",
-              ph_app.sidebar.tree is None)
-        texts = collect_texts(ph_app.sidebar._no_folder_frame)
+              ph_app._st["noFolder"] and ph_app.tree.count == 0)
+        texts = visible_texts(ph_app)
         check("empty state shows the 'NO FOLDER OPENED' header",
-              "NO FOLDER OPENED" in texts)
+              any(t.upper() == "NO FOLDER OPENED" for t in texts))
         check("empty state shows the 'not yet opened a folder' message",
               "You have not yet opened a folder." in texts)
         check("empty state has an 'Open Folder' button", "Open Folder" in texts)
         check("empty state shows the clone-locally message",
               "You can clone a repository locally." in texts)
-        check("empty state has a 'Clone Repository' button",
-              "Clone Repository" in texts)
+        check("empty state has a 'Clone Repository' button", "Clone Repository" in texts)
         check("empty state never leaks the raw temp folder name",
               not any(os.path.basename(placeholder_dir) in t for t in texts))
 
-        # Once Friday actually writes a real file into the placeholder, the
-        # rich empty state must give way to a normal tree (still with the
-        # friendly root label, since the folder's real name is still ugly).
         with open(os.path.join(placeholder_dir, "hello.py"), "w") as fh:
             fh.write("print('hi')\n")
         ph_app.refresh_explorer()
-        ph_app.update_idletasks()
+        pump(ph_app)
         check("writing a file switches out of the empty state",
-              ph_app.sidebar.tree is not None)
-        root_text = ph_app.sidebar.tree.item(
-            ph_app.sidebar.root_node, "text").strip()
+              not ph_app._st["noFolder"] and ph_app.tree.count >= 1)
         check("Explorer root label still hides the raw name once populated",
-              root_text == "OPEN FOLDER OR CREATE NEW WORKSPACE")
+              ph_app._st["workspaceName"].upper() == "OPEN FOLDER OR CREATE NEW WORKSPACE")
     finally:
         close(ph_app)
 
     # ---------------- (b) a real, explicitly-opened folder is unaffected ----------------
     real_app = ide_mod.IDEApp(start_dir=real_dir, agent_controlled=True)
     try:
-        real_app.update_idletasks()
+        pump(real_app)
         real_name = os.path.basename(real_dir)
         check("workspace_display_name() returns the real folder's own name",
               real_app.workspace_display_name() == real_name)
-
-        real_app.sidebar.show("explorer")
-        root_text = real_app.sidebar.tree.item(real_app.sidebar.root_node, "text").strip()
+        real_app.show_sidebar_mode("explorer")
         check("Explorer root label shows the real folder's own name",
-              root_text == real_name.upper())
-
-        # set_root() to the placeholder-prefixed dir mid-session must also
-        # flip the label -- and back again when a real folder follows.
+              real_app._st["workspaceName"] == real_name)
         real_app.set_root(placeholder_dir)
         check("set_root() to a friday-empty-* dir also shows the friendly prompt",
               real_app.workspace_display_name() == "Open Folder or Create New Workspace")
@@ -199,8 +189,9 @@ def main():
     total = len(CHECKS)
     passed = sum(1 for _, ok in CHECKS if ok)
     print(f"\n{passed}/{total} checks passed")
-    return 0 if passed == total else 1
+    sys.stdout.flush()
+    os._exit(0 if passed == total else 1)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

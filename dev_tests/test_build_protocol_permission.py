@@ -57,8 +57,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ide"))
 
-import tkinter as tk  # noqa: E402
-
 from PySide6.QtCore import QThread, Signal  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
@@ -83,15 +81,6 @@ def _pump_until(app, predicate, timeout=3.0):
             return True
         time.sleep(0.01)
     return predicate()
-
-
-def pump_tk(root, times=20, delay=0.01):
-    for _ in range(times):
-        try:
-            root.update()
-        except tk.TclError:
-            return
-        time.sleep(delay)
 
 
 class StubAIWorker(QThread):
@@ -472,91 +461,65 @@ def part_f_backend_storage_skill_tools():
 # Part G: ChatSidePanel -- decision options UI + build status checklist
 # -------------------------------------------------------------------------
 def part_g_chat_panel_ui():
-    print("\n--- Part G: ChatSidePanel decision-options + build-status UI ---")
+    print("\n--- Part G: IDE chat decision-options + build-status UI (QML) ---")
+    os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
+    host_calls = []
 
-    class FakeApp(tk.Tk):
-        def __init__(self):
-            super().__init__()
-            self.f_ui = ("Arial",)
-            self._agent_host = None
+    class FakeHost:
+        def ask(self, text, on_done):
+            host_calls.append(text)   # never resolves: dismissal is up front
 
-    app = FakeApp()
+        def on_ide_closed(self, *_):
+            pass
+
+    app = ide_mod.IDEApp(tempfile.mkdtemp(prefix="bp-chat-"), agent_controlled=True,
+                         agent_host=None)
     try:
-        panel = ide_mod.ChatSidePanel(app)
-        panel.pack(fill="both", expand=True)
-        pump_tk(app)
-
-        # -- rendering + answering via a button.
-        panel._add_bubble("friday", "Which stack?")
-        panel._show_decision_options(["React", "Plain HTML/CSS/JS", "Vue"])
-        pump_tk(app)
-        check("the decision widget is created", panel._decision_row is not None)
-
+        panel = app.chat_panel
+        app.chat_receive("Which stack?", ["React", "Plain HTML/CSS/JS", "Vue"])
+        check("the decision widget is created",
+              app._st["chatOptions"] == ["React", "Plain HTML/CSS/JS", "Vue"])
         submitted = []
-        with mock.patch.object(panel, "_submit_text", lambda t: submitted.append(t)):
-            panel._choose_decision_option("React")
-        check("choosing an option sends that exact text through the "
-              "normal submit path", submitted == ["React"])
-        check("choosing an option dismisses the widget",
-              panel._decision_row is None)
+        with mock.patch.object(app, "chat_submit",
+                               lambda t, raw=False: submitted.append(t) or True):
+            app.chat_choose("React")
+        check("choosing an option sends that exact text through the normal submit path",
+              submitted == ["React"])
+        check("choosing an option dismisses the widget", app._st["chatOptions"] == [])
 
-        # -- a brand new typed message dismisses a still-live decision
-        # widget rather than leaving stale buttons clickable.
-        panel._add_bubble("friday", "Which stack, take two?")
-        panel._show_decision_options(["A", "B"])
-        pump_tk(app)
-        check("widget re-created for a second question", panel._decision_row is not None)
-        host_calls = []
-
-        class FakeHost:
-            def ask(self, text, on_done):
-                host_calls.append(text)
-                # never resolves in this test -- just checking dismissal
-                # happens up front, synchronously, not after the reply.
-
+        app.chat_receive("Which stack, take two?", ["A", "B"])
+        check("widget re-created for a second question", app._st["chatOptions"] == ["A", "B"])
         app._agent_host = FakeHost()
         panel._submit_text("something the user typed instead")
-        check("submitting a brand new message dismisses the still-live "
-              "decision widget from the previous turn",
-              panel._decision_row is None)
+        check("submitting a brand new message dismisses the still-live decision widget",
+              app._st["chatOptions"] == [])
         check("the new message still actually goes through normally",
               host_calls == ["something the user typed instead"])
 
-        # -- build-status checklist: created once, upserted afterward.
         panel.update_build_status("frontend", "in_progress", "scaffolding")
-        pump_tk(app)
-        row_after_first = panel._status_row
-        check("the checklist widget is created on first use",
-              row_after_first is not None)
-        check("all three phases are present from the first call, not just "
-              "the one reported", set(panel._status_labels) ==
-              {"frontend", "backend", "storage"})
-        check("the reported phase shows in_progress", "Frontend" in
-              panel._status_labels["frontend"].cget("text")
-              and "scaffolding" in panel._status_labels["frontend"].cget("text"))
+        rows = {r["key"]: r for r in app._st["chatBuild"]}
+        check("all three phases are present from the first call",
+              set(rows) == {"frontend", "backend", "storage"})
+        check("the reported phase shows in_progress",
+              rows["frontend"]["status"] == "in_progress"
+              and rows["frontend"]["detail"] == "scaffolding")
         check("an unreported phase still shows its initial pending state",
-              "Backend" in panel._status_labels["backend"].cget("text"))
-
+              rows["backend"]["status"] == "not_started")
         panel.update_build_status("frontend", "done", "4 pages built")
         panel.update_build_status("backend", "blocked", "needs API keys")
-        pump_tk(app)
-        check("a second update to the SAME phase upserts in place -- no "
-              "second checklist widget was created",
-              panel._status_row is row_after_first)
+        rows = {r["key"]: r for r in app._st["chatBuild"]}
+        check("a second update to the SAME phase upserts in place (still 3 rows)",
+              len(app._st["chatBuild"]) == 3)
         check("the frontend row now reflects 'done'",
-              "4 pages built" in panel._status_labels["frontend"].cget("text"))
+              rows["frontend"]["status"] == "done" and "4 pages built" in rows["frontend"]["detail"])
         check("the backend row reflects 'blocked' with its detail",
-              "needs API keys" in panel._status_labels["backend"].cget("text"))
-
-        # -- receive_proactive_message can also carry options.
+              rows["backend"]["status"] == "blocked" and "needs API keys" in rows["backend"]["detail"])
         panel.receive_proactive_message("Continuing without a reply -- pick one?",
-                                         ["Option X", "Option Y"])
-        pump_tk(app)
+                                        ["Option X", "Option Y"])
         check("a proactive message with options also renders the widget",
-              panel._decision_row is not None)
+              app._st["chatOptions"] == ["Option X", "Option Y"])
     finally:
         app.destroy()
-        pump_tk(app, 3)
 
 
 def main():

@@ -30,7 +30,8 @@ import git_bridge  # noqa: E402
 import memory  # noqa: E402
 import user_profile  # noqa: E402
 
-IDE_SRC = os.path.join(ROOT, "ide", "ide.py")
+IDE_SRC = os.path.join(ROOT, "ide", "friday_ide", "git_ops.py")
+GIT_QML = os.path.join(ROOT, "ide", "friday_ide", "qml", "GitView.qml")
 
 AUTHOR_A = {"username": "okafor-dev", "email": "okafor.dev@example.com"}
 AUTHOR_B = {"username": "okafor-alt", "email": "okafor.alt@example.com"}
@@ -471,88 +472,60 @@ class BridgeSourcePins(unittest.TestCase):
         self.assertIn("fork's upstream parent", src)
 
     def test_pins_ide_wiring(self):
+        """QML IDE: git_ops.GitMixin drives git_bridge."""
         src = _src(IDE_SRC)
         self.assertIn("import git_bridge", src)
-        self.assertIn("def _git_actions_block(self, parent, repo):", src)
-        self.assertIn('"FRIDAY GITHUB"', src)
-        self.assertIn("self.app._git_actions_block(f, repo=True)", src)
-        self.assertIn("self.app._git_actions_block(f, repo=False)", src)
-        self.assertIn("def _ask_github_author(", src)
-        self.assertIn("def _build_author_picker(", src)
-        self.assertIn('self._dialog("Choose GitHub Author", 470, height)',
-                      src)
-        self.assertIn("def github_commit_push_dialog(self):", src)
-        self.assertIn("def github_push(self):", src)
-        self.assertIn("def github_pull(self):", src)
-        self.assertIn("def github_publish_dialog(self):", src)
-        self.assertIn("def github_pr_dialog(self):", src)
-        self.assertIn("def _pick_repo_author(", src)
-        self.assertIn('"Open Pull Request..."', src)
-        self.assertIn("fork -> upstream", src)
-        self.assertIn('"Commit & Push..."', src)
-        self.assertIn('"Publish to GitHub..."', src)
+        self.assertIn("def _ask_author(self, heading, authors, then, suggested=None):", src)
+        self.assertIn('title="Choose GitHub Author"', src)
+        for fn in ("github_commit_push_dialog", "github_commit_dialog", "github_push",
+                   "github_pull", "github_publish_dialog", "github_pr_dialog",
+                   "clone_repository_dialog"):
+            self.assertIn("def %s(self" % fn, src)
+        self.assertIn('"fork -> upstream"', src)
         self.assertIn("Profile > GitHub authors", src)
-        self.assertIn('site: github.com', src)
-        # both panels referenced by the actions block hint
         self.assertIn("Web passwords", src)
 
-    def test_pins_quiet_skin_bridge(self):
-        """The quiet redesign swaps the sidebar builders wholesale -- the
-        FRIDAY GITHUB block must exist THERE too (that's the skin the app
-        actually shows)."""
-        src = _src(os.path.join(ROOT, "ide", "quiet", "panels.py"))
-        self.assertIn(
-            "def _quiet_friday_github(self,app,core,frame,repo):", src)
-        self.assertIn("text='FRIDAY GITHUB'", src)
-        self.assertIn(
-            "self._quiet_friday_github(app,core,frame,repo=True)", src)
-        self.assertIn(
-            "self._quiet_friday_github(app,core,frame,repo=False)", src)
-        self.assertIn("app.github_commit_push_dialog", src)
-        self.assertIn("app.github_commit_dialog", src)
-        self.assertIn("app.github_push", src)
-        self.assertIn("app.github_pull", src)
-        self.assertIn("app.github_publish_dialog", src)
-        self.assertIn("app.clone_repository_dialog", src)
-        self.assertIn("'Commit & Push'+chr(8230)", src)
-        # F46: own-account/fork clones auto-commit as that author
-        self.assertIn("automatically (this clone is yours -- no asking)",
-                      src)
-        self.assertIn("'Open Pull Request'+chr(8230)", src)
-        self.assertIn("app.github_pr_dialog", src)
-        self.assertIn("Settings > Profile > Web passwords", src)
+    def test_pins_qml_git_view(self):
+        """The FRIDAY GITHUB block lives in the view the app actually
+        shows, with both the repo and the no-repo action sets."""
+        qml = _src(GIT_QML)
+        self.assertIn('text: "FRIDAY GITHUB"', qml)
+        for label, call in (("Commit & Push\u2026", "github_commit_push_dialog"),
+                            ("Commit\u2026", "github_commit_dialog"),
+                            ("Push", "github_push"), ("Pull", "github_pull"),
+                            ("Open Pull Request\u2026", "github_pr_dialog"),
+                            ("Publish to GitHub\u2026", "github_publish_dialog"),
+                            ("Clone Repository\u2026", "clone_repository_dialog")):
+            self.assertIn('text: "%s"' % label, qml)
+            self.assertIn('ide.call("%s"' % call, qml)
+        self.assertIn("visible: st.gitRepo", qml)
+        self.assertIn("visible: !st.gitRepo", qml)
+        self.assertIn("GitHub authors", qml)
 
     def test_token_never_enters_the_visible_terminal_command(self):
         src = _src(IDE_SRC)
         for line in src.splitlines():
-            if "run_terminal_command(" in line:
+            if "run_terminal_command(" in line or "terminal_note(" in line:
                 self.assertNotIn("token", line.lower(),
                                  "a token may never ride the visible "
                                  "terminal: " + line.strip())
         # the bridge auth is explicitly env-scoped (pinned literals)
-        self.assertIn("[clone] github.com URL -- authenticating with ",
-                      src)
-        self.assertIn("your stored token (never shown)", src)
+        self.assertIn("[clone] github.com URL -- authenticating with your stored token", src)
+        self.assertIn("(never shown)", src)
 
     def test_pins_clone_ux_f43(self):
-        """F43 regression pins: the native folder picker must never stack
-        behind the frameless/topmost clone dialog (the 'clicked Clone and
-        nothing happened' bug)."""
+        """F43/F44 intent in the QML IDE: the folder picker is a
+        window-transient dialog (cannot stack behind a topmost window);
+        a missing git and a cancelled pick both explain themselves."""
         src = _src(IDE_SRC)
-        self.assertIn('top.attributes("-topmost", False)', src)
-        self.assertIn('parent=top, title="Choose where to clone into"',
-                      src)
-        self.assertIn("top.lift()", src)
-        self.assertIn('"Choose where to clone into..."', src)
+        self.assertIn('title="Choose where to clone into"', src)
+        self.assertIn('self._ask("openFolder", got_dest,', src)
         self.assertIn("Git isn't installed on this PC", src)
         self.assertIn("If that repo is PRIVATE", src)
-        # F44: the picker can never die silently -- parented call,
-        # unparented retry, and any crash narrated into dialog+terminal
-        self.assertIn("Folder picker error:", src)
-        self.assertIn("traceback.format_exc()", src)
-        clone_seg = src.split("def do_clone():")[1].split(
-            'clone_btn.configure(state="disabled"', 1)[0]
-        self.assertEqual(clone_seg.count("filedialog.askdirectory("), 2)
+        self.assertIn("Pick a folder to clone into", src)
+        dialogs = _src(os.path.join(ROOT, "ide", "friday_ide", "qml", "Dialogs.qml"))
+        self.assertIn("FolderDialog {", dialogs)
+        self.assertIn("onRejected: ide.dialogResult(kind, null)", dialogs)
 
     def test_pins_f45_auth_resilience(self):
         src = _src(os.path.join(ROOT, "git_bridge.py"))
@@ -562,8 +535,6 @@ class BridgeSourcePins(unittest.TestCase):
         self.assertIn('retry["retried_anonymous"] = True', src)
         self.assertIn("cloned anonymously instead.", src)
         ide = _src(IDE_SRC)
-        self.assertIn("bridge.note_bad_token(", ide)
-        # all three push paths covered
         self.assertGreaterEqual(ide.count("bridge.note_bad_token("), 3)
         self.assertIn('res.get("retried_anonymous")', ide)
         self.assertIn("succeeded WITHOUT the rejected", ide)
@@ -571,9 +542,8 @@ class BridgeSourcePins(unittest.TestCase):
         self.assertIn("def resolve_token(", src)
         self.assertIn("def _authors_full(", src)
         self.assertGreaterEqual(ide.count("bridge.resolve_token("), 3)
-        self.assertIn("set it on the author's row in", ide)
-        self.assertIn("self._git_token_or_warn(bridge, remote, author)",
-                      ide)
+        self.assertIn("author's row in Settings > Profile > GitHub authors", ide)
+        self.assertIn("self._git_token_or_warn(bridge, remote, author)", ide)
 
 
 class _FlexHandler(http.server.BaseHTTPRequestHandler):
@@ -685,158 +655,83 @@ class BridgePullRequests(unittest.TestCase):
         self.assertIn("token", res["error"])
 
 
+def _qml_ide(prefix):
+    """A real QML IDE on the main thread (Xvfb/offscreen)."""
+    os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
+    sys.path.insert(0, os.path.join(ROOT, "ide"))
+    import friday_theme
+    friday_theme.set_path(os.path.join(tempfile.mkdtemp(), "theme.json"))
+    import ide as V
+    app = V.IDEApp(tempfile.mkdtemp(prefix=prefix), show_chat=False)
+    app.process_events()
+    return app
+
+
 class AutoAuthorRule(unittest.TestCase):
     """F46: own-account/fork clones commit as the clone owner with NO
     picker (that's the whole 'like VSCode instead of asking' ask)."""
 
-    def setUp(self):
-        import tkinter as _tk
-        try:
-            probe = _tk.Tk()
-            probe.destroy()
-        except _tk.TclError:
-            self.skipTest("no display")
-
     def test_owned_clone_never_asks_and_foreign_clone_does(self):
-        import tkinter as tk  # noqa: F401
-        sys.path.insert(0, os.path.join(ROOT, "ide"))
-        from ide import IDEApp  # noqa: E402
-
-        app = IDEApp(tempfile.mkdtemp(prefix="f46_"), show_chat=False)
+        app = _qml_ide("f46_")
         try:
-            app.update()
-            calls = []
-
-            def explode_picker(*_args, **_kwargs):
-                calls.append(_args)
-                return AUTHOR_B   # stands in for a modal pick
-
-            app._ask_github_author = explode_picker
+            asked, got = [], []
+            app._ask = lambda kind, cb=None, **kw: asked.append((kind, cb, kw))
             # clone owner matched -> NO picker, straight-through author
-            got = app._pick_repo_author("Commit as which author?",
-                                        [AUTHOR_A, AUTHOR_B], AUTHOR_A)
-            self.assertEqual(got, AUTHOR_A)
-            self.assertEqual(calls, [], "the picker must NOT open for an "
+            app._ask_author("Commit as which author?", [AUTHOR_A, AUTHOR_B],
+                            got.append, AUTHOR_A)
+            self.assertEqual(got, [AUTHOR_A])
+            self.assertEqual(asked, [], "the picker must NOT open for an "
                                         "own-account clone")
             # no owner match -> picker opens (his choice across accounts)
-            got = app._pick_repo_author("Commit as which author?",
-                                        [AUTHOR_A, AUTHOR_B], None)
-            self.assertEqual(got, AUTHOR_B)
-            self.assertEqual(len(calls), 1)
+            app._ask_author("Commit as which author?", [AUTHOR_A, AUTHOR_B],
+                            got.append, None)
+            self.assertEqual(len(asked), 1)
+            kind, cb, kw = asked[0]
+            self.assertEqual(kind, "choice")
+            self.assertEqual(kw["title"], "Choose GitHub Author")
+            self.assertEqual(len(kw["options"]), 2)
+            self.assertEqual(kw["selected"], -1, "no pre-pick across accounts")
+            cb(1)                                   # the user picks B
+            self.assertEqual(got, [AUTHOR_A, AUTHOR_B])
         finally:
-            try:
-                app.destroy()
-            except Exception:  # noqa: BLE001
-                pass
+            app.destroy()
 
 
 class CloneDialogRuntime(unittest.TestCase):
-    """Drive the REAL clone dialog offscreen: clicking 'Clone' must drop
-    the dialog's topmost and parent the native picker to it, and a
-    cancelled pick must say so in the dialog (never a dead click)."""
+    """Drive the REAL clone flow: URL prompt -> window-transient folder
+    picker; a cancelled pick must say so (never a dead click)."""
 
     def setUp(self):
         if not git_bridge.git_available():
             self.skipTest("git not installed")
-        import tkinter as _tk
-        try:
-            probe = _tk.Tk()
-            probe.destroy()
-        except _tk.TclError:
-            self.skipTest("no display")
 
-    def test_clone_click_drops_topmost_and_parents_the_picker(self):
-        import tkinter as tk
-        from tkinter import filedialog as fd
-        sys.path.insert(0, os.path.join(ROOT, "ide"))
-        from ide import IDEApp  # noqa: E402
-
-        ws = tempfile.mkdtemp(prefix="f43_clone_")
-        app = IDEApp(ws, show_chat=False)
+    def test_clone_cancelled_pick_explains_itself(self):
+        app = _qml_ide("f43_clone_")
         try:
-            app.update()
+            asked = []
+            real_ask = app._ask
+
+            def spy(kind, cb=None, **kw):
+                asked.append((kind, cb, kw))
+            app._ask = spy
             app.clone_repository_dialog()
-            app.update()
-            dialog = None
-            for win in app.winfo_children():
-                if isinstance(win, tk.Toplevel) and \
-                        win.title() == "Clone Repository":
-                    dialog = win
-                    break
-            self.assertIsNotNone(dialog, "clone dialog did not open")
-
-            captured = {}
-            real_ask = fd.askdirectory
-
-            def spy(**kwargs):
-                captured.update(kwargs)
-                parent = kwargs.get("parent")
-                captured["topmost_at_call"] = (
-                    parent.attributes("-topmost") if parent else None)
-                return ""   # user cancelled the folder pick
-
-            # the URL entry must be filled or do_clone exits at its guard
-            def fill(widget):
-                for child in widget.winfo_children():
-                    if isinstance(child, tk.Entry):
-                        child.delete(0, "end")
-                        child.insert(0, "https://github.com/octocat/"
-                                        "Hello-World.git")
-                        return True
-                    if fill(child):
-                        return True
-                return False
-            self.assertTrue(fill(dialog), "URL entry not found")
-
-            fd.askdirectory = spy
-            try:
-                clone_btn = None
-
-                def walk(widget):
-                    nonlocal clone_btn
-                    for child in widget.winfo_children():
-                        try:
-                            if child.cget("text") == "Clone":
-                                clone_btn = child
-                                return
-                        except Exception:  # noqa: BLE001
-                            pass
-                        walk(child)
-                walk(dialog)
-                self.assertIsNotNone(clone_btn, "Clone button not found")
-                if hasattr(clone_btn, "invoke"):
-                    clone_btn.invoke()      # quiet-skin CTk button
-                else:
-                    clone_btn.event_generate("<Button-1>", x=3, y=3)
-                app.update()
-            finally:
-                fd.askdirectory = real_ask
-
-            self.assertIs(captured.get("parent"), dialog,
-                          "native picker must be parented to the dialog")
-            self.assertIn(captured.get("topmost_at_call"), ("0", 0, False),
-                          "dialog must drop -topmost before the picker")
-
-            texts = []
-
-            def collect(widget):
-                for child in widget.winfo_children():
-                    try:
-                        texts.append(child.cget("text"))
-                    except Exception:  # noqa: BLE001
-                        pass
-                    collect(child)
-            collect(dialog)
-            self.assertTrue(
-                any("Pick a folder to clone into" in str(t)
-                    for t in texts),
-                "a cancelled pick must explain itself, not go silent")
-            dialog.destroy()
+            self.assertEqual(asked[0][0], "prompt")
+            self.assertEqual(asked[0][2]["title"], "Clone Repository")
+            asked[0][1]("https://github.com/octocat/Hello-World.git")
+            self.assertEqual(asked[1][0], "openFolder")
+            self.assertEqual(asked[1][2]["title"], "Choose where to clone into")
+            asked[1][1](None)                        # user cancelled the pick
+            app.process_events()
+            self.assertIn("Pick a folder to clone into", app._st["toast"])
+            self.assertEqual(app._st.get("gitBusy", ""), "", "no clone may start")
+            # the real picker is the QML FolderDialog, opened through the
+            # window's Dialogs component (transient to the IDE window)
+            app._ask = real_ask
+            app._ask("openFolder", None, folder=os.path.expanduser("~"),
+                     title="Choose where to clone into")
+            app.process_events()
         finally:
-            try:
-                app.destroy()
-            except Exception:  # noqa: BLE001
-                pass
+            app.destroy()
 
 
 if __name__ == "__main__":

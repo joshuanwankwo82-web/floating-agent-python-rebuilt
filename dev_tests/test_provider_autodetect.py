@@ -266,7 +266,7 @@ try:
     check("fetch: ok path returns the provider's REAL ids (deduped-cap)",
           r["ok"] and set(r["ids"]) == {"m-a", "m-b"})
     check("fetch: openai headers + correct URL used",
-          calls[0][0].endswith("/models")
+          calls[0][0].split("?")[0].endswith("/models")   # OpenRouter adds ?output_modalities=all
           and calls[0][1].get("Authorization") == "Bearer sk-x")
 
     calls.clear()

@@ -30,10 +30,10 @@ Covers:
   F. agent_overlay._looks_like_connectivity_error() -- direct exception
      types, a wrapped __cause__/__context__ chain, and the text-marker
      fallback; never a false positive on an ordinary error.
-  G. The three providers' outer except-alls (_try_gemini/_try_groq/
-     _try_mistral) and Groq's explicit APIConnectionError/APITimeoutError
-     branch all converge on the one CONNECTIVITY_ERROR_TAG-prefixed
-     message shape.
+  G. The harness's one HTTP path (harness/adapters.py) turns every raw
+     connectivity failure, for every model, into the one
+     CONNECTIVITY_ERROR_TAG-prefixed message shape, and always sends an
+     explicit timeout.
   H. AIWorker.run()'s error-combining logic collapses 2-3 all-
      connectivity failures into one clean message, but still
      concatenates normally when only some of them are connectivity-
@@ -77,6 +77,8 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 import agent_overlay as ov  # noqa: E402
 import agent_tools as at  # noqa: E402
 import app_panels as ap  # noqa: E402
+import _native_test_apps  # noqa: E402  -- stand-in native apps (Chrome/Calculator panels were removed)
+_native_test_apps.install()
 import memory  # noqa: E402
 import ide as ide_mod  # noqa: E402
 
@@ -135,7 +137,8 @@ class FakeIdeHost:
 
 
 def pill_outline(pill):
-    return pill.canvas.itemcget(pill._pill_shape, "outline")
+    # pills are drawn in QML now; this is the colour they're told to show
+    return pill.outline_color()
 
 
 # -------------------------------------------------------------------------
@@ -243,7 +246,7 @@ def part_b_ideapp_set_panel_status():
 # -------------------------------------------------------------------------
 class _FakeLauncher:
     def launch(self, app_key, url=None, file_path=None, content=None):
-        raise AssertionError("notepad is Friday's own built-in panel -- "
+        raise AssertionError("scratchpad is Friday's own built-in panel -- "
                               "should never actually launch a process")
 
 
@@ -282,40 +285,40 @@ def part_c_app_panel_manager_set_status():
                               window_backend=_FakeWindowBackend(),
                               agent_host=_FakeAppHost())
     try:
-        mgr.open("notepad", content="hello world")
+        mgr.open("scratchpad", content="hello world")
         check("set_status() on a key with no record at all never raises",
               _safe_call(lambda: mgr.set_status("not-a-real-key", "waiting")))
 
-        mgr.set_status("notepad", "waiting")
-        check("status recorded even though notepad isn't minimized yet",
-              mgr._panels["notepad"].get("status") == "waiting")
+        mgr.set_status("scratchpad", "waiting")
+        check("status recorded even though scratchpad isn't minimized yet",
+              mgr._panels["scratchpad"].get("status") == "waiting")
 
-        mgr.minimize("notepad")
-        wait_for(lambda: mgr._panels["notepad"].get("pill") is not None)
-        pill = mgr._panels["notepad"]["pill"]
+        mgr.minimize("scratchpad")
+        wait_for(lambda: mgr._panels["scratchpad"].get("pill") is not None)
+        pill = mgr._panels["scratchpad"]["pill"]
         outline = mgr._bridge.call(lambda: pill_outline(pill))
         check("a freshly-built pill immediately reflects the status that "
               "was already set before minimizing",
               outline == ide_mod.C["warn"])
 
-        mgr.set_status("notepad", "error")
+        mgr.set_status("scratchpad", "error")
         outline2 = mgr._bridge.call(lambda: pill_outline(pill))
         check("set_status() recolors an already-shown pill live",
               outline2 == ide_mod.C["term_err"])
 
-        mgr.restore("notepad")
-        wait_for(lambda: mgr._panels["notepad"].get("pill") is None)
+        mgr.restore("scratchpad")
+        wait_for(lambda: mgr._panels["scratchpad"].get("pill") is None)
         check("status is still remembered after restoring",
-              mgr._panels["notepad"].get("status") == "error")
+              mgr._panels["scratchpad"].get("status") == "error")
 
-        mgr.minimize("notepad")
-        wait_for(lambda: mgr._panels["notepad"].get("pill") is not None)
-        pill2 = mgr._panels["notepad"]["pill"]
+        mgr.minimize("scratchpad")
+        wait_for(lambda: mgr._panels["scratchpad"].get("pill") is not None)
+        pill2 = mgr._panels["scratchpad"]["pill"]
         outline3 = mgr._bridge.call(lambda: pill_outline(pill2))
         check("re-minimizing shows the same status that survived the cycle",
               outline3 == ide_mod.C["term_err"])
     finally:
-        mgr.close("notepad")
+        mgr.close("scratchpad")
 
 
 def _safe_call(fn):
@@ -420,126 +423,83 @@ def part_f_looks_like_connectivity_error():
     # one of these within a bounded time, and this is what routes it to
     # the proper "no internet" message + auto-retry instead of a
     # generic, unhelpful "error: timed out").
-    import httpx
-    check("httpx.ConnectTimeout (a bare 'timed out' message, no marker "
-          "phrase) is still classified as connectivity, by type",
-          ov._looks_like_connectivity_error(httpx.ConnectTimeout("timed out")))
-    check("httpx.ReadTimeout is classified as connectivity too",
-          ov._looks_like_connectivity_error(httpx.ReadTimeout("timed out")))
-    check("httpx.ConnectError is classified as connectivity too",
-          ov._looks_like_connectivity_error(httpx.ConnectError("boom")))
-    wrapped3 = RuntimeError("wrapped by google-genai")
-    wrapped3.__cause__ = httpx.ReadTimeout("timed out")
-    check("an httpx timeout hiding in __cause__ (how an SDK would "
-          "actually surface it) is still found",
-          ov._looks_like_connectivity_error(wrapped3))
+    try:
+        import httpx
+    except ImportError:  # the provider SDKs that pulled it in are gone
+        httpx = None
+        print("SKIP - httpx not installed")
+    if httpx is not None:
+        check("httpx.ConnectTimeout (a bare 'timed out' message, no marker "
+              "phrase) is still classified as connectivity, by type",
+              ov._looks_like_connectivity_error(httpx.ConnectTimeout("timed out")))
+        check("httpx.ReadTimeout is classified as connectivity too",
+              ov._looks_like_connectivity_error(httpx.ReadTimeout("timed out")))
+        check("httpx.ConnectError is classified as connectivity too",
+              ov._looks_like_connectivity_error(httpx.ConnectError("boom")))
+        wrapped3 = RuntimeError("wrapped by google-genai")
+        wrapped3.__cause__ = httpx.ReadTimeout("timed out")
+        check("an httpx timeout hiding in __cause__ (how an SDK would "
+              "actually surface it) is still found",
+              ov._looks_like_connectivity_error(wrapped3))
 
 
 # -------------------------------------------------------------------------
-# Part G: the three providers converge on CONNECTIVITY_ERROR_TAG
+# Part G: every model converges on CONNECTIVITY_ERROR_TAG (harness)
 # -------------------------------------------------------------------------
 def part_g_provider_tagging():
-    print("\n--- Part G: provider-level connectivity tagging ---")
-    import socket as _socket
+    """Since Follow-up 33 every Settings model is called by the harness
+    (harness/adapters.py) -- one HTTP path, so one classification."""
+    print("\n--- Part G: provider-level connectivity tagging (harness) ---")
+    import requests
+    from harness import adapters as ha
 
-    worker = ov.AIWorker("hello", ide_scoped=False)
+    def _post_raising(exc):
+        with mock.patch.object(requests, "post", side_effect=exc):
+            try:
+                ha.post_json("https://api.example.com/x", {}, {}, (1, 1))
+            except ha.ProviderError as err:
+                return err
+        return None
 
-    with mock.patch("google.genai.Client",
-                    side_effect=_socket.gaierror("name resolution failed")):
-        ok, text, err = worker._try_gemini_with("fake-key")
-        check("_try_gemini()'s outer catch-all tags a raw connectivity "
-              "failure with CONNECTIVITY_ERROR_TAG",
-              ok is False and ov.CONNECTIVITY_ERROR_TAG in (err or "")
-              and "Gemini" in err)
+    for exc, what in ((requests.exceptions.ConnectionError("refused"), "ConnectionError"),
+                      (requests.exceptions.ConnectTimeout("timed out"), "ConnectTimeout"),
+                      (OSError("Network is unreachable"), "OSError")):
+        err = _post_raising(exc)
+        check(f"a raw {what} becomes a 'connectivity' ProviderError",
+              err is not None and err.kind == "connectivity")
+        check(f"...whose message carries CONNECTIVITY_ERROR_TAG and names the model ({what})",
+              err is not None and ov.CONNECTIVITY_ERROR_TAG in err.friendly("Gemini")
+              and "Gemini" in err.friendly("Gemini"))
+    err = _post_raising(requests.exceptions.ReadTimeout("read timed out"))
+    check("a READ timeout is reported as 'took too long', not as no-internet",
+          err is not None and err.kind == "timeout"
+          and ov.CONNECTIVITY_ERROR_TAG not in err.friendly("Groq"))
+    auth = ha.classify_http(401, "bad key")
+    check("an ordinary auth error is unaffected -- its own key message, not the "
+          "connectivity one", auth.kind == "auth"
+          and ov.CONNECTIVITY_ERROR_TAG not in auth.friendly("Mistral")
+          and "key" in auth.friendly("Mistral").lower())
 
-    with mock.patch("mistralai.client.Mistral",
-                    side_effect=ConnectionError("connection refused")):
-        ok, text, err = worker._try_mistral_with("fake-key")
-        check("_try_mistral()'s outer catch-all tags a raw connectivity "
-              "failure with CONNECTIVITY_ERROR_TAG",
-              ok is False and ov.CONNECTIVITY_ERROR_TAG in (err or "")
-              and "Mistral" in err)
-
-    with mock.patch("groq.Groq", side_effect=TimeoutError("timed out")):
-        ok, text, err = worker._try_groq_with("fake-key")
-        check("_try_groq()'s outer catch-all tags a raw connectivity "
-              "failure with CONNECTIVITY_ERROR_TAG",
-              ok is False and ov.CONNECTIVITY_ERROR_TAG in (err or "")
-              and "Groq" in err)
-
-    import groq
-    import httpx
-    exc = groq.APIConnectionError(request=httpx.Request("GET", "http://x"))
-    msg = ov.AIWorker._groq_friendly_message(exc)
-    check("Groq's own explicit APIConnectionError branch now uses the "
-          "shared CONNECTIVITY_ERROR_TAG too (converged with the other "
-          "two providers, not its own bespoke wording any more)",
-          ov.CONNECTIVITY_ERROR_TAG in msg)
-
-    class _FakeMistralConnErr(Exception):
-        status_code = None
-
-    msg2 = ov.AIWorker._mistral_friendly_message(
-        _FakeMistralConnErr("Failed to establish a new connection"))
-    check("Mistral's own friendly-message classifier also recognizes a "
-          "statusless connectivity failure via the shared helper",
-          ov.CONNECTIVITY_ERROR_TAG in msg2)
-
-    class _FakeMistralAuthErr(Exception):
-        status_code = 401
-
-    msg3 = ov.AIWorker._mistral_friendly_message(_FakeMistralAuthErr("bad key"))
-    check("an ordinary Mistral auth error is unaffected -- still its own "
-          "specific message, not the connectivity one",
-          ov.CONNECTIVITY_ERROR_TAG not in msg3 and "key" in msg3.lower())
-
-    # AI_REQUEST_TIMEOUT_SECONDS actually has to reach the real client
-    # constructors, not just exist as an unused constant -- confirmed by
-    # capturing the real kwargs each one is built with, rather than
-    # trusting a side_effect-only mock (which would pass even if the
-    # timeout kwarg were silently dropped or misspelled).
-    check("AI_REQUEST_TIMEOUT_SECONDS is a sane positive, finite number "
-          "of seconds (not left at the SDKs' own default of 'no timeout "
-          "at all')", 0 < ov.AI_REQUEST_TIMEOUT_SECONDS < 300)
-
-
+    check("the harness read timeout is a sane positive, finite number of seconds",
+          0 < ha.READ_TIMEOUT_S < 300 and 0 < ha.CONNECT_TIMEOUT_S <= ha.READ_TIMEOUT_S)
     captured = {}
 
-    def _fake_genai_client(**kwargs):
-        captured["gemini"] = kwargs
-        raise RuntimeError("stop here -- only checking how it was built")
+    def _fake_post(url, json=None, headers=None, timeout=None):
+        captured["timeout"] = timeout
+        raise requests.exceptions.ConnectionError("stop here")
 
-    with mock.patch("google.genai.Client", side_effect=_fake_genai_client):
-        worker._try_gemini_with("fake-key")
-    ho = captured.get("gemini", {}).get("http_options")
-    check("genai.Client() is built with an explicit http_options.timeout "
-          "(milliseconds) matching AI_REQUEST_TIMEOUT_SECONDS -- not left "
-          "at the SDK's own default of None (which means no timeout at "
-          "all, i.e. a stalled connection hangs forever)",
-          ho is not None and
-          getattr(ho, "timeout", None) == int(ov.AI_REQUEST_TIMEOUT_SECONDS * 1000))
-
-    def _fake_groq_client(**kwargs):
-        captured["groq"] = kwargs
-        raise RuntimeError("stop here -- only checking how it was built")
-
-    with mock.patch("groq.Groq", side_effect=_fake_groq_client):
-        worker._try_groq_with("fake-key")
-    check("groq.Groq() is built with an explicit timeout= matching "
-          "AI_REQUEST_TIMEOUT_SECONDS",
-          captured.get("groq", {}).get("timeout") == ov.AI_REQUEST_TIMEOUT_SECONDS)
-
-    def _fake_mistral_client(**kwargs):
-        captured["mistral"] = kwargs
-        raise RuntimeError("stop here -- only checking how it was built")
-
-    with mock.patch("mistralai.client.Mistral", side_effect=_fake_mistral_client):
-        worker._try_mistral_with("fake-key")
-    check("Mistral() is built with an explicit timeout_ms matching "
-          "AI_REQUEST_TIMEOUT_SECONDS",
-          captured.get("mistral", {}).get("timeout_ms") ==
-          int(ov.AI_REQUEST_TIMEOUT_SECONDS * 1000))
-
+    entry = {"id": "g", "name": "Gemini", "check_kind": "groq", "api_key": "k",
+             "model": "m"}
+    from harness import loop as hl
+    with mock.patch.object(requests, "post", _fake_post):
+        try:
+            ha.for_entry(entry).complete("sys", hl.History("hi"), [])
+        except ha.ProviderError:
+            pass
+    check("every model request is sent with an explicit (connect, read) timeout -- a "
+          "stalled connection can never hang forever",
+          isinstance(captured.get("timeout"), tuple)
+          and captured["timeout"][1] == ha.READ_TIMEOUT_S)
 
 
 def _fake_panel_plan():
@@ -553,18 +513,57 @@ def _fake_panel_plan():
     ]
 
 
+class _RawProviderError(Exception):
+    pass
+
+
+_SCRIPTED_FNS = {}
+
+
+def _scripted_for_entry(entry, *a, **k):
+    """harness.adapters.for_entry stand-in: each plan entry answers via the
+    zero-arg fn the test wired for it -> (ok, text, err). (False, None,
+    None) means 'not configured / no answer' (an empty error)."""
+    from harness import adapters as ha
+
+    fn = _SCRIPTED_FNS.get(entry["id"]) or (lambda: (False, None, None))
+
+    class _Err(ha.ProviderError):
+        def friendly(self, label):
+            return self.detail
+
+    class _Adapter(ha.BaseAdapter):
+        def complete(self, *args, **kwargs):
+            ok, text, err = fn()
+            if ok:
+                return ha.ModelReply(text=text)
+            raise _Err("connectivity" if err and ov.CONNECTIVITY_ERROR_TAG in err
+                       else "other", err or "")
+    return _Adapter(entry)
+
+
 def _wire_panel_plan(worker, try_fns):
-    """Gives worker a settings-panel plan and maps zero-arg try_fns
-    (keyed _try_gemini/_try_groq/_try_mistral, as the tests author
-    them) onto the kind-dispatched _try_X_with(key, model) methods the
-    run() loop actually calls. Also detaches the voice-extras tier so
-    these tests exercise ONLY the plan loop's error handling."""
+    """Gives worker a three-entry Settings plan and maps zero-arg try_fns
+    (keyed _try_gemini/_try_groq/_try_mistral, as the tests author them)
+    onto those entries. Every entry is called by the REAL harness loop
+    (failover, circuit-breaker gate/report, error collection) through
+    _scripted_for_entry -- only the HTTP is faked."""
     worker._settings_pool_plan = _fake_panel_plan
-    worker._try_voice_extras = lambda: (False, None, None)
+    worker._harness_plan = _fake_panel_plan
+    worker._system_prompt = lambda: "sys"
     for name, fn in try_fns.items():
         assert name in ("_try_gemini", "_try_groq", "_try_mistral"), name
-        setattr(worker, name + "_with",
-                (lambda fn=fn: (lambda key, model=None: fn()))())
+    worker._scripted_fns = {
+        "p-" + name[len("_try_"):]: fn for name, fn in try_fns.items()}
+    real_run = worker._run_harness
+
+    def _run_harness():
+        from harness import adapters as ha
+        _SCRIPTED_FNS.clear()
+        _SCRIPTED_FNS.update(worker._scripted_fns)
+        with mock.patch.object(ha, "for_entry", _scripted_for_entry):
+            return real_run()
+    worker._run_harness = _run_harness
 
 
 def _gate_patch():
@@ -645,11 +644,11 @@ def part_h_run_error_collapsing():
         _reset_circuit()
         calls = []
         w4 = _make_worker(None, None, None)
-        w4._try_gemini_with = lambda key, model=None: (
-            calls.append("Gemini") or
-            (False, None, "⏳ Gemini rate limit hit."))
-        w4._try_groq_with = lambda key, model=None: (
-            calls.append("Groq") or (True, "Groq answered", None))
+        _wire_panel_plan(w4, {
+            "_try_gemini": lambda: (calls.append("Gemini") or
+                                    (False, None, "⏳ Gemini rate limit hit.")),
+            "_try_groq": lambda: (calls.append("Groq") or (True, "Groq answered", None)),
+        })
         results4 = []
         w4.succeeded.connect(lambda text: results4.append(("ok", text)))
         w4.failed.connect(lambda error: results4.append(("fail", error)))
