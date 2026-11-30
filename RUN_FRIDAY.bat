@@ -15,8 +15,8 @@ if errorlevel 1 (
     exit /b 1
 )
 echo Installing/checking dependencies (one-time startup, ~1-2 min first run)...
-python -m pip install --quiet --upgrade pip
-python -m pip install --quiet "customtkinter>=5.2.2,<6" PySide6 pillow
+rem requirements.txt is the single source of truth for dependencies --
+rem don't maintain a second hardcoded list here.
 python -m pip install --quiet -r requirements.txt
 if errorlevel 1 (
     echo.
