@@ -303,7 +303,9 @@ stored in `key.bin` right next to the data — by design, not a prompted
 passphrase, since memory here is meant to be read only by the user and
 by Friday itself on this same machine, with no separate login step. This
 protects the data at rest (copy the folder elsewhere, or read it with
-some other program, and it's unreadable without `key.bin`). On top of
+some other program, and it's unreadable without `key.bin` -- see
+SECURITY.md for the honest threat model: this protects against casual
+snooping and plaintext backups, not malware running as your user). On top of
 that, the whole folder is locked down at the OS level the moment it's
 first touched (`chmod 700` on POSIX; best-effort `icacls` on Windows) so
 *other* user accounts/processes on a shared machine can't read or write

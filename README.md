@@ -17,13 +17,16 @@ its wake word ("Friday"), then transcribes whatever you say next
 locally on your own machine using `faster-whisper` — no typing required
 (though you can still type, see **Voice mode** below).
 
-**Think** — whatever you asked is answered by one of three LLM providers,
-tried in order until one works: **Google Gemini 3.8 Flash** (free tier via
-Google AI Studio) first, then **Groq** (Llama 3.3 70B — extremely fast
-inference, also free) as backup, then **Mistral AI** (Mistral Small, also
-free) as a third fallback. Each one only kicks in if every provider before
-it has no key configured, is out of quota, or errors out — you only need
-to set up one of the three, but having more means more automatic backup.
+**Think** — there are **no built-in model names and no .env keys**.
+You add your own models/keys in **Settings → Keys & Connect** (OpenRouter,
+Groq, Google Gemini, Mistral, Ollama, or any OpenAI-compatible endpoint —
+free tiers all work), and a model router (`model_router.py`) picks the
+best configured model per job: fast models for quick chat replies,
+the strongest for planning/reviewing/coding, with health (a model that
+just failed sinks for a few minutes), cost/speed balance and independence
+(a reviewer is never the model that did the work) all weighed in. If a
+model fails mid-task, the next best configured one takes over. One
+configured model is enough; more means better routing and real backup.
 
 **Act** — whichever provider answers can also reach for tools when a
 question actually needs them: **web search** (current info with sources),
@@ -31,10 +34,13 @@ question actually needs them: **web search** (current info with sources),
 **clock & calendar** (the current date/time, plus reading and creating
 events on your Google Calendar). See **Tools** below for setup.
 
-**Speak** — whatever text comes back is spoken aloud with your OS's
-default voice. It's deliberately audio-only — the reply text is never
-shown as a readable bubble on screen, only the outline/pulse animation
-(green on success, red on error) indicates Friday is replying.
+**Speak** — on the floating circle, the reply is spoken aloud with your
+OS's default voice (or Friday's local Kokoro/Piper voices); the circle
+itself stays compact — only the outline/pulse animation (green on
+success, red on error) indicates Friday is replying, and the full
+readable text lives in the **Chat panel** (say "bring up text chat")
+rather than a bubble over your other windows. In the Chat panel and the
+IDE, replies are of course shown as normal readable text.
 
 Its personality is editable, not hardcoded: `personality.md` in this
 folder defines how it talks, introduces itself, banters, and handles
@@ -323,7 +329,7 @@ without it; you'll just be typing instead of talking.
 | **Idle** | small plain white circle outline | quietly listening in the background for the wake word ("Friday") |
 | **Listening** | enlarges, outline turns **blue**, animated waveform | either (a) it heard the wake word and is speaking/awaiting your spoken command, or (b) the typed text box is open (click, or say "bring up text chat") |
 | **Loading** | shrinks back to idle size, the ring spins | the "think" stage is in flight (the best-fit model from Settings) |
-| **Responding** | enlarges again, outline turns **green** (or **red** on an error), animated equalizer | the reply is **spoken aloud** using your OS's default voice — never shown as readable text, audio only |
+| **Responding** | enlarges again, outline turns **green** (or **red** on an error), animated equalizer | the reply is **spoken aloud**; the circle shows no text bubble — the readable reply is in the Chat panel / text box, and the IDE shows its own text |
 
 **Voice is the default way in.** Just say the wake word ("Friday")
 from anywhere — no clicking needed. See **Voice mode** below for the full
@@ -557,7 +563,7 @@ here:** this does not, and cannot, stop you (or Friday's own process)
 from deleting the `~/.friday` folder yourself — no ordinary file
 permission can fully prevent an owner from deleting their own files — and
 if `key.bin` is ever lost, everything else in the folder becomes
-permanently unreadable, since it isn't backed up anywhere. A `README.txt`
+permanently unrecoverable, since it isn't backed up anywhere. A `README.txt`
 is left at the top of the folder (and in a couple of subfolders) spelling
 this out in case you ever open it directly. (If you have an older
 `~/.friday/memory.db` SQLite file from before this change, note that it
@@ -917,11 +923,12 @@ Friday takes it all down together; there is no separate IDE process to orphan.
 - **Speaks replies aloud** — uses `pyttsx3`, which drives your OS's
   built-in text-to-speech (SAPI5's default voice on Windows). Fully
   offline, no API, no extra cost. Runs on its own background thread too,
-  so it doesn't block the UI. The reply is audio-only by design — it's
-  never shown as readable text on screen — so if TTS isn't available for
-  any reason, the outline/pulse animation still plays (sized by a rough
+  so it doesn't block the UI. On the circle the reply is voice-first by
+  design — the circle shows no text bubble; the readable text is in the
+  Chat panel / the typed text box. If TTS isn't available for any
+  reason, the outline/pulse animation still plays (sized by a rough
   reading-time estimate instead, see `MIN_RESPONSE_MS`/`MAX_RESPONSE_MS`
-  below) but there is no spoken or written reply to actually read.
+  below) and the full reply remains readable in the Chat panel.
 - **Returns to background wake-word listening after a reply** — as soon
   as the spoken reply finishes (or the safety-net timer fires, if speech
   failed/was disabled), the app goes back to Idle — quietly listening for
