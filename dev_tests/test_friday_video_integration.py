@@ -9,7 +9,6 @@ network, OS launcher, provider, or external process is needed.
 from pathlib import Path
 import sys
 import tempfile
-import time
 import tkinter as tk
 import unittest
 

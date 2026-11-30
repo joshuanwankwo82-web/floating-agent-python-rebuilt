@@ -30,7 +30,6 @@ dev_tests/test_app_panels.py and test_settings_panel.py's Part C.
 import os
 import sys
 import tempfile
-import shutil
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 

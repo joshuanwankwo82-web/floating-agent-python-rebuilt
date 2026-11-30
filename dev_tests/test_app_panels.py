@@ -22,9 +22,7 @@ wrapper tools, with a real (Xvfb) IDE for the merge-with-the-IDE checks
 — same DISPLAY=:99 requirement as dev_tests/test_agent_tools_ide.py.
 """
 import os
-import shutil
 import sys
-import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))

@@ -15,7 +15,6 @@ needed (video frames are tested only when ffmpeg is available).
 from pathlib import Path
 import base64
 import gzip
-import io
 import json
 import math
 import os

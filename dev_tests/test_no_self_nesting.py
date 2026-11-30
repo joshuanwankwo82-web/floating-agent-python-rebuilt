@@ -3,13 +3,11 @@
 Run with: DISPLAY=:99 python3 dev_tests/test_no_self_nesting.py
 """
 import os, sys, tempfile, types, unittest
-from unittest import mock
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, _ROOT)
 sys.path.insert(0, os.path.join(_ROOT, "ide"))
 
-import agent_tools as at
 import memory
 
 

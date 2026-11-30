@@ -7,7 +7,6 @@ real native widgets are used; this tests the wrong-default-root failure.
 from pathlib import Path
 import sys
 import tempfile
-import time
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))

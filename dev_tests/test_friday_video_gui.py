@@ -7,7 +7,6 @@ deterministic renderer. No provider or network service is invoked.
 from pathlib import Path
 from PIL import Image
 from threading import Event
-from types import SimpleNamespace
 import sys
 import tempfile
 import time
@@ -22,7 +21,7 @@ import memory
 from conversation_panels import VideoGenPanel
 from friday_video.model import VideoRequest
 from friday_video.storage import EncryptedVideoStore
-from friday_video.view import C, QuietVideoView
+from friday_video.view import C
 
 
 class VideoGuiTests(unittest.TestCase):

@@ -37,7 +37,7 @@ import qt_panel_bridge  # noqa: E402
 import friday_chat  # noqa: E402
 import friday_chat.live as live  # noqa: E402
 from friday_chat.backend import ChatBackend, reply_html, _hard_breaks  # noqa: E402
-from friday_chat.model import Conversation, Message, ReplyError  # noqa: E402
+from friday_chat.model import ReplyError  # noqa: E402
 from friday_chat.storage import EncryptedChatStore  # noqa: E402
 
 

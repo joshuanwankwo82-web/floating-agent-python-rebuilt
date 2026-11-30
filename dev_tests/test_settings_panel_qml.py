@@ -392,7 +392,6 @@ class WindowTests(unittest.TestCase):
 
     def test_clicking_a_tab_filters_the_list_and_slides_the_highlight(self):
         from PySide6.QtCore import QPointF
-        from PySide6.QtQuick import QQuickItem
         from PySide6.QtTest import QTest
         data = settings_store._default_data()              # 5 built-in entries
         settings_store.add_model(data, "Image Generation", "Pix", "m-i", "")

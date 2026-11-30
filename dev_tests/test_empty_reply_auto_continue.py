@@ -20,7 +20,6 @@ from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import QThread, Signal
 
 import agent_overlay as ov
-import agent_tools as at
 import memory
 
 

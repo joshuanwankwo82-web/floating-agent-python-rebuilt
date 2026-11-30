@@ -16,8 +16,8 @@ sys.path.insert(0, str(ROOT))
 os.environ.setdefault("FRIDAY_MEMORY_PATH", tempfile.mkdtemp(prefix="friday-chat-actions-"))
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
-from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer, qInstallMessageHandler  # noqa: E402
-from PySide6.QtGui import QColor, QGuiApplication, QImage  # noqa: E402
+from PySide6.QtCore import QEventLoop, Qt, QTimer, qInstallMessageHandler  # noqa: E402
+from PySide6.QtGui import QGuiApplication  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
@@ -29,7 +29,7 @@ import friday_chat  # noqa: E402
 from friday_chat import imagegen as G  # noqa: E402
 from friday_chat.backend import ChatBackend  # noqa: E402
 from friday_image.model import AppSettings, ImageProject  # noqa: E402
-from friday_image.renderer import RenderCancelled, RenderedImage  # noqa: E402
+from friday_image.renderer import RenderCancelled  # noqa: E402
 
 OUT = Path(tempfile.mkdtemp(prefix="chat-actions-"))
 

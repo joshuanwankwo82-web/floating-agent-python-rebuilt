@@ -168,7 +168,6 @@ def part_a_snapshot():
 
 def part_b_wiring():
     print("\n--- Part B: AIWorker wiring ---")
-    import importlib
     os.environ.pop("GEMINI_API_KEY", None)
     os.environ.pop("MISTRAL_API_KEY", None)
 

@@ -22,7 +22,7 @@ from friday_image.model import ImageRequest
 from friday_image.renderer import RenderCancelled
 from friday_image.storage import EncryptedImageStore
 from friday_image.icons import PanelImage
-from friday_image.view import C, QuietImageView
+from friday_image.view import C
 
 
 class FakeSuccessBackend:
