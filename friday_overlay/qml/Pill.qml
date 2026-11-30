@@ -19,10 +19,14 @@ Item {
     readonly property int pillW: stack.pillW
     readonly property int pillH: stack.pillH
     readonly property int step: stack.step
+    // display-responsive scale (1.0 on large screens, ~0.72 on small
+    // laptops) -- every fixed size below derives from it so the pill
+    // hugs the screen corner instead of overlaying a maximized window
+    readonly property real sf: stack.scaleF
     readonly property int dragFollowDuration: 110 + slot * 65
 
     width: stack.width
-    height: lineLen + pillH + 4
+    height: lineLen + pillH + Math.round(4 * sf)
     property real dragX: 0
     property real dragY: 0
     property real slotY: slot * step
@@ -126,12 +130,16 @@ Item {
             // status dot, with a soft pulse while the panel is busy
             Item {
                 id: dotBox
-                x: pill.arrowLeft ? 9 + chevron.width + 6 : 9
+                readonly property int pad: Math.round(9 * sf)
+                readonly property int gap: Math.round(6 * sf)
+                readonly property int d: Math.max(4, Math.round(6 * sf))
+                x: pill.arrowLeft ? pad + chevron.width + gap : pad
                 anchors.verticalCenter: parent.verticalCenter
-                width: 6; height: 6
+                width: d; height: d
                 Rectangle {
                     anchors.centerIn: parent
-                    width: 6 + dotPulse.grow * 8; height: width; radius: width / 2
+                    width: parent.parent.d + dotPulse.grow * Math.round(8 * sf)
+                    height: width; radius: width / 2
                     color: pill.statusColor
                     opacity: pill.busy ? 0.45 * (1 - dotPulse.grow) : 0
                     Item {
@@ -146,7 +154,7 @@ Item {
                     }
                 }
                 Rectangle {
-                    anchors.fill: parent; radius: 3
+                    anchors.fill: parent; radius: width / 2
                     color: pill.statusColor
                     Behavior on color { ColorAnimation { duration: 260 } }
                 }
@@ -154,13 +162,14 @@ Item {
 
             Text {
                 id: name
-                x: dotBox.x + dotBox.width + 7
-                width: (pill.arrowLeft ? parent.width - 9 : chevron.x - 4) - x
+                x: dotBox.x + dotBox.width + Math.round(7 * sf)
+                width: (pill.arrowLeft ? parent.width - Math.round(9 * sf)
+                                       : chevron.x - Math.round(4 * sf)) - x
                 anchors.verticalCenter: parent.verticalCenter
                 text: pill.label
                 color: pillTheme.text
                 Behavior on color { ColorAnimation { duration: 200 } }
-                font.pixelSize: 11
+                font.pixelSize: Math.max(9, Math.round(11 * sf))
                 font.weight: Font.DemiBold
                 font.family: Qt.platform.os === "windows" ? "Segoe UI" : font.family
                 elide: Text.ElideRight
@@ -170,11 +179,12 @@ Item {
                 id: chevron
                 // nudges outward, the way it points, while hovered
                 readonly property int nudge: mouse.containsMouse ? 2 : 0
-                x: pill.arrowLeft ? 9 - nudge : parent.width - width - 9 + nudge
+                x: pill.arrowLeft ? Math.round(9 * sf) - nudge
+                                  : parent.width - width - Math.round(9 * sf) + nudge
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.verticalCenterOffset: -1
                 text: pill.arrowLeft ? "\u2039" : "\u203a"
-                font.pixelSize: 15
+                font.pixelSize: Math.max(11, Math.round(15 * sf))
                 font.weight: Font.Bold
                 color: mouse.containsMouse ? pillTheme.chevron_hover : pillTheme.chevron
                 Behavior on x { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }

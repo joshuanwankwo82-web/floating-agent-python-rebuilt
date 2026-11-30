@@ -35,6 +35,48 @@ PILL_W = 112
 PILL_H = 26
 STACK_GAP = 6
 STACK_STEP = LINE_LEN + PILL_H + STACK_GAP
+SCALE_F = 1.0          # display-responsive scale (see apply_display_metrics)
+
+
+def apply_display_metrics(available_w=None, available_h=None):
+    """Scale the pill kit to the display it sits on.
+
+    On a small laptop screen a full-size pill (112x26) plus its connector
+    sprawls deep into a maximized window's client area; scaled to the
+    screen it hugs the corner instead. The scale is derived from the
+    SMALLER of the screen's available width/height (already in
+    device-independent pixels, so Windows display scaling is accounted
+    for automatically): full size from ~1150 px min-dimension, down to a
+    0.72 floor that stays legible (pill >= 80x18, font >= 9 px).
+
+    Call once on the GUI thread BEFORE the QML engine loads -- install()
+    does this automatically -- because QML reads the sizes as constant
+    properties. Safe to call again with explicit numbers (tests);
+    returns the scale actually applied.
+    """
+    global SCALE_F, LINE_LEN, PILL_W, PILL_H, STACK_GAP, STACK_STEP
+    if available_w is None or available_h is None:
+        try:
+            from PySide6.QtGui import QGuiApplication
+            area = QGuiApplication.primaryScreen().availableGeometry()
+            available_w, available_h = area.width(), area.height()
+        except Exception:  # noqa: BLE001 -- no screen yet: keep full size
+            return SCALE_F
+    small = min(int(available_w), int(available_h))
+    s = max(0.72, min(1.0, small / 1150.0))
+    SCALE_F = s
+    LINE_LEN = max(8, round(12 * s))
+    PILL_W = max(80, round(112 * s))
+    PILL_H = max(18, round(26 * s))
+    STACK_GAP = max(4, round(6 * s))
+    STACK_STEP = LINE_LEN + PILL_H + STACK_GAP
+    # keep the handle's class copies in sync (some owners read those)
+    MinimizedPill.LINE_LEN = LINE_LEN
+    MinimizedPill.PILL_W = PILL_W
+    MinimizedPill.PILL_H = PILL_H
+    MinimizedPill.STACK_GAP = STACK_GAP
+    MinimizedPill.STACK_STEP = STACK_STEP
+    return s
 HOVER_SPEAK_DELAY_MS = 220   # don't speak on a quick pass-through
 
 STATUSES = ("normal", "waiting", "working", "done", "error")
@@ -320,6 +362,10 @@ def install(circle_widget):
     if _controller is not None:
         _controller.set_circle(circle_widget)
         return _controller
+    # scale the pill kit to this display BEFORE the QML engine loads --
+    # the sizes cross into QML as constant properties (see
+    # apply_display_metrics)
+    apply_display_metrics()
     ctrl = _make_controller(circle_widget)
     _controller = ctrl
     # tear the stack down before Python starts freeing things at exit, so
@@ -696,6 +742,7 @@ def _make_controller(circle_widget):
         pillW = Property(int, lambda self: PILL_W, constant=True)
         pillH = Property(int, lambda self: PILL_H, constant=True)
         step = Property(int, lambda self: STACK_STEP, constant=True)
+        scaleF = Property(float, lambda self: SCALE_F, constant=True)
 
         # -- for tests --------------------------------------------------------
         def rows(self):

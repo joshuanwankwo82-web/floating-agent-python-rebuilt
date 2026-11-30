@@ -16,10 +16,11 @@ Window {
     readonly property int pillW: pills.pillW
     readonly property int pillH: pills.pillH
     readonly property int step: pills.step
+    readonly property real scaleF: pills.scaleF
 
-    width: pillW + 14
+    width: pillW + Math.round(14 * scaleF)
     // grow at once; shrink only after a pill has finished folding away
-    readonly property int wanted: Math.max(1, pills.slotCount) * step + 6
+    readonly property int wanted: Math.max(1, pills.slotCount) * step + Math.round(6 * scaleF)
     property int shownHeight: wanted
     height: shownHeight
     onWantedChanged: {
@@ -76,10 +77,11 @@ Window {
         property var labels: []
         property var colors: []
         property bool hovered: peekHover.hovered
-        readonly property int rowH: 28
-        readonly property int connector: 7
-        width: Math.max(116, Math.min(165, longest() * 7 + 42)) + connector
-        height: rowH * Math.min(2, labels.length) + 6
+        readonly property real sf: stack.scaleF
+        readonly property int rowH: Math.max(20, Math.round(28 * sf))
+        readonly property int connector: Math.max(5, Math.round(7 * sf))
+        width: Math.round(Math.max(116, Math.min(165, longest() * 7 + 42)) * sf) + connector
+        height: rowH * Math.min(2, labels.length) + Math.round(6 * sf)
         function longest() {
             var n = 0
             for (var i = 0; i < Math.min(2, labels.length); ++i) n = Math.max(n, labels[i].length)
