@@ -22,11 +22,13 @@ skills/
 
 ## File rules
 
-- Plain Markdown, `.md` only. **Numbered filenames run in order**:
-  `00-overview.md`, `10-structure.md`, `20-naming.md`, …
-- Keep each file short and imperative — Friday reads the whole
-  structure's skill at every Act step of the matching phase, so every
-  character is budget.
+- Plain Markdown, `.md` only. **One file per structure is the
+  pattern** (e.g. `frontend/00-frontend-dev-skill.md`); if you do
+  split one, numbered filenames run in order: `00-overview.md`,
+  `10-structure.md`, …
+- The whole structure's skill is injected at every Act step of the
+  matching phase, up to **20,000 characters** — anything beyond the
+  cap is cut. Keep the file within the cap and imperative.
 - The file content is injected verbatim, with the file path as a
   header, so you can reference files from each other by name.
 
