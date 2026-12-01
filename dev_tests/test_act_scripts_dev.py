@@ -254,18 +254,33 @@ def main():
                   "must be fullstack" in at.ide_get_dev_skill("zzz"))
             ws.seed("skills/dev/backend/00-base.md",
                     "# Backend skill\nLayering rules.\n")
-            ws.seed("skills/dev/backend/services/10-services.md",
-                    "# Services\nOne service per resource.\n")
+            ws.seed("skills/dev/backend/services/SKILL.md",
+                    "---\nname: services\ndescription: Builds service "
+                    "layers. Use when writing services. Triggers on: "
+                    "\"service layer\".\n---\n\n# Services\nOne service "
+                    "per resource.\n")
+            ws.seed("skills/dev/backend/services/10-notes.md",
+                    "# Notes\nFold rules here.\n")
             ws.seed("skills/dev/backend/services/grid.css",
                     ".grid { display: grid; }\n")
+            ws.seed("skills/dev/backend/_docs/spec.md",
+                    "# Spec\nNever injected.\n")
             sub = at.ide_get_dev_skill("backend")
-            check("the loader reads one level of skill subfolders",
-                  "[skills/dev/backend/00-base.md]" in sub
-                  and "[skills/dev/backend/services/10-services.md]" in sub
-                  and sub.index("[skills/dev/backend/00-base.md]")
-                  < sub.index("[skills/dev/backend/services/10-services.md]"))
+            check("SKILL.md is indexed by frontmatter, not pre-loaded",
+                  "- [skills/dev/backend/services/SKILL.md] services -- "
+                  "Builds service layers." in sub
+                  and "One service per resource." not in sub
+                  and "read that SKILL.md with read_file" in sub)
+            check("other subfolder .md files are still injected in full",
+                  "[skills/dev/backend/services/10-notes.md]" in sub
+                  and "Fold rules here." in sub)
             check("reference code stays on disk, not in the injection",
                   "grid.css" not in sub and "display: grid" not in sub)
+            check("_docs folders are reference-only",
+                  "_docs" not in sub and "Never injected" not in sub)
+            check("top-level .md still injects before the index",
+                  sub.index("[skills/dev/backend/00-base.md]")
+                  < sub.index("services/SKILL.md"))
         finally:
             ws.restore()
             detach_fs()

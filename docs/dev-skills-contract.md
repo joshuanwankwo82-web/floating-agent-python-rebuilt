@@ -18,11 +18,11 @@ skills/
     database/     <- guides the database phase (and database-only builds)
     backend/      <- guides the backend phase (and backend-only builds)
     frontend/     <- guides the frontend phase (and frontend-only builds)
-      layout/                              <- skill subfolders, one
-      visual-and-brand/                       level deep, read too
-      components-and-states/
-      interaction-and-motion/
-      responsiveness-and-accessibility/
+      00-frontend-dev-skill.md             <- the build roadmap, injected
+      grid-spacing-system/SKILL.md         <- 13 design systems, one
+      visual-hierarchy-system/SKILL.md        SKILL.md each: INDEXED,
+      ...                                     read on demand
+      _docs/                               <- reference-only, never read
 ```
 
 ## File rules
@@ -31,17 +31,22 @@ skills/
   pattern** (e.g. `frontend/00-frontend-dev-skill.md`); if you do
   split one, numbered filenames run in order: `00-overview.md`,
   `10-structure.md`, …
-- **Skill subfolders** (one level deep) are read too: top-level
-  `.md` files are injected first, then each subfolder's `.md` files
-  in alphabetical order.
-- **Reference code and links** (`.css`/`.js`/`.html` snippets, link
-  lists) are NOT injected — they stay on disk. When a skill file
-  wants Friday to use one, name its workspace path and Friday reads
-  it on demand with `read_file`. Keep what rides every build step
-  inside the cap; leave heavy examples on disk.
-- The whole structure's skill is injected at every Act step of the
-  matching phase, up to **20,000 characters** — anything beyond the
-  cap is cut. Keep the file within the cap and imperative.
+- **Skill subfolders** (one level deep) work in two layers:
+  - a subfolder's **`SKILL.md`** (the AI Agentic Skill Format —
+    frontmatter `name` + `description`, then the body) is **indexed,
+    not pre-loaded**: the loader lists its trigger description, and
+    Friday reads the full `SKILL.md` with `read_file` when a step
+    matches it. This is what lets a 13-system, ~290KB library exist
+    without blowing the per-step prompt.
+  - any other `.md` file directly in the subfolder is injected in
+    full.
+- **Folders starting with `_`** (e.g. `frontend/_docs/`) and
+  **reference code** (`.css`/`.js`/`.html`, `src/`, `demo/`,
+  `references/`) are never injected — they stay on disk; Friday reads
+  them on demand with `read_file` when a skill names their path.
+- The injected skill rides every Act step of the matching phase, up
+  to **20,000 characters** — anything beyond the cap is cut. Keep the
+  always-injected files within the cap and imperative.
 - The file content is injected verbatim, with the file path as a
   header, so you can reference files from each other by name.
 

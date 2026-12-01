@@ -4241,14 +4241,22 @@ def _frontend_project_type_text():
 
 def ide_get_dev_skill(structure: str) -> str:
     """Read one development structure's hand-written skill from the open
-    workspace: skills/dev/<structure>/*.md -- top-level .md files first,
-    then one level of skill subfolders (e.g. skills/dev/frontend/layout/)
-    in alphabetical order (Agent Mode must be on).
+    workspace (Agent Mode must be on). Two layers:
 
-    Reference code and link files that live in those folders (.css,
-    .js, .html, ...) are NOT returned -- a skill file that wants one
-    names its workspace path and you read it on demand with
-    ide_read_file.
+    - skills/dev/<structure>/*.md (top level) and any other .md file
+      one level deep in a subfolder are INJECTED IN FULL.
+    - a subfolder's SKILL.md (the user's AI Agentic Skill Format --
+      e.g. skills/dev/frontend/color-token-system/SKILL.md) is INDEXED
+      ONLY: the loader lists its frontmatter name + description under a
+      DESIGN-SYSTEM SKILL LIBRARY block, and the reader pulls the full
+      SKILL.md with read_file when a step matches it. That keeps 13
+      ~20KB skills out of every prompt while their trigger
+      descriptions still ride along.
+
+    Folders starting with "_" (e.g. _docs/) are reference-only and
+    never read. Reference code (.css/.js/.html, src/, demo/,
+    references/) stays on disk -- a skill file names its path and you
+    read it on demand with ide_read_file.
 
     The structures are fullstack, database, backend and frontend -- the
     Development Act Script (ide_run_dev_task) injects the matching
@@ -4272,32 +4280,80 @@ def ide_get_dev_skill(structure: str) -> str:
         names = list(_ide_app.fs.list(root_rel) or [])
     except Exception as exc:  # noqa: BLE001
         return f"Error reading the dev skills folder: {exc}"
-    files = [n for n in sorted(names) if n.lower().endswith(".md")]
+    parts, index = [], []
     try:
         for n in sorted(names):
-            sub_rel = f"{root_rel}/{n}"
-            if not _ide_app.fs.is_dir(sub_rel):
+            if n.lower().endswith(".md"):
+                rel = f"{root_rel}/{n}"
+                body = str(_ide_app.fs.read(rel)).strip()
+                parts.append(f"[{rel}]\n{body}")
+    except Exception as exc:  # noqa: BLE001
+        return f"Error reading the dev skills folder: {exc}"
+    try:
+        for n in sorted(names):
+            if n.startswith(("_", ".")) or not _ide_app.fs.is_dir(
+                    f"{root_rel}/{n}"):
                 continue
-            files += [f"{n}/{s}" for s in sorted(_ide_app.fs.list(sub_rel))
-                      if s.lower().endswith(".md")]
+            for s in sorted(_ide_app.fs.list(f"{root_rel}/{n}") or []):
+                if not s.lower().endswith(".md"):
+                    continue          # reference code stays on disk
+                rel = f"{root_rel}/{n}/{s}"
+                body = str(_ide_app.fs.read(rel)).strip()
+                if s.upper() == "SKILL.MD":
+                    fm_name, fm_desc = _skill_frontmatter(body)
+                    index.append(
+                        f"- [{rel}] {fm_name or n} -- "
+                        f"{fm_desc or body[:200]}")
+                else:
+                    parts.append(f"[{rel}]\n{body}")
     except Exception as exc:  # noqa: BLE001
         return f"Error reading the dev skills subfolders: {exc}"
-    if not files:
+    if not parts and not index:
         return (f"No skill files yet -- the folder "
                 f"{root_rel}/ has no .md files (top level or one level "
                 "of subfolders). The "
                 "user writes these by hand (numbered, e.g. 00-overview.md, "
                 "10-structure.md); until then Friday uses its built-in "
                 "senior-engineer baseline.")
-    parts = []
-    for name in files:
-        rel = f"{root_rel}/{name}"
-        try:
-            body = str(_ide_app.fs.read(rel))
-        except Exception as exc:  # noqa: BLE001
-            body = f"(unreadable: {exc})"
-        parts.append(f"[{rel}]\n{body.strip()}")
-    return "\n\n".join(parts)
+    out = "\n\n".join(parts)
+    if index:
+        out += ("\n\nDESIGN-SYSTEM SKILL LIBRARY -- one SKILL.md per "
+                "system, listed by its frontmatter. These are NOT "
+                "pre-loaded: when the step you are doing now matches a "
+                "system, FIRST read that SKILL.md with read_file and "
+                "follow it (and the references/ files it names):\n"
+                + "\n".join(index))
+    return out
+
+
+def _skill_frontmatter(text: str) -> tuple:
+    """(name, description) from a SKILL.md's YAML frontmatter, folding
+    block scalars ("description: >" + indented lines) into one line."""
+    m = re.match(r"^---\s*\n(.*?)\n---\s*\n", text, re.S)
+    if not m:
+        return "", ""
+    name, desc = "", ""
+    lines = m.group(1).splitlines()
+    i = 0
+    while i < len(lines):
+        km = re.match(r"^(name|description):\s*(.*)$", lines[i])
+        if km:
+            key, val = km.group(1), km.group(2).strip()
+            if val in (">", ">-", "|", "|-"):
+                folded = []
+                i += 1
+                while i < len(lines) and (not lines[i].strip()
+                                          or lines[i][:1] in (" ", "\t")):
+                    folded.append(lines[i].strip())
+                    i += 1
+                val = " ".join(x for x in folded if x)
+                i -= 1
+            if key == "name":
+                name = val
+            else:
+                desc = val[:280]
+        i += 1
+    return name, desc
 
 
 def _frontend_workspace_path(rel):

@@ -27,7 +27,10 @@ IDE script.
 Skills are the user's, hand-written, Friday-patterned: the loader
 reads skills/dev/<structure>/*.md from the OPEN WORKSPACE -- top-level
 files first, then one level of skill subfolders in alphabetical order
--- and injects the matching structure's skill into each phase. The old bundled frontend skill is NOT used
+-- and injects the matching structure's skill into each phase. A
+subfolder's SKILL.md (the user's 13-system UI design-skill library) is
+INDEXED, not pre-loaded: the Act step reads the matching SKILL.md with
+read_file when its work touches that system. The old bundled frontend skill is NOT used
 here. With no skill files yet, a built-in senior-engineer baseline
 guides the phase and Friday says so.
 
@@ -190,7 +193,10 @@ the models").
 - A last step that RUNS the tests (or starts the app and curls it) -- \
 a build that was never run isn't finished.
 - Include the compulsory files early: README.md, .gitignore and the \
-dependency manifest are part of the scaffold, not an afterthought."""
+dependency manifest are part of the scaffold, not an afterthought.
+- When the structure skill includes a DESIGN-SYSTEM SKILL LIBRARY \
+index, plan the reads: every system the build touches gets its \
+SKILL.md read (read_file) before UI code is written for it."""
 
 DECIDE_SYSTEM = """You are the Act step of Friday's Development Act Script, \
 building in the folder open in Friday's IDE, one action at a time while \
@@ -420,7 +426,8 @@ class DevScript(ide_script.IdeScript):
     def _skill_text(self, run):
         """The hand-written skill for the CURRENT phase's structure:
         top-level skills/dev/<structure>/*.md first, then one level of
-        skill subfolders, concatenated."""
+        skill subfolders (a SKILL.md is indexed for on-demand reading,
+        not pre-loaded), concatenated."""
         try:
             text = str(ide_script._tools().ide_get_dev_skill(
                 self._phase_structure(run)))
