@@ -1,19 +1,22 @@
 """The Development Act Script: how Friday carries out a real software
 build in the open workspace, as a senior software engineer would --
-data model first, one file per action, tests before "done".
+screens first, one file per action, tests before "done".
 
 Four kinds of build (Friday picks one from the user's ask):
 
-    Full-stack build    scaffold -> database -> backend -> frontend
-                        -> integrate -> verify                    Deep
+    Full-stack build    scaffold -> frontend -> backend -> database
+                        -> contracts -> integrate -> verify       Deep
     Database work       schema -> verify                          Guided
     Backend build       scaffold -> api -> verify                 Guided
     Frontend build      scaffold -> ui -> verify                  Guided
 
 The sequence IS the engineering discipline: for a full-stack build the
-DATABASE comes first (the data model decides the backend's shapes and
-the frontend's screens), then the backend, then the frontend, then
-integration, then verification. Each phase boundary is a SNAPSHOT
+FRONTEND comes first (the screens the user asked for, built against a
+MOCKED API client), then the backend that implements them, then the
+database that feeds them, then a contracts phase that locks the shared
+shapes, then integration (the mocks swap for the real endpoints), then
+verification. A final "deploy" phase (CI/CD, hosting, secrets) is
+appended ONLY when the ask asks to deploy -- post-MVP by design. Each phase boundary is a SNAPSHOT
 (what was built, which files, which commands -- saved to Friday's
 memory so a follow-up "continue the build" resumes) and a HANDOFF
 note the next phase's Act step must read. "Breaking" anything -- a
@@ -60,21 +63,26 @@ DEV_KINDS = {
     FRONTEND: {"label": "Frontend build", "level": engine.GUIDED},
 }
 
-# The sequence. A full-stack build starts at the DATA MODEL: it decides
-# the backend's shapes and the frontend's screens. Each phase maps to
-# the structure whose hand-written skill guides it.
+# The sequence. A full-stack build starts at the FRONTEND: the screens
+# the user asked for, built against a MOCKED API client; the backend
+# implements them, the database feeds them, and the contracts phase
+# locks the shared shapes before integration swaps mocks for real
+# endpoints. Each phase maps to the structure whose hand-written skill
+# guides it. "deploy" is not listed here: understand() appends it only
+# when the ask asks for deployment.
 PHASES = {
-    FULLSTACK: ("scaffold", "database", "backend", "frontend",
-                "integrate", "verify"),
+    FULLSTACK: ("scaffold", "frontend", "backend", "database",
+                "contracts", "integrate", "verify"),
     DATABASE: ("schema", "verify"),
     BACKEND: ("scaffold", "api", "verify"),
     FRONTEND: ("scaffold", "ui", "verify"),
 }
 
 _PHASE_STRUCTURE = {
-    FULLSTACK: {"scaffold": FULLSTACK, "database": DATABASE,
-                "backend": BACKEND, "frontend": FRONTEND,
-                "integrate": FULLSTACK, "verify": FULLSTACK},
+    FULLSTACK: {"scaffold": FULLSTACK, "frontend": FRONTEND,
+                "backend": BACKEND, "database": DATABASE,
+                "contracts": FULLSTACK, "integrate": FULLSTACK,
+                "verify": FULLSTACK, "deploy": FULLSTACK},
     DATABASE: {"schema": DATABASE, "verify": DATABASE},
     BACKEND: {"scaffold": BACKEND, "api": BACKEND, "verify": BACKEND},
     FRONTEND: {"scaffold": FRONTEND, "ui": FRONTEND, "verify": FRONTEND},
@@ -103,6 +111,16 @@ _MIGRATE_RE = re.compile(
     r"\b(migrate|migrations?|alembic|prisma\s+(migrate|db)|"
     r"sequelize|knex|flyway|liquibase|CREATE\s+TABLE|ALTER\s+TABLE|"
     r"INSERT\s+INTO|sqlite3?\b|psql|mysql)\b", re.I)
+# "deploy" rides along only when the ask asks for it (post-MVP by
+# design) -- never on a bare mention of the app's subject.
+_DEPLOY_ASK_RE = re.compile(
+    r"\b(deploy\w*|ci/cd|ci\b|docker\w*|hosting|publish\w*|vercel|"
+    r"netlify|heroku|fly\.io|railway|put\s+it\s+online)\b", re.I)
+# Evidence the deploy phase must produce: a real pipeline/hosting file.
+_DEPLOY_EVIDENCE_RE = re.compile(
+    r"(dockerfile|docker-compose|\.github/workflows|gitlab-ci|"
+    r"vercel\.json|netlify\.toml|fly\.toml|railway\.(json|toml)|"
+    r"procfile|nginx\.conf|cloudbuild\.yaml|\.circleci|deploy)", re.I)
 
 _SNAPSHOT_KEY = "dev_builds_v1"
 _SNAPSHOT_CAP = 20
@@ -141,9 +159,10 @@ Act Script. Read the user's build request and reply with ONLY a JSON object:
  "question": "ONE essential question when the build truly can't start without it (which stack, which framework), else empty"}
 
 Kinds:
-- fullstack: the WHOLE application -- data model, backend, frontend, \
-wired together and verified. Runs the full phase sequence: scaffold -> \
-database -> backend -> frontend -> integrate -> verify.
+- fullstack: the WHOLE application -- frontend, backend, database, \
+wired together and verified. Base sequence: scaffold -> frontend -> \
+backend -> database -> contracts -> integrate -> verify; a "deploy" \
+phase is appended ONLY when the ask asks to deploy (CI/CD, hosting).
 - database: schema and data layer work (tables, migrations, seeds).
 - backend: server, API, business logic -- no screens.
 - frontend: screens, pages, styling -- calling existing or stubbed data.
@@ -158,8 +177,11 @@ planning like a senior software engineer. Reply with ONLY JSON: \
 action each, in order.
 
 Plan like a senior engineer:
-- Data model FIRST on a full-stack build: the schema decides the API \
-shapes and the screens.
+- Frontend FIRST on a full-stack build: build the screens the user \
+asked for against a MOCKED API client (one interface module, typed \
+stubs); the backend and database then implement it, the contracts \
+phase locks the shared shapes, and integration swaps the mocks for \
+real endpoints.
 - One responsibility per file; small files that name their purpose.
 - Name exact paths in each step ("create backend/models.py", not "add \
 the models").
@@ -253,6 +275,8 @@ class DevScript(ide_script.IdeScript):
         run.done_when = str(data.get("done_when") or "")[:240]
         run.info["stack"] = str(data.get("stack") or "")[:120]
         run.info["phases"] = list(PHASES[run.kind])
+        if run.kind == FULLSTACK and _DEPLOY_ASK_RE.search(run.task or ""):
+            run.info["phases"].append("deploy")   # only when the ask asked
         run.info["phase"] = PHASES[run.kind][0]
         run.info["phase_index"] = 0
         run.info["snapshots"] = []
@@ -262,10 +286,11 @@ class DevScript(ide_script.IdeScript):
 
     # -- Plan -------------------------------------------------------------------
     def plan(self, run):
+        phases = run.info.get("phases") or PHASES[run.kind]
         user = (f"Task: {run.task}\nKind: {DEV_KINDS[run.kind]['label']}\n"
                 f"Stack: {run.info.get('stack') or '(the model decides)'}\n"
                 f"Effort: {engine.LEVEL_LABELS[run.level]}\n"
-                f"Phase sequence: {' -> '.join(PHASES[run.kind])}\n"
+                f"Phase sequence: {' -> '.join(phases)}\n"
                 f"Done when: {run.done_when or 'the build is finished and verified'}\n"
                 f"Workspace right now:\n{self._root_listing()}")
         data, _res = engine.ask_json(run, "Plan", "planning", PLAN_SYSTEM, user)
@@ -352,8 +377,12 @@ class DevScript(ide_script.IdeScript):
                 "Structure skill: none written yet "
                 f"(expected at {_SKILL_ROOT}/{self._phase_structure(run)}/ "
                 "in the workspace) -- use the senior-engineer baseline: "
-                "data model first, one responsibility per file, small "
-                "modules, tests alongside the code, no dead files.")
+                "one responsibility per file, small modules, tests "
+                "alongside the code, no dead files; this layer's "
+                "discipline: frontend = screens against a mocked API "
+                "client, backend = routes -> services -> models with "
+                "validated inputs, database = schema and migrations "
+                "before the code that uses them.")
         snaps = run.info.get("snapshots") or []
         if snaps:
             lines.append("Phase snapshots so far:")
@@ -497,6 +526,15 @@ class DevScript(ide_script.IdeScript):
             return False, ("the build is missing compulsory file(s): "
                            + ", ".join(missing) + " -- every build ends with "
                            "README.md, .gitignore and a dependency manifest")
+        if "deploy" in phases:
+            deploy_files = [f for s in (run.info.get("snapshots") or [])
+                            if s.get("phase") == "deploy"
+                            for f in (s.get("files") or [])]
+            if not _DEPLOY_EVIDENCE_RE.search(" ".join(deploy_files)):
+                return False, ("the deploy phase shipped nothing deployable "
+                               "-- commit a CI/CD pipeline or hosting config "
+                               "(.github/workflows/*.yml, Dockerfile, "
+                               "vercel.json, netlify.toml, Procfile, ...)")
         commands = [c for c in (run.info.get("commands") or [])
                     if not ide_script._is_error(c["output"])]
         all_ok_commands = [c["command"] for c in commands] + [

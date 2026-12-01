@@ -5488,13 +5488,17 @@ def ide_run_dev_task(task: str = "", effort: str = "auto",
     Development Act Script (Agent Mode must be on) -- senior-engineer
     discipline, phase by phase:
 
-    - Full-stack build (scaffold -> database -> backend -> frontend ->
-      integrate -> verify) -- Deep, independently reviewed
+    - Full-stack build (scaffold -> frontend -> backend -> database ->
+      contracts -> integrate -> verify; a "deploy" phase is appended
+      only when the ask asks to deploy) -- Deep, independently reviewed
     - Database work (schema -> verify) -- Guided
     - Backend build (scaffold -> api -> verify) -- Guided
     - Frontend build (scaffold -> ui -> verify) -- Guided
 
-    The data model comes FIRST; every phase boundary is snapshotted (to
+    The FRONTEND comes FIRST -- screens built against a MOCKED API
+    client; the backend, database and contracts phases then fill it in
+    and integration swaps the mocks for real endpoints. Every phase
+    boundary is snapshotted (to
     Friday's memory, not your project) with a handoff note the next
     phase reads; the user's hand-written structure skills
     (skills/dev/<fullstack|database|backend|frontend>/*.md) guide each

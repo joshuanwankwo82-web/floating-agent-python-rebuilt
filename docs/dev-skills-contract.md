@@ -1,10 +1,11 @@
 # The Development Skills Contract
 
 Friday's **Development Act Script** (`ide_run_dev_task`) carries out
-software builds phase by phase — scaffold → database → backend →
-frontend → integrate → verify for a full-stack build. Each phase is
-guided by **your own hand-written skill** for that structure. The old
-bundled frontend skill is not used by this script.
+software builds phase by phase — scaffold → frontend → backend →
+database → contracts → integrate → verify for a full-stack build (a
+final **deploy** phase is appended only when the ask asks to deploy).
+Each phase is guided by **your own hand-written skill** for that
+structure. The old bundled frontend skill is not used by this script.
 
 ## Where the skills live
 
@@ -34,9 +35,12 @@ skills/
 Write these as **your** standard — Friday follows them over its own
 defaults. A sensible senior-engineer outline per structure:
 
-- `fullstack/` — build order (data model first), how the pieces connect
-  (API contract, where the frontend calls the backend), the project
-  tree you want, when to stop and ask, what "done" means.
+- `fullstack/` — build order (frontend first, against a mocked API
+  client; backend, then database; contracts before integrate; deploy
+  only when asked), how the pieces connect (the mocked API client the
+  frontend builds against, the shared shapes the contracts phase
+  locks, where the frontend calls the backend), the project tree you
+  want, when to stop and ask, what "done" means.
 - `database/` — naming conventions (tables, columns, keys), migration
   rules (one file per change, never edit an applied migration), seed
   data policy, indexes.
@@ -61,8 +65,8 @@ below it.
   every Act step of the phase and stated as the standard to follow.
 - **No skills yet**: Friday says so ("no skill files yet — expected at
   `skills/dev/<structure>/`"), then uses its built-in senior-engineer
-  baseline (data model first, one responsibility per file, tests
-  alongside code, no dead files).
+  baseline (frontend first against a mocked API client, one
+  responsibility per file, tests alongside code, no dead files).
 - Anything **breaking** — destructive commands, schema-breaking SQL
   (`DROP`/`TRUNCATE`), overwriting a file the build didn't create,
   `git push` — pauses and asks you first, always.
@@ -71,8 +75,8 @@ below it.
 
 Every completed phase is snapshotted to **Friday's memory** (never
 into your project): phase, summary, handoff note for the next phase,
-files touched. The handoff note is what connects the scripts in
-sequence — the database phase's handoff (tables, shapes) is what the
-backend phase reads first, and so on. The history (key
+files touched. The handoff note is what connects the phases in
+sequence — the frontend phase's handoff (screens, mocked API client)
+is what the backend phase reads first, and so on. The history (key
 `dev_builds_v1`) is what a follow-up "continue the build" resumes
 from.

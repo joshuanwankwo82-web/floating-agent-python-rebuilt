@@ -4,8 +4,9 @@ engineer would, phase by phase.
 
 Product rules proven here:
   * Four kinds (fullstack / database / backend / frontend); the
-    full-stack sequence starts at the DATA MODEL (scaffold -> database
-    -> backend -> frontend -> integrate -> verify).
+    full-stack sequence starts at the FRONTEND (scaffold -> frontend
+    -> backend -> database -> contracts -> integrate -> verify) and a
+    "deploy" phase rides along only when the ask asks to deploy.
   * The phase machine is real code: phase_done snapshots the phase
     (into Friday's memory, NOT the user's project), writes a handoff
     note the next phase must read, and advances; "done" is refused
@@ -119,11 +120,19 @@ def main():
                                      "frontend"}
               and dev.DEV_KINDS["fullstack"]["level"] == engine.DEEP
               and dev.DEV_KINDS["backend"]["level"] == engine.GUIDED)
-        check("the full-stack sequence starts at the data model",
+        check("the full-stack sequence is flipped: frontend first, "
+              "contracts before integrate",
               dev.PHASES["fullstack"] ==
-              ("scaffold", "database", "backend", "frontend",
-               "integrate", "verify")
-              and dev._PHASE_STRUCTURE["fullstack"]["database"] == "database")
+              ("scaffold", "frontend", "backend", "database",
+               "contracts", "integrate", "verify")
+              and dev._PHASE_STRUCTURE["fullstack"]["frontend"] == "frontend"
+              and dev._PHASE_STRUCTURE["fullstack"]["contracts"] == "fullstack"
+              and dev._PHASE_STRUCTURE["fullstack"]["deploy"] == "fullstack")
+        check("deploy rides along only when the ask asks for it",
+              bool(dev._DEPLOY_ASK_RE.search("build a todo app and deploy it"))
+              and bool(dev._DEPLOY_ASK_RE.search("full stack blog with CI/CD"))
+              and not dev._DEPLOY_ASK_RE.search("build a todo app")
+              and not dev._DEPLOY_ASK_RE.search("a sales pipeline board"))
         R = type("R", (), {"kind": "fullstack"})
         check("every kind can drive the phase machine",
               "phase_done" in dev.SCRIPT._vocab(R))
@@ -296,6 +305,119 @@ def main():
             out = dev.run(task="backend for the todo api")
             check("done without the compulsory files is refused by name",
                   "README.md" in out and "compulsory" in out)
+        finally:
+            ws.restore()
+            detach_fs()
+
+        # ---- Part F: the flipped full-stack build, deploy on request ----
+        part()
+        ws = _FakeIDESurface(terminal_outputs=[("pytest", "1 passed (exit 0)")])
+        ws.install()
+        attach_fs(ws)
+
+        def _in(u, name):
+            """True only while the run is CURRENTLY in phase `name` --
+            the start marker must be present and the phase's own
+            phase_done receipt must not be (log lines persist)."""
+            return (f"Now in phase '{name}'" in u
+                    and f"Phase '{name}' snapshotted" not in u)
+
+        def _write(path, content):
+            return json.dumps({"last_step_ok": None, "why": f"write {path}",
+                               "action": "write_file",
+                               "args": {"path": path, "content": content},
+                               "expect": "", "ask_first": ""})
+
+        def _phase_done(summary, handoff):
+            return json.dumps({"last_step_ok": True, "why": "finish phase",
+                               "action": "phase_done",
+                               "args": {"summary": summary,
+                                        "handoff": handoff},
+                               "expect": "", "ask_first": ""})
+
+        FS_FILES = {  # phase -> (file, content, summary, handoff)
+            "frontend": ("index.html", "<h1>Blog</h1>\n",
+                         "screens built against the mocked API client",
+                         "implement api.js server side"),
+            "backend": ("server.py", "print('api')\n",
+                        "server implements the mocked client",
+                        "endpoints /api"),
+            "database": ("schema.sql", "CREATE TABLE users(id);\n",
+                         "schema.sql written", "tables users(id)"),
+            "contracts": ("openapi.json", "{}\n",
+                          "openapi.json locked the shapes",
+                          "integrate against it"),
+            "integrate": ("api.js", "export const api = {}\n",
+                          "mocks swapped for real endpoints",
+                          "verify next"),
+            "deploy": ("Dockerfile", "FROM node:20\n",
+                       "Dockerfile committed", "ship it"),
+        }
+
+        def _fs_act(p, s, u, m):
+            if "All 8 phases are complete" in u:
+                if "Wrote `.gitignore`" not in u:
+                    return _write(".gitignore", "node_modules\n")
+                return json.dumps({"last_step_ok": True, "why": "report",
+                                   "action": "done",
+                                   "args": {"summary": "built and deployed",
+                                            "evidence": "pytest 1 passed; "
+                                                        "Dockerfile committed",
+                                            "files_changed": ["Dockerfile"]},
+                                   "expect": "", "ask_first": ""})
+            if _in(u, "verify"):
+                if "run_command(command='pytest" in u:
+                    return _phase_done("tests ran green", "nothing left")
+                return json.dumps({"last_step_ok": True, "why": "run tests",
+                                   "action": "run_command",
+                                   "args": {"command": "pytest -q"},
+                                   "expect": "1 passed", "ask_first": ""})
+            for phase, (fname, content, summary, handoff) in FS_FILES.items():
+                if _in(u, phase):
+                    if f"Wrote `{fname}`" in u:
+                        return _phase_done(summary, handoff)
+                    return _write(fname, content)
+            # scaffold: the first phase, no "Now in phase" marker yet
+            if "Wrote `README.md`" not in u:
+                return _write("README.md", "# Blog\n")
+            if "Wrote `package.json`" not in u:
+                return _write("package.json", "{\"name\": \"blog\"}\n")
+            return _phase_done("project scaffolded",
+                               "screens come first, mocked client")
+
+        calls = install_stub_providers([
+            ("Understand step of Friday's Development Act Script",
+             lambda p, s, u, m: json.dumps({
+                 "kind": "fullstack", "level": "deep", "level_reason": "",
+                 "done_when": "the app runs and is deployed",
+                 "stack": "Node", "question": ""})),
+            ("Plan step of Friday's Development Act Script",
+             lambda p, s, u, m: json.dumps({"steps": [
+                 {"do": "scaffold the project",
+                  "expect": "files exist"}]})),
+            ("Act step of Friday's Development Act Script", _fs_act),
+            ("Report step of Friday's Development Act Script",
+             lambda p, s, u, m: "Full stack built, frontend first."),
+            ("Review step of Friday's Development Act Script",
+             lambda p, s, u, m: json.dumps(
+                 {"verdict": "ok", "problems": [], "revised_report": ""})),
+        ])
+        try:
+            out = dev.run(task="full stack blog; deploy it when done")
+            check("the flipped build walks frontend-first and ends in deploy",
+                  [s["phase"] for s in (memory.kv_get("dev_builds_v1") or [])]
+                  == ["scaffold", "frontend", "backend", "database",
+                      "contracts", "integrate", "verify", "deploy"])
+            check("the frontend handoff reached the backend phase's prompt",
+                  any("implement api.js server side" in c["user"]
+                      for c in act_calls(calls)))
+            check("the deploy gate saw real deployable evidence",
+                  ws.read("Dockerfile") == "FROM node:20\n")
+            check("the report names every phase in order",
+                  "scaffold -> frontend -> backend -> database -> "
+                  "contracts -> integrate -> verify -> deploy" in out)
+            check("the full-stack done was accepted and reviewed",
+                  "Full stack built, frontend first." in out)
         finally:
             ws.restore()
             detach_fs()
