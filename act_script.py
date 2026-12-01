@@ -149,6 +149,25 @@ def _dispatch_generic_http(entry, system_prompt, user_prompt, model_name,
                          "generic_http", max_tokens=max_tokens)
 
 
+_RATE_LIMIT_RE = re.compile(
+    r"\b429\b|rate.?limit|too many requests|free tier|quota", re.I)
+
+
+def _rate_limit_summary(failed_names):
+    """The honest verdict when every model was rate-limited (not broken):
+    name the cause, the wait, and the one real fix -- instead of an
+    error chain that reads like Friday is misconfigured."""
+    names = ", ".join(n for n, _e in failed_names[:3])
+    more = f" and {len(failed_names) - 3} more" if len(failed_names) > 3 else ""
+    return (
+        f"Every model answered rate-limited ({names}{more}) -- the free "
+        "tier on this provider allows only ~1 request per minute, and a "
+        "build needs several calls back to back. Nothing is "
+        "misconfigured: wait about a minute and try again, or add one "
+        "direct-provider key (Groq, Google AI Studio, or a paid key) so "
+        "the work has a model that can take back-to-back calls.")
+
+
 # check_kind -> callable(entry, system_prompt, user_prompt, model_name) ->
 # text. Deliberately a plain module-level dict (not a hardcoded if/elif
 # chain) so dev_tests/test_act_script.py can monkeypatch individual
@@ -384,6 +403,7 @@ def call_model(role, provider_id, system_prompt, user_prompt, exclude=None,
 
     errors = []
     failed_names = []
+    rate_limited = 0
     for entry in eligible:
         if _stop_requested():
             errors.append("stopped by the user")
@@ -396,9 +416,13 @@ def call_model(role, provider_id, system_prompt, user_prompt, exclude=None,
             errors.append(f"{name} has no runnable chat integration")
             continue
         if failed_names:
-            note_route(f"{failed_names[-1][0]} didn't answer "
-                       f"({model_router.short_error(failed_names[-1][1], 60)}) "
-                       f"— switched to {name}")
+            prior = failed_names[-1][1]
+            if _RATE_LIMIT_RE.search(prior) and rate_limited >= 2:
+                pass          # rate-limited pool: no per-switch spam
+            else:
+                note_route(f"{failed_names[-1][0]} didn't answer "
+                           f"({model_router.short_error(prior, 60)}) "
+                           f"— switched to {name}")
         try:
             if max_tokens and _dispatch_takes_max_tokens(entry.get("check_kind")):
                 text = dispatch(entry, system_prompt, user_prompt, model_name,
@@ -407,13 +431,19 @@ def call_model(role, provider_id, system_prompt, user_prompt, exclude=None,
                 text = dispatch(entry, system_prompt, user_prompt, model_name)
         except Exception as exc:  # noqa: BLE001
             model_router.record_failure(entry_id, exc)
-            failed_names.append((name, str(exc)))
-            errors.append(f"{name} error: {exc}")
+            failed = str(exc)
+            failed_names.append((name, failed))
+            if _RATE_LIMIT_RE.search(failed):
+                rate_limited += 1
+            errors.append(f"{name} error: {failed}")
             continue
         model_router.record_success(entry_id)
         return CallResult(ok=True, text=text or "(empty response)",
                           provider=entry_id, model=model_name)
 
+    if failed_names and rate_limited == len(failed_names):
+        return CallResult(ok=False, provider=provider_id,
+                          error=_rate_limit_summary(failed_names))
     return CallResult(
         ok=False, provider=provider_id,
         error="No model in Settings answered: " + "; ".join(errors))
@@ -848,6 +878,11 @@ report stays debate.)
 plan a batch of tasks, clean up or organize the list, review it and \
 report -- governed one batch at a time by the To-Do Act Script. (A \
 single "add milk" belongs to the plain todo tools, not here.)
+- dev_task: a real SOFTWARE BUILD in the open workspace -- full stack, \
+frontend, backend or database -- carried out phase by phase (scaffold \
+-> database -> backend -> frontend -> integrate -> verify) by the \
+Development Act Script. (A small focused change stays ide_task; a \
+huge dependent pipeline stays sequential.)
 - fan_out: breadth / independent perspectives -- research questions, \
 weighing options, wanting several independent takes merged into one.
 - debate: a single whole artifact where quality matters more than speed \
@@ -857,11 +892,11 @@ critiquing cold, and revising before it ships.
 the overhead of any of the above.
 
 Respond with ONLY a JSON object, no prose before or after:
-{"route": "sequential"|"debug"|"ide_task"|"todo_task"|"fan_out"|"debate"|"single", "reason": "<one sentence>"}
+{"route": "sequential"|"debug"|"ide_task"|"todo_task"|"dev_task"|"fan_out"|"debate"|"single", "reason": "<one sentence>"}
 """
 
 _VALID_ROUTES = {"sequential", "debug", "ide_task", "todo_task",
-                 "fan_out", "debate", "single"}
+                 "dev_task", "fan_out", "debate", "single"}
 
 
 def thinking_classify(user_request, provider=None):
@@ -2173,7 +2208,7 @@ def run_act_script(user_request, mode="auto"):
         return _NO_PROVIDER_MSG
 
     route = mode if mode in ("sequential", "debug", "ide_task", "todo_task",
-                             "fan_out", "debate") else None
+                             "dev_task", "fan_out", "debate") else None
     if route is None:
         route, _ = thinking_classify(user_request)
 
@@ -2193,6 +2228,12 @@ def run_act_script(user_request, mode="auto"):
         except Exception:  # noqa: BLE001
             return "The To-Do Act Script isn't available."
         return todo_script.run(task=user_request)
+    if route == "dev_task":
+        try:
+            from act_scripts import dev as dev_script
+        except Exception:  # noqa: BLE001
+            return "The Development Act Script isn't available."
+        return dev_script.run(task=user_request)
     if route == "fan_out":
         return run_fan_out(user_request)
     if route == "debate":
