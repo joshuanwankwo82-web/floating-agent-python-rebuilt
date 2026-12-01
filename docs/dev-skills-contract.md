@@ -18,6 +18,11 @@ skills/
     database/     <- guides the database phase (and database-only builds)
     backend/      <- guides the backend phase (and backend-only builds)
     frontend/     <- guides the frontend phase (and frontend-only builds)
+      layout/                              <- skill subfolders, one
+      visual-and-brand/                       level deep, read too
+      components-and-states/
+      interaction-and-motion/
+      responsiveness-and-accessibility/
 ```
 
 ## File rules
@@ -26,6 +31,14 @@ skills/
   pattern** (e.g. `frontend/00-frontend-dev-skill.md`); if you do
   split one, numbered filenames run in order: `00-overview.md`,
   `10-structure.md`, …
+- **Skill subfolders** (one level deep) are read too: top-level
+  `.md` files are injected first, then each subfolder's `.md` files
+  in alphabetical order.
+- **Reference code and links** (`.css`/`.js`/`.html` snippets, link
+  lists) are NOT injected — they stay on disk. When a skill file
+  wants Friday to use one, name its workspace path and Friday reads
+  it on demand with `read_file`. Keep what rides every build step
+  inside the cap; leave heavy examples on disk.
 - The whole structure's skill is injected at every Act step of the
   matching phase, up to **20,000 characters** — anything beyond the
   cap is cut. Keep the file within the cap and imperative.

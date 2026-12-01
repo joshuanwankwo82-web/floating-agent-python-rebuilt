@@ -4241,8 +4241,14 @@ def _frontend_project_type_text():
 
 def ide_get_dev_skill(structure: str) -> str:
     """Read one development structure's hand-written skill from the open
-    workspace: skills/dev/<structure>/*.md, numbered files in filename
-    order (Agent Mode must be on).
+    workspace: skills/dev/<structure>/*.md -- top-level .md files first,
+    then one level of skill subfolders (e.g. skills/dev/frontend/layout/)
+    in alphabetical order (Agent Mode must be on).
+
+    Reference code and link files that live in those folders (.css,
+    .js, .html, ...) are NOT returned -- a skill file that wants one
+    names its workspace path and you read it on demand with
+    ide_read_file.
 
     The structures are fullstack, database, backend and frontend -- the
     Development Act Script (ide_run_dev_task) injects the matching
@@ -4261,20 +4267,31 @@ def ide_get_dev_skill(structure: str) -> str:
     if structure not in ("fullstack", "database", "backend", "frontend"):
         return ("Error: structure must be fullstack, database, backend "
                 "or frontend.")
+    root_rel = f"{_DEV_SKILL_ROOT}/{structure}"
     try:
-        names = _ide_app.fs.list(f"{_DEV_SKILL_ROOT}/{structure}")
+        names = list(_ide_app.fs.list(root_rel) or [])
     except Exception as exc:  # noqa: BLE001
         return f"Error reading the dev skills folder: {exc}"
-    files = sorted(n for n in (names or []) if n.lower().endswith(".md"))
+    files = [n for n in sorted(names) if n.lower().endswith(".md")]
+    try:
+        for n in sorted(names):
+            sub_rel = f"{root_rel}/{n}"
+            if not _ide_app.fs.is_dir(sub_rel):
+                continue
+            files += [f"{n}/{s}" for s in sorted(_ide_app.fs.list(sub_rel))
+                      if s.lower().endswith(".md")]
+    except Exception as exc:  # noqa: BLE001
+        return f"Error reading the dev skills subfolders: {exc}"
     if not files:
         return (f"No skill files yet -- the folder "
-                f"{_DEV_SKILL_ROOT}/{structure}/ has no .md files. The "
+                f"{root_rel}/ has no .md files (top level or one level "
+                "of subfolders). The "
                 "user writes these by hand (numbered, e.g. 00-overview.md, "
                 "10-structure.md); until then Friday uses its built-in "
                 "senior-engineer baseline.")
     parts = []
     for name in files:
-        rel = f"{_DEV_SKILL_ROOT}/{structure}/{name}"
+        rel = f"{root_rel}/{name}"
         try:
             body = str(_ide_app.fs.read(rel))
         except Exception as exc:  # noqa: BLE001

@@ -25,9 +25,9 @@ dropping or truncating data -- asks the user first, exactly like the
 IDE script.
 
 Skills are the user's, hand-written, Friday-patterned: the loader
-reads skills/dev/<structure>/*.md from the OPEN WORKSPACE (numbered
-files run in filename order) and injects the matching structure's
-skill into each phase. The old bundled frontend skill is NOT used
+reads skills/dev/<structure>/*.md from the OPEN WORKSPACE -- top-level
+files first, then one level of skill subfolders in alphabetical order
+-- and injects the matching structure's skill into each phase. The old bundled frontend skill is NOT used
 here. With no skill files yet, a built-in senior-engineer baseline
 guides the phase and Friday says so.
 
@@ -419,7 +419,8 @@ class DevScript(ide_script.IdeScript):
 
     def _skill_text(self, run):
         """The hand-written skill for the CURRENT phase's structure:
-        skills/dev/<structure>/*.md in filename order, concatenated."""
+        top-level skills/dev/<structure>/*.md first, then one level of
+        skill subfolders, concatenated."""
         try:
             text = str(ide_script._tools().ide_get_dev_skill(
                 self._phase_structure(run)))

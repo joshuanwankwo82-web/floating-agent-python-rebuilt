@@ -246,12 +246,26 @@ def main():
         ws.install()
         attach_fs(ws)
         try:
-            out = ws and at.ide_get_dev_skill("backend")
+            out = at.ide_get_dev_skill("frontend")
             check("the loader says what's missing and where",
                   "No skill files yet" in out
-                  and "skills/dev/backend/" in out)
+                  and "skills/dev/frontend/" in out)
             check("the loader refuses fake structures",
                   "must be fullstack" in at.ide_get_dev_skill("zzz"))
+            ws.seed("skills/dev/backend/00-base.md",
+                    "# Backend skill\nLayering rules.\n")
+            ws.seed("skills/dev/backend/services/10-services.md",
+                    "# Services\nOne service per resource.\n")
+            ws.seed("skills/dev/backend/services/grid.css",
+                    ".grid { display: grid; }\n")
+            sub = at.ide_get_dev_skill("backend")
+            check("the loader reads one level of skill subfolders",
+                  "[skills/dev/backend/00-base.md]" in sub
+                  and "[skills/dev/backend/services/10-services.md]" in sub
+                  and sub.index("[skills/dev/backend/00-base.md]")
+                  < sub.index("[skills/dev/backend/services/10-services.md]"))
+            check("reference code stays on disk, not in the injection",
+                  "grid.css" not in sub and "display: grid" not in sub)
         finally:
             ws.restore()
             detach_fs()
