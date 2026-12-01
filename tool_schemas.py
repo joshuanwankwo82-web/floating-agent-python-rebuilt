@@ -2508,4 +2508,74 @@ TOOL_SCHEMAS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "ide_run_dev_task",
+            "description": (
+                "Carry out a real software build in the open workspace "
+                "with Friday's Development Act Script, phase by phase: "
+                "full stack (scaffold -> database -> backend -> frontend "
+                "-> integrate -> verify), database, backend or frontend. "
+                "Senior-engineer discipline: data model first, one file "
+                "per action, hand-written structure skills per phase, "
+                "snapshots at every phase boundary, compulsory files "
+                "(README.md, .gitignore, dependency manifest) and real "
+                "test runs before done. For a small focused change use "
+                "ide_workspace_task instead. It PAUSES (and says so) "
+                "when it needs the user's OK or a missing detail -- ask "
+                "the user exactly that question and call this again with "
+                "resume_id and their answer."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "task": {"type": "string",
+                             "description": "The build request in full, in "
+                                            "the user's words (include \"go "
+                                            "deep\" or \"just do it quickly\" "
+                                            "if they said so)."},
+                    "effort": {"type": "string",
+                               "enum": ["auto", "quick", "guided", "deep"],
+                               "description": "auto (default) lets Friday "
+                                              "decide; use the explicit "
+                                              "level only when the user "
+                                              "asked for it."},
+                    "resume_id": {"type": "string",
+                                  "description": "To continue a paused task: "
+                                                 "the id it gave."},
+                    "answer": {"type": "string",
+                               "description": "With resume_id: the user's "
+                                              "answer, in their words."},
+                },
+                "required": ["task"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "ide_get_dev_skill",
+            "description": (
+                "Read one development structure's hand-written skill from "
+                "the open workspace: skills/dev/<structure>/*.md in "
+                "filename order (fullstack, database, backend or "
+                "frontend). These are the user's own engineering standard "
+                "for that structure -- follow them over your defaults. If "
+                "no files exist yet, say so."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "structure": {"type": "string",
+                                  "enum": ["fullstack", "database",
+                                           "backend", "frontend"],
+                                  "description": "Which development "
+                                                 "structure's skill to "
+                                                 "read."},
+                },
+                "required": ["structure"],
+            },
+        },
+    },
 ]

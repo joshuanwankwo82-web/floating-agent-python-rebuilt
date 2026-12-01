@@ -1,0 +1,78 @@
+# The Development Skills Contract
+
+Friday's **Development Act Script** (`ide_run_dev_task`) carries out
+software builds phase by phase — scaffold → database → backend →
+frontend → integrate → verify for a full-stack build. Each phase is
+guided by **your own hand-written skill** for that structure. The old
+bundled frontend skill is not used by this script.
+
+## Where the skills live
+
+In the **open workspace** (visible in Friday's IDE Explorer), under:
+
+```
+skills/
+  dev/
+    fullstack/    <- guides the whole build + integrate + verify phases
+    database/     <- guides the database phase (and database-only builds)
+    backend/      <- guides the backend phase (and backend-only builds)
+    frontend/     <- guides the frontend phase (and frontend-only builds)
+```
+
+## File rules
+
+- Plain Markdown, `.md` only. **Numbered filenames run in order**:
+  `00-overview.md`, `10-structure.md`, `20-naming.md`, …
+- Keep each file short and imperative — Friday reads the whole
+  structure's skill at every Act step of the matching phase, so every
+  character is budget.
+- The file content is injected verbatim, with the file path as a
+  header, so you can reference files from each other by name.
+
+## What each structure should cover
+
+Write these as **your** standard — Friday follows them over its own
+defaults. A sensible senior-engineer outline per structure:
+
+- `fullstack/` — build order (data model first), how the pieces connect
+  (API contract, where the frontend calls the backend), the project
+  tree you want, when to stop and ask, what "done" means.
+- `database/` — naming conventions (tables, columns, keys), migration
+  rules (one file per change, never edit an applied migration), seed
+  data policy, indexes.
+- `backend/` — layering (routes → services → models), input validation,
+  error shape, auth, configuration (env vars, no secrets in code),
+  test layout.
+- `frontend/` — folder structure, component conventions, state and
+  data-fetching rules, styling system, accessibility floor.
+
+Plus, for every structure: the **compulsory files** are enforced in
+code regardless — `README.md` (what it is + how to run),
+`.gitignore`, and a dependency manifest (`package.json`,
+`requirements.txt`, `pyproject.toml`, `go.mod`, `pom.xml`,
+`build.gradle`, `Cargo.toml`, `composer.json` or `Gemfile`) — and
+backend/full-stack builds must actually **run their tests** before
+Friday accepts "done". Your skill adds to that floor; it can't go
+below it.
+
+## How Friday behaves with and without skills
+
+- **Skills present**: the matching structure's files are injected into
+  every Act step of the phase and stated as the standard to follow.
+- **No skills yet**: Friday says so ("no skill files yet — expected at
+  `skills/dev/<structure>/`"), then uses its built-in senior-engineer
+  baseline (data model first, one responsibility per file, tests
+  alongside code, no dead files).
+- Anything **breaking** — destructive commands, schema-breaking SQL
+  (`DROP`/`TRUNCATE`), overwriting a file the build didn't create,
+  `git push` — pauses and asks you first, always.
+
+## Snapshots (and resuming a build)
+
+Every completed phase is snapshotted to **Friday's memory** (never
+into your project): phase, summary, handoff note for the next phase,
+files touched. The handoff note is what connects the scripts in
+sequence — the database phase's handoff (tables, shapes) is what the
+backend phase reads first, and so on. The history (key
+`dev_builds_v1`) is what a follow-up "continue the build" resumes
+from.

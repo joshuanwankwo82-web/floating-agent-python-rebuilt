@@ -465,7 +465,8 @@ _TOOL_STEP_KINDS = {
              "ide_list_open_tabs", "ide_list_tasks", "ide_get_terminal_output",
              "ide_git_status", "ide_get_frontend_skill",
              "ide_get_frontend_design_research", "ide_get_backend_skill",
-             "ide_get_storage_skill", "ide_analyze_file_for_deletion",
+             "ide_get_storage_skill", "ide_get_dev_skill",
+             "ide_analyze_file_for_deletion",
              "ide_list_frontend_skills", "ide_get_frontend_skill_doc",
              "ide_frontend_deal", "ide_frontend_check_page",
              "ide_analyze_folder_for_deletion"},
@@ -4238,6 +4239,50 @@ def _frontend_project_type_text():
         return ""
 
 
+def ide_get_dev_skill(structure: str) -> str:
+    """Read one development structure's hand-written skill from the open
+    workspace: skills/dev/<structure>/*.md, numbered files in filename
+    order (Agent Mode must be on).
+
+    The structures are fullstack, database, backend and frontend -- the
+    Development Act Script (ide_run_dev_task) injects the matching
+    structure's skill into each build phase. You (the assistant) do not
+    pick favourites here; the files are the user's own Friday-patterned
+    engineering standard, so follow them over your defaults. If none
+    exist yet, say so -- the script falls back to its built-in
+    senior-engineer baseline and the user writes the files by hand.
+
+    Args:
+        structure: "fullstack", "database", "backend" or "frontend".
+    """
+    if not is_agent_mode_on():
+        return "Agent Mode / the IDE isn't open right now."
+    structure = (structure or "").strip().lower()
+    if structure not in ("fullstack", "database", "backend", "frontend"):
+        return ("Error: structure must be fullstack, database, backend "
+                "or frontend.")
+    try:
+        names = _ide_app.fs.list(f"{_DEV_SKILL_ROOT}/{structure}")
+    except Exception as exc:  # noqa: BLE001
+        return f"Error reading the dev skills folder: {exc}"
+    files = sorted(n for n in (names or []) if n.lower().endswith(".md"))
+    if not files:
+        return (f"No skill files yet -- the folder "
+                f"{_DEV_SKILL_ROOT}/{structure}/ has no .md files. The "
+                "user writes these by hand (numbered, e.g. 00-overview.md, "
+                "10-structure.md); until then Friday uses its built-in "
+                "senior-engineer baseline.")
+    parts = []
+    for name in files:
+        rel = f"{_DEV_SKILL_ROOT}/{structure}/{name}"
+        try:
+            body = str(_ide_app.fs.read(rel))
+        except Exception as exc:  # noqa: BLE001
+            body = f"(unreadable: {exc})"
+        parts.append(f"[{rel}]\n{body.strip()}")
+    return "\n\n".join(parts)
+
+
 def _frontend_workspace_path(rel):
     """Workspace-confined absolute path for a project-relative ``rel``."""
     return _ide_app.fs.resolve(rel or ".")
@@ -5381,6 +5426,10 @@ def forget_project(project: str) -> str:
 
 import todo_data as _todo  # noqa: E402
 
+# Where the user's hand-written development skills live, relative to the
+# open workspace (the Development Act Script's loader reads them).
+_DEV_SKILL_ROOT = "skills/dev"
+
 
 def _long_due(task):
     """'Monday 24 November 2026, 5:00 PM' (or the raw text for old tasks)."""
@@ -5431,6 +5480,48 @@ def todo_run_task(task: str = "", effort: str = "auto", resume_id: str = "",
                                resume_id=resume_id, answer=answer)
     except Exception as exc:  # noqa: BLE001
         return f"To-do task error: {exc}"
+
+
+def ide_run_dev_task(task: str = "", effort: str = "auto",
+                     resume_id: str = "", answer: str = "") -> str:
+    """Carry out a real software build in the open workspace with Friday's
+    Development Act Script (Agent Mode must be on) -- senior-engineer
+    discipline, phase by phase:
+
+    - Full-stack build (scaffold -> database -> backend -> frontend ->
+      integrate -> verify) -- Deep, independently reviewed
+    - Database work (schema -> verify) -- Guided
+    - Backend build (scaffold -> api -> verify) -- Guided
+    - Frontend build (scaffold -> ui -> verify) -- Guided
+
+    The data model comes FIRST; every phase boundary is snapshotted (to
+    Friday's memory, not your project) with a handoff note the next
+    phase reads; the user's hand-written structure skills
+    (skills/dev/<fullstack|database|backend|frontend>/*.md) guide each
+    phase; every build ends with README.md, .gitignore and a dependency
+    manifest, and backend/full-stack builds must have actually RUN
+    their tests before "done" is accepted. It PAUSES (and says so) when
+    it needs the user's OK or a missing detail -- ask the user exactly
+    that question and call this tool again with resume_id and their
+    answer. A small focused change belongs to ide_workspace_task
+    instead.
+
+    Args:
+        task: The build request in full, in the user's words (include
+            "go deep" or "just do it quickly" if they said so).
+        effort: "auto" (default), or "quick"/"guided"/"deep" when the
+            user asked for that effort.
+        resume_id: To continue a paused task: the id it gave.
+        answer: With resume_id: the user's answer, in their words.
+    """
+    if not is_agent_mode_on():
+        return "Agent Mode / the IDE isn't open right now."
+    try:
+        from act_scripts import dev as dev_script
+        return dev_script.run(task=task, effort=effort,
+                              resume_id=resume_id, answer=answer)
+    except Exception as exc:  # noqa: BLE001
+        return f"Development task error: {exc}"
 
 
 def _pick_task(which, status, verb):
@@ -5827,6 +5918,9 @@ GEMINI_TOOLS = [
     ide_git_branch,
     ide_git_checkout,
     ide_run_act_script,
+    ide_workspace_task,
+    ide_run_dev_task,
+    ide_get_dev_skill,
 ]
 
 
@@ -5976,6 +6070,8 @@ TOOL_FUNCTIONS = {
     "ide_git_checkout": ide_git_checkout,
     "ide_run_act_script": ide_run_act_script,
     "ide_workspace_task": ide_workspace_task,
+    "ide_run_dev_task": ide_run_dev_task,
+    "ide_get_dev_skill": ide_get_dev_skill,
     "todo_run_task": todo_run_task,
 }
 
@@ -6058,6 +6154,9 @@ _AGENT_MODE_ONLY_TOOLS = {
     "ide_git_branch",
     "ide_git_checkout",
     "ide_run_act_script",
+    "ide_workspace_task",
+    "ide_run_dev_task",
+    "ide_get_dev_skill",
 }
 
 
