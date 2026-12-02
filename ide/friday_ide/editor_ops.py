@@ -20,6 +20,7 @@ INDENT = "    "
 PAIRS = {"(": ")", "[": "]", "{": "}", '"': '"', "'": "'", "`": "`"}
 CLOSERS = set(")]}\"'`")
 MEDIA_AV = core.AUDIO_EXT | core.VIDEO_EXT
+VIEWER_3D = core.VIEWER_3D_EXT
 
 
 class EditorMixin:
@@ -187,6 +188,14 @@ class EditorMixin:
                               "kind": "media", "media": media, "content": "",
                               "modified": False, "mtime": self._mtime(path)})
             return
+        if ext in VIEWER_3D:
+            if not os.path.isfile(path):
+                self.message("Open File", f"File not found:\n{path}", "error")
+                return
+            self._add_buffer({"name": os.path.basename(path), "path": path,
+                              "kind": "3d", "content": "",
+                              "modified": False, "mtime": self._mtime(path)})
+            return
         try:
             with open(path, "rb") as fh:
                 raw = fh.read()
@@ -282,7 +291,8 @@ class EditorMixin:
         self.completion_hide()
         if not buf:
             self._set(currentKind="", crumb="", statusPos="", statusLang="",
-                      statusEnc="", readOnly=False, mediaKind="", mediaPath="")
+                      statusEnc="", readOnly=False, mediaKind="",
+                      mediaPath="", modelPath="", modelUrl="")
             self._set_editor_text("")
             self._refresh_title()
             return
@@ -296,8 +306,19 @@ class EditorMixin:
             self._refresh_title()
             self.update_status()
             return
+        if buf.get("kind") == "3d":
+            from PySide6.QtCore import QUrl
+            self._set(currentKind="3d", mediaKind="", mediaPath="",
+                      mediaUrl="", modelPath=buf.get("path") or "",
+                      modelUrl=QUrl.fromLocalFile(
+                          buf.get("path") or "").toString(),
+                      crumb=crumb, readOnly=True)
+            self._refresh_title()
+            self.update_status()
+            return
         lang = core.lang_for(buf["name"]) if buf.get("name") else None
-        self._set(currentKind="file", mediaKind="", mediaPath="", crumb=crumb,
+        self._set(currentKind="file", mediaKind="", mediaPath="",
+                  modelPath="", modelUrl="", crumb=crumb,
                   readOnly=bool(buf.get("readonly")), langId=lang or "",
                   lang=self._lang_label(buf["name"], lang))
         if self.highlighter is not None:
@@ -420,11 +441,12 @@ class EditorMixin:
         return QUrl.fromLocalFile(out).toString()
 
     def set_media_info(self, text):
-        """MediaView reports e.g. '1920 x 1080 px' / 'PDF · 9 pages'. Kept on
+        """MediaView / Viewer3D report e.g. '1920 x 1080 px' / 'PDF · 9
+        pages' / '3D · 4 parts'. Kept on
         the buffer (tab switches restore it) and applied on the next turn of
         the event loop -- QML calls this from inside a binding update."""
         buf = self.current_buffer()
-        if buf is not None and buf.get("kind") == "media":
+        if buf is not None and buf.get("kind") in ("media", "3d"):
             buf["media_info"] = str(text)
         QTimer.singleShot(0, lambda: self._alive and self.update_status())
 
@@ -595,6 +617,11 @@ class EditorMixin:
             ext = buf["name"].rsplit(".", 1)[-1].upper() if "." in buf["name"] else ""
             self._set(statusPos=buf.get("media_info") or "media", statusEnc="binary",
                       statusLang="PDF" if media == "pdf" else (ext or "Media"))
+            return
+        if buf and buf.get("kind") == "3d":
+            ext = buf["name"].rsplit(".", 1)[-1].upper() if "." in buf["name"] else ""
+            self._set(statusPos=buf.get("media_info") or "3D", statusEnc="binary",
+                      statusLang=ext or "3D")
             return
         self._update_status_text()
 

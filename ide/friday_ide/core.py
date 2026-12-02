@@ -579,11 +579,15 @@ VIDEO_EXT = {"mp4", "mkv", "mov", "avi", "webm", "wmv", "flv", "m4v"}
 FONT_EXT = {"ttf", "otf", "woff", "woff2", "eot"}
 BINARY_EXT = {"exe", "dll", "so", "dylib", "bin", "o", "a", "class", "pyc",
               "wasm"}
+# 3D models the IDE opens in its 3D viewer pane (Viewer3D.qml): glTF/GLB
+# via Qt's glTF scene importer, FBX + OBJ via Qt's assimp scene importer.
+VIEWER_3D_EXT = {"glb", "gltf", "fbx", "obj"}
 
 CAT_COLOR = {
     "image": "#26a69a", "archive": "#c9a227", "audio": "#8e6bd6",
     "video": "#d16ba5", "font": "#7e8ba3", "binary": "#7a7a7a",
-    "pdf": "#e5252a", "folder": "#aaa8a4", "default": "#9aa0a6",
+    "pdf": "#e5252a", "folder": "#aaa8a4", "3d": "#3d8bfd",
+    "default": "#9aa0a6",
 }
 
 # filenames without a useful extension
@@ -612,6 +616,8 @@ def category(ext):
         return "video"
     if ext in FONT_EXT:
         return "font"
+    if ext in VIEWER_3D_EXT:
+        return "3d"
     if ext in BINARY_EXT:
         return "binary"
     return "code" if ext in SPEC else "default"
@@ -634,7 +640,8 @@ def key_for(filename):
 
 
 _CAT_MONO = {"image": "IMG", "archive": "ZIP", "audio": "AUD", "video": "VID",
-             "font": "FNT", "binary": "BIN", "pdf": "PDF", "default": ""}
+             "font": "FNT", "binary": "BIN", "pdf": "PDF", "3d": "3D",
+             "default": ""}
 
 
 def file_icon(filename, is_dir=False):

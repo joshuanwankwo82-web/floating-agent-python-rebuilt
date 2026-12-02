@@ -132,11 +132,34 @@ Rectangle {
         StackLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            currentIndex: ide.state.currentKind === "file" ? 1 : ide.state.currentKind === "media" ? 2 : 0
+            currentIndex: ide.state.currentKind === "file" ? 1
+                        : ide.state.currentKind === "media" ? 2
+                        : ide.state.currentKind === "3d" ? 3 : 0
 
             EmptyState { }
             EditorView { id: code }
             MediaView { }
+
+            // 3D model viewer (GLB / glTF / FBX / OBJ). Loaded through a
+            // Loader so a machine without Qt WebEngine degrades to a
+            // card (same pattern as the PDF pane) instead of breaking the IDE.
+            Item {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Loader {
+                    id: v3dLoader
+                    anchors.fill: parent
+                    active: ide.state.currentKind === "3d"
+                    source: "Viewer3D.qml"
+                }
+                ColumnLayout {
+                    anchors.centerIn: parent
+                    visible: v3dLoader.status === Loader.Error
+                    spacing: 12
+                    Text { text: "The 3D viewer (Qt WebEngine) isn't available in this install."; color: ide.colors.fg_dim; Layout.alignment: Qt.AlignHCenter }
+                    FlatButton { Layout.alignment: Qt.AlignHCenter; text: "Open with the system viewer"; primary: true; onClicked: ide.call("open_externally", []) }
+                }
+            }
         }
     }
 

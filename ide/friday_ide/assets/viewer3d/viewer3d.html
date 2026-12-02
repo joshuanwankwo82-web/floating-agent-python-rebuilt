@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Friday 3D viewer</title>
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+               background: #1e1e1e; font-family: "Segoe UI", sans-serif; }
+  #stage { width: 100%; height: 100%; }
+  #hint { position: fixed; left: 10px; bottom: 8px; color: rgba(255,255,255,.45);
+          font-size: 11px; user-select: none; }
+  #spinner { position: fixed; left: 50%; top: 50%; transform: translate(-50%,-50%);
+             color: #bbb; font-size: 13px; letter-spacing: .4px; }
+</style>
+<script src="three.min.js"></script>
+<script src="GLTFLoader.js"></script>
+<script src="fflate.min.js"></script>
+<script src="FBXLoader.js"></script>
+<script src="OBJLoader.js"></script>
+<script src="OrbitControls.js"></script>
+</head>
+<body>
+<div id="stage"></div>
+<div id="spinner">Loading 3D model&hellip;</div>
+<div id="hint">drag to orbit &middot; right-drag to zoom &middot; middle-drag to pan</div>
+<script>
+"use strict";
+/* Friday's 3D viewer page. Params: model (file url), name, bg (css color).
+   Reports to the IDE through window.__V3D__ = {status, format, parts, error}. */
+(function () {
+  var out = { status: "loading", format: "", parts: 0, error: "", name: "" };
+  window.__V3D__ = out;
+  var q = {};
+  location.search.replace(/^\?/, "").split("&").forEach(function (kv) {
+    var i = kv.indexOf("=");
+    if (i > 0) q[kv.slice(0, i)] = decodeURIComponent(kv.slice(i + 1));
+  });
+  var modelUrl = q.model || "";
+  var name = (q.name || "model").toLowerCase();
+  var ext = name.split(".").pop();
+  out.name = q.name || "";   // so the IDE can drop stale reports from a
+                             // previous model's in-flight poll callback
+
+  if (!modelUrl) { out.status = "error"; out.error = "no model given";
+    document.getElementById("spinner").textContent = "No model."; return; }
+  if (!(ext === "glb" || ext === "gltf" || ext === "fbx" || ext === "obj")) {
+    out.status = "error"; out.error = "unsupported format: " + ext;
+    document.getElementById("spinner").textContent = out.error; return; }
+  out.format = ext.toUpperCase();
+
+  var bg = q.bg || "#1e1e1e";
+  var stage = document.getElementById("stage");
+  var spinner = document.getElementById("spinner");
+
+  var scene = new THREE.Scene();
+  var camera = new THREE.PerspectiveCamera(
+      45, stage.clientWidth / Math.max(1, stage.clientHeight), 0.01, 5000);
+  camera.position.set(3, 2.2, 4.5);
+
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x3a3f4a, 0.95));
+  var key = new THREE.DirectionalLight(0xffffff, 0.85);
+  key.position.set(5, 10, 7); scene.add(key);
+  var fill = new THREE.DirectionalLight(0xbfd0e0, 0.35);
+  fill.position.set(-6, 3, -4); scene.add(fill);
+
+  var renderer = null, controls = null, mixer = null;
+  var clock = new THREE.Clock();
+
+  function fail(msg) {
+    out.status = "error"; out.error = String(msg);
+    spinner.textContent = "Can't open this model: " + out.error;
+  }
+
+  function frame() {
+    requestAnimationFrame(frame);
+    if (!renderer || !controls) return;
+    if (mixer) mixer.update(clock.getDelta());
+    controls.update();
+    renderer.render(scene, camera);
+  }
+  frame();
+
+  // WebGL contexts can take a few tries to come up on software rasterizers
+  // (and on GPUs waking from sleep) -- retry instead of failing outright.
+  (function makeRenderer(attempt) {
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+    } catch (e) { renderer = null; }
+    if (!renderer && attempt < 6) {
+      spinner.textContent = "Starting WebGL… (try " + (attempt + 1) + ")";
+      setTimeout(function () { makeRenderer(attempt + 1); }, 400);
+      return;
+    }
+    if (!renderer) {
+      out.status = "error"; out.error = "WebGL could not start";
+      spinner.textContent = out.error;
+      return;
+    }
+    renderer.setPixelRatio(window.devicePixelRatio || 1);
+    renderer.setSize(stage.clientWidth, stage.clientHeight);
+    renderer.setClearColor(new THREE.Color(bg), 1);
+    stage.appendChild(renderer.domElement);
+
+    controls = new THREE.OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+
+    spinner.textContent = "Loading 3D model…";
+    load();   // render surface ready -- only now fetch the model
+  })(0);
+
+  function adopt(object, parts) {
+    // center + uniform-scale the model into a comfortable view box
+    var box = new THREE.Box3().setFromObject(object);
+    if (box.isEmpty()) { fail("the model has no visible geometry"); return; }
+    var size = box.getSize(new THREE.Vector3());
+    var center = box.getCenter(new THREE.Vector3());
+    var maxDim = Math.max(size.x, size.y, size.z) || 1;
+    var scale = 2.6 / maxDim;
+    object.position.sub(center).multiplyScalar(scale);
+    object.traverse(function (o) { if (o.isMesh || o.isSkinnedMesh) {
+        o.frustumCulled = false; } });
+    scene.add(object);
+    camera.position.set(3, 2.2, 4.5);
+    controls.target.set(0, 0, 0);
+    controls.update();
+    if (object.animations && object.animations.length) {
+      mixer = new THREE.AnimationMixer(object);
+      mixer.clipAction(object.animations[0]).play();
+    }
+    spinner.style.display = "none";
+    out.status = "ready";
+    out.parts = parts || 0;
+  }
+
+  function load() {
+    if (ext === "glb" || ext === "gltf") {
+      new THREE.GLTFLoader().load(modelUrl, function (gltf) {
+        adopt(gltf.scene, (gltf.scene.children || []).length || 1);
+      }, undefined, function (err) {
+        fail((err && err.message) || "glTF load failed");
+      });
+    } else if (ext === "fbx") {
+      new THREE.FBXLoader().load(modelUrl, function (obj) {
+        adopt(obj, (obj.children || []).length || 1);
+      }, undefined, function (err) {
+        fail((err && err.message) || "FBX load failed");
+      });
+    } else {
+      new THREE.OBJLoader().load(modelUrl, function (obj) {
+        adopt(obj, (obj.children || []).length || 1);
+      }, undefined, function (err) {
+        fail((err && err.message) || "OBJ load failed");
+      });
+    }
+  }
+
+  window.addEventListener("resize", function () {
+    if (!renderer) return;
+    camera.aspect = stage.clientWidth / Math.max(1, stage.clientHeight);
+    camera.updateProjectionMatrix();
+    renderer.setSize(stage.clientWidth, stage.clientHeight);
+  });
+})();
+</script>
+</body>
+</html>

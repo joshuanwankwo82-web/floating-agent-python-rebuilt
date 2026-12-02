@@ -37,7 +37,10 @@ from friday_overlay.pills import MinimizedPill, set_palette as _set_pill_palette
 _set_pill_palette(C)
 THEME_NAMES = tuple(THEMES)
 
-_LAZY = {"IDEApp": ("friday_ide.app", "IDEApp")}
+_LAZY = {"IDEApp": ("friday_ide.app", "IDEApp"),
+         "ensure_webengine": ("friday_ide.app", "ensure_webengine"),
+         "enable_webengine_file_access": ("friday_ide.app",
+                                          "enable_webengine_file_access")}
 
 
 def __getattr__(name):

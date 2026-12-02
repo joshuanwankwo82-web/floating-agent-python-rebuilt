@@ -44,7 +44,8 @@ _DYING = set()
 _DEFAULT_STATE = {
     "title": APP_NAME, "rootDir": "", "workspaceName": "", "noFolder": False,
     "currentIndex": -1, "currentKind": "", "mediaKind": "", "mediaPath": "",
-    "mediaUrl": "", "agentStatus": "", "agentKind": "", "monoFamily": "monospace",
+    "mediaUrl": "", "modelPath": "", "modelUrl": "",
+    "agentStatus": "", "agentKind": "", "monoFamily": "monospace",
     "uiFamily": "sans-serif",
     "readOnly": False, "crumb": "", "lang": "", "langId": "",
     "statusPos": "", "statusLang": "", "statusEnc": "",
@@ -75,17 +76,59 @@ def _pick_font(names):
     return names[-1]
 
 
+_WEBENGINE = {"tried": False, "ok": False}
+
+
+def ensure_webengine():
+    """Initialize Qt WebEngine ONCE, BEFORE a QApplication exists, so the
+    IDE's 3D viewer pane (GLB/FBX through the bundled three.js page) can
+    exist. Returns True when usable; False leaves the IDE unaffected (the
+    pane then explains what's missing). Mirrors friday_browser's init."""
+    if _WEBENGINE["tried"]:
+        return _WEBENGINE["ok"]
+    _WEBENGINE["tried"] = True
+    try:
+        import qt_panel_bridge as _bridge
+        _bridge.prepare_qt_libraries()
+        os.environ.setdefault("QTWEBENGINE_DISABLE_SANDBOX", "1")
+        from PySide6.QtWebEngineQuick import QtWebEngineQuick
+        QtWebEngineQuick.initialize()
+        _WEBENGINE["ok"] = True
+    except Exception as exc:  # noqa: BLE001
+        print(f"[IDE] 3D viewer: Qt WebEngine isn't available ({exc})")
+    return _WEBENGINE["ok"]
+
+
+def enable_webengine_file_access():
+    """After the QApplication exists: let the local viewer page read local
+    model files (three.js loads GLB/FBX via XHR from a file:// page).
+    Default-profile scoped; harmless for the browser panel (remote pages
+    still cannot touch local files)."""
+    try:
+        from PySide6.QtWebEngineCore import (QWebEngineProfile,  # noqa: F401
+                                             QWebEngineSettings)
+        s = QWebEngineProfile.defaultProfile().settings()
+        s.setAttribute(QWebEngineSettings.WebAttribute.
+                       LocalContentCanAccessFileUrls, True)
+        _WEBENGINE["ok"] = True
+    except Exception:  # noqa: BLE001
+        pass
+    return _WEBENGINE["ok"]
+
+
 def _qt_app():
     """Friday's running Qt app, or (standalone `python ide.py`) a new one."""
     from PySide6.QtGui import QGuiApplication
     app = QGuiApplication.instance()
     if app is None:
+        ensure_webengine()                     # BEFORE the QApplication
         import qt_panel_bridge as bridge
         bridge.prepare_qt_libraries()
         from PySide6.QtWidgets import QApplication
         app = QApplication(sys.argv[:1])
         app.setApplicationName(APP_NAME)
         app.setQuitOnLastWindowClosed(True)
+    enable_webengine_file_access()             # after the app exists
     return app
 
 
