@@ -36,10 +36,15 @@ skills/
     frontmatter `name` + `description`, then the body) is **indexed,
     not pre-loaded**: the loader lists its trigger description, and
     Friday reads the full `SKILL.md` with `read_file` when a step
-    matches it. This is what lets a 13-system, ~290KB library exist
+    matches it. This is what lets a 34-system, ~960KB library exist
     without blowing the per-step prompt.
   - any other `.md` file directly in the subfolder is injected in
     full.
+- **Group folders** (a subfolder with no `SKILL.md` of its own, e.g.
+  `frontend/ui-design/` holding 21 trend skills) are recursed one
+  level further: each skill folder's `SKILL.md` inside is indexed the
+  same way; everything else in the group (`examples/`, `research/`,
+  reference `README`s) stays on disk for on-demand reads.
 - **Folders starting with `_`** (e.g. `frontend/_docs/`) and
   **reference code** (`.css`/`.js`/`.html`, `src/`, `demo/`,
   `references/`) are never injected — they stay on disk; Friday reads

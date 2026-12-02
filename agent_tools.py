@@ -4252,6 +4252,10 @@ def ide_get_dev_skill(structure: str) -> str:
       SKILL.md with read_file when a step matches it. That keeps 13
       ~20KB skills out of every prompt while their trigger
       descriptions still ride along.
+    - a GROUP folder (a subfolder with NO SKILL.md of its own, e.g.
+      frontend/ui-design/ holding 21 trend skills) is recursed one
+      level further: each skill folder's SKILL.md inside it is indexed
+      the same way; everything else in the group stays on disk.
 
     Folders starting with "_" (e.g. _docs/) are reference-only and
     never read. Reference code (.css/.js/.html, src/, demo/,
@@ -4294,18 +4298,38 @@ def ide_get_dev_skill(structure: str) -> str:
             if n.startswith(("_", ".")) or not _ide_app.fs.is_dir(
                     f"{root_rel}/{n}"):
                 continue
-            for s in sorted(_ide_app.fs.list(f"{root_rel}/{n}") or []):
-                if not s.lower().endswith(".md"):
-                    continue          # reference code stays on disk
-                rel = f"{root_rel}/{n}/{s}"
-                body = str(_ide_app.fs.read(rel)).strip()
-                if s.upper() == "SKILL.MD":
+            base = f"{root_rel}/{n}"
+            entries = sorted(_ide_app.fs.list(base) or [])
+            md_entries = [s for s in entries if s.lower().endswith(".md")]
+            if any(s.lower() == "skill.md" for s in md_entries):
+                # a skill folder: SKILL.md is indexed, other .md injects
+                for s in md_entries:
+                    rel = f"{base}/{s}"
+                    body = str(_ide_app.fs.read(rel)).strip()
+                    if s.lower() == "skill.md":
+                        fm_name, fm_desc = _skill_frontmatter(body)
+                        index.append(
+                            f"- [{rel}] {fm_name or n} -- "
+                            f"{fm_desc or body[:200]}")
+                    else:
+                        parts.append(f"[{rel}]\n{body}")
+                continue
+            # a GROUP folder (e.g. frontend/ui-design/ holding 21 trend
+            # skills): the SKILL.md of each skill folder one level down
+            # is indexed; everything else in the group stays on disk
+            for s in entries:
+                sub = f"{base}/{s}"
+                if s.startswith(("_", ".")) or not _ide_app.fs.is_dir(sub):
+                    continue
+                for g in sorted(_ide_app.fs.list(sub) or []):
+                    if g.lower() != "skill.md":
+                        continue      # examples/, research/ on disk only
+                    rel = f"{sub}/{g}"
+                    body = str(_ide_app.fs.read(rel)).strip()
                     fm_name, fm_desc = _skill_frontmatter(body)
                     index.append(
-                        f"- [{rel}] {fm_name or n} -- "
+                        f"- [{rel}] {fm_name or s} -- "
                         f"{fm_desc or body[:200]}")
-                else:
-                    parts.append(f"[{rel}]\n{body}")
     except Exception as exc:  # noqa: BLE001
         return f"Error reading the dev skills subfolders: {exc}"
     if not parts and not index:

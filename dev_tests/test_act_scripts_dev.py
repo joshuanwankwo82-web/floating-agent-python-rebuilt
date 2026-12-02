@@ -278,6 +278,23 @@ def main():
                   "grid.css" not in sub and "display: grid" not in sub)
             check("_docs folders are reference-only",
                   "_docs" not in sub and "Never injected" not in sub)
+            ws.seed("skills/dev/backend/motion-pack/README.md",
+                    "# Motion pack\nGroup reference only.\n")
+            ws.seed("skills/dev/backend/motion-pack/wipe/SKILL.md",
+                    "---\nname: wipe-motion\ndescription: Wipe "
+                    "transitions. Use when sections hand off. Triggers "
+                    "on: \"wipe\".\n---\n\n# Wipe\nOne wipe law.\n")
+            ws.seed("skills/dev/backend/motion-pack/wipe/examples/wipe.css",
+                    ".wipe { transform: scaleX(0); }\n")
+            grp = at.ide_get_dev_skill("backend")
+            check("a GROUP folder's skill SKILL.mds are indexed one "
+                  "level deeper",
+                  "- [skills/dev/backend/motion-pack/wipe/SKILL.md] "
+                  "wipe-motion -- Wipe transitions." in grp
+                  and "One wipe law." not in grp)
+            check("group reference .md and example code stay on disk",
+                  "Group reference only" not in grp
+                  and "wipe.css" not in grp)
             check("top-level .md still injects before the index",
                   sub.index("[skills/dev/backend/00-base.md]")
                   < sub.index("services/SKILL.md"))
