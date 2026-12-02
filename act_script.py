@@ -878,11 +878,12 @@ report stays debate.)
 plan a batch of tasks, clean up or organize the list, review it and \
 report -- governed one batch at a time by the To-Do Act Script. (A \
 single "add milk" belongs to the plain todo tools, not here.)
-- dev_task: a real SOFTWARE BUILD in the open workspace -- full stack, \
-frontend, backend or database -- carried out phase by phase (scaffold \
+- dev_task: a real SOFTWARE BUILD in the open workspace -- a website, \
+landing page, dashboard, web/mobile app UI, full stack, backend API \
+or database work -- multi-file, carried out phase by phase (scaffold \
 -> frontend -> backend -> database -> contracts -> integrate -> \
-verify) by the Development Act Script. (A small focused change stays \
-ide_task; a huge dependent pipeline stays sequential.)
+verify) by the Development Act Script. (A one-file tweak or single \
+component stays ide_task; a huge dependent pipeline stays sequential.)
 - fan_out: breadth / independent perspectives -- research questions, \
 weighing options, wanting several independent takes merged into one.
 - debate: a single whole artifact where quality matters more than speed \

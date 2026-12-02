@@ -2560,12 +2560,18 @@ TOOL_SCHEMAS = [
         "function": {
             "name": "ide_get_dev_skill",
             "description": (
-                "Read one development structure's hand-written skill from "
-                "the open workspace: skills/dev/<structure>/*.md in "
-                "filename order (fullstack, database, backend or "
-                "frontend). These are the user's own engineering standard "
-                "for that structure -- follow them over your defaults. If "
-                "no files exist yet, say so."
+                "Read one development structure's skill from the open "
+                "workspace (fullstack, database, backend or frontend). "
+                "Returns the structure's own .md files IN FULL (the "
+                "frontend build roadmap, for example), the DESIGN-SYSTEM "
+                "SKILL LIBRARY index -- 13 design systems and 21 UI "
+                "trend/motion skills, one line each with its trigger "
+                "description -- and the motion component catalog. Indexed "
+                "skill BODIES are not included: when the current work "
+                "matches a system or a component, read that SKILL.md or "
+                ".tsx with ide_read_file and follow it. These are the "
+                "user's own engineering standard -- follow them over your "
+                "defaults; if nothing exists yet, say so."
             ),
             "parameters": {
                 "type": "object",

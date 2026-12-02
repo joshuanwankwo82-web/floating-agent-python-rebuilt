@@ -298,6 +298,24 @@ def main():
             check("top-level .md still injects before the index",
                   sub.index("[skills/dev/backend/00-base.md]")
                   < sub.index("services/SKILL.md"))
+            ws.seed("scratch-1.tmp", "temp debris\n")
+            ws.seed("site/notes copy 2.txt", "duplicate debris\n")
+            ws.seed("untitled-1.html", "<p></p>\n")
+            ws.seed("skills/dev/backend/keep.md", "# legit\n")
+            leaks = dev.SCRIPT._leaked_files()
+            check("the leak gate finds working debris, not real files",
+                  "scratch-1.tmp" in leaks
+                  and "site/notes copy 2.txt" in leaks
+                  and "untitled-1.html" in leaks
+                  and not any(x == "README.md" for x in leaks)
+                  and not any("keep.md" in x for x in leaks))
+            clipped = dev._clip_skill("line one\n" + "x" * 60
+                                      + "\nline three", cap=30)
+            check("skill clipping cuts at a line boundary and discloses",
+                  clipped.startswith("line one")
+                  and "characters were not shown" in clipped
+                  and "line three" not in clipped
+                  and dev._clip_skill("short", cap=30) == "short")
         finally:
             ws.restore()
             detach_fs()

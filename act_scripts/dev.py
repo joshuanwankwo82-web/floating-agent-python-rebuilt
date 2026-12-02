@@ -105,6 +105,23 @@ _SKILL_CAP = 28000         # chars of skill text injected per phase --
                            # 143-component motion catalog (frontend
                            # injects ~24.3k today)
 
+
+def _clip_skill(skill, cap=_SKILL_CAP):
+    """Cut injected skill text at a LINE BOUNDARY under the cap -- never
+    mid-word, never silently: the reader is told what was dropped and
+    that the files on disk remain complete."""
+    if len(skill) <= cap:
+        return skill
+    cut = skill.rfind("\n", 0, cap)
+    if cut <= 0:
+        cut = cap
+    dropped = len(skill) - cut
+    return (skill[:cut]
+            + f"\n\n[The injected skill was cut here to fit this prompt: "
+              f"{dropped} characters were not shown. The files on disk "
+              "are complete -- read the specific file(s) you need with "
+              "read_file.]")
+
 _TEST_RE = re.compile(
     r"\b(pytest|python\s+-m\s+pytest|unittest|manage\.py\s+test|"
     r"npm\s+(run\s+)?test|npx\s+(jest|vitest)|jest|vitest|"
@@ -118,6 +135,13 @@ _MIGRATE_RE = re.compile(
     r"\b(migrate|migrations?|alembic|prisma\s+(migrate|db)|"
     r"sequelize|knex|flyway|liquibase|CREATE\s+TABLE|ALTER\s+TABLE|"
     r"INSERT\s+INTO|sqlite3?\b|psql|mysql)\b", re.I)
+# Working debris that must never ship inside the user's project:
+# editor/temp leftovers, Friday's untitled buffers, the FS's own
+# duplicate naming ("name copy", "name copy 2").
+_JUNK_NAME_RE = re.compile(
+    r"(^|[\\/])(untitled-[^\\/]*|scratch-[^\\/]*|copy of [^\\/]*|"
+    r"[^\\/]*\.tmp|[^\\/]*\.bak|[^\\/]*\.swp|[^\\/]*\.orig|"
+    r"[^\\/]* copy( \d+)?(\.[^\\/]*)?)$", re.I)
 # "deploy" rides along only when the ask asks for it (post-MVP by
 # design) -- never on a bare mention of the app's subject.
 _DEPLOY_ASK_RE = re.compile(
@@ -189,6 +213,11 @@ asked for against a MOCKED API client (one interface module, typed \
 stubs); the backend and database then implement it, the contracts \
 phase locks the shared shapes, and integration swaps the mocks for \
 real endpoints.
+- On frontend/full-stack builds schedule the reads: every design \
+system this UI touches gets its SKILL.md read BEFORE that UI is \
+written; a trend system when the ask names a look; motion components \
+when the ask names animation -- and states, feedback, responsiveness \
+and accessibility land before verify.
 - One responsibility per file; small files that name their purpose.
 - Name exact paths in each step ("create backend/models.py", not "add \
 the models").
@@ -232,6 +261,10 @@ Rules:
 - PHASE-RULE
 - EXPLORER-POLICY
 - Follow the structure skill below when it conflicts with your own taste.
+- No leaks: never copy skill text into files, replies or the report -- \
+reference files by path. Reference code (skill examples/, the motion \
+library) is read and then ADAPTED into the project's own style, never \
+pasted wholesale; its useReducedMotion respect survives adaptation.
 - If the last step failed, read the real file and fix it. If there's \
 truly no way forward, use stuck."""
 
@@ -381,7 +414,7 @@ class DevScript(ide_script.IdeScript):
         if skill:
             lines.append(f"Structure skill ({self._phase_structure(run)}) "
                          f"-- hand-written by the user; follow it:\n"
-                         + skill.replace("\n", "\n  ")[:_SKILL_CAP])
+                         + _clip_skill(skill).replace("\n", "\n  "))
         else:
             lines.append(
                 "Structure skill: none written yet "
@@ -439,6 +472,24 @@ class DevScript(ide_script.IdeScript):
                 text.startswith("Error") or text.startswith("Agent Mode"):
             return ""
         return text
+
+    def _leaked_files(self):
+        """Working debris sitting inside the user's project (any folder,
+        the user's own skills/ library excluded) -- a build ships clean."""
+        try:
+            text = str(ide_script._tools().ide_workspace_tree())
+        except Exception:  # noqa: BLE001
+            return []
+        if text.startswith("Error") or text.startswith("(empty"):
+            return []
+        junk = []
+        for line in text.splitlines():
+            p = line.strip()
+            if not p or p.startswith(("skills/", ".friday")):
+                continue
+            if _JUNK_NAME_RE.search(p):
+                junk.append(p)
+        return junk[:6]
 
     def _root_listing(self):
         try:
@@ -538,6 +589,13 @@ class DevScript(ide_script.IdeScript):
             return False, ("the build is missing compulsory file(s): "
                            + ", ".join(missing) + " -- every build ends with "
                            "README.md, .gitignore and a dependency manifest")
+        junk = self._leaked_files()
+        if junk:
+            return False, ("leftover/scratch files are sitting inside the "
+                           "project: " + ", ".join(junk)
+                           + " -- a build ships clean with no working "
+                           "debris: remove them (ask before deleting "
+                           "anything) or move them out of the project")
         if "deploy" in phases:
             deploy_files = [f for s in (run.info.get("snapshots") or [])
                             if s.get("phase") == "deploy"
