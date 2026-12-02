@@ -99,10 +99,11 @@ _MANIFESTS = ("package.json", "requirements.txt", "pyproject.toml",
               "composer.json", "Gemfile")
 
 _SKILL_ROOT = "skills/dev"
-_SKILL_CAP = 24000         # chars of skill text injected per phase --
-                           # sized for the user's one-file curriculum
-                           # plus the 34-system design/trend index
-                           # (frontend injects ~19.1k today)
+_SKILL_CAP = 28000         # chars of skill text injected per phase --
+                           # sized for the user's one-file curriculum,
+                           # the 34-system design/trend index and the
+                           # 143-component motion catalog (frontend
+                           # injects ~24.3k today)
 
 _TEST_RE = re.compile(
     r"\b(pytest|python\s+-m\s+pytest|unittest|manage\.py\s+test|"

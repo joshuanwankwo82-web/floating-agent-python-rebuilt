@@ -36,8 +36,8 @@ skills/
     frontmatter `name` + `description`, then the body) is **indexed,
     not pre-loaded**: the loader lists its trigger description, and
     Friday reads the full `SKILL.md` with `read_file` when a step
-    matches it. This is what lets a 34-system, ~960KB library exist
-    without blowing the per-step prompt.
+    matches it. This is what lets a 34-system, ~2.7MB skill library
+    exist without blowing the per-step prompt.
   - any other `.md` file directly in the subfolder is injected in
     full.
 - **Group folders** (a subfolder with no `SKILL.md` of its own, e.g.
@@ -45,6 +45,13 @@ skills/
   level further: each skill folder's `SKILL.md` inside is indexed the
   same way; everything else in the group (`examples/`, `research/`,
   reference `README`s) stays on disk for on-demand reads.
+- **Reference component libraries** (e.g. `frontend/motion/`, 143
+  animated React components) carry no SKILL.md at all — the loader
+  injects nothing from them. They are linked through an injected
+  **catalog** file instead (e.g. `frontend/10-motion-library.md`:
+  what the library is, its dependencies, the read-the-.tsx-on-demand
+  rule, and the full component list). Keep catalogs compact — every
+  character rides every build step.
 - **Folders starting with `_`** (e.g. `frontend/_docs/`) and
   **reference code** (`.css`/`.js`/`.html`, `src/`, `demo/`,
   `references/`) are never injected — they stay on disk; Friday reads
