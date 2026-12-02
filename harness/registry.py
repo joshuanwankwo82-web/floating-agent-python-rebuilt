@@ -34,10 +34,7 @@ READ_TOOLS = frozenset({
     "ide_search_workspace", "ide_get_terminal_output", "ide_list_tasks",
     "ide_get_active_tab_content", "ide_list_open_tabs", "ide_git_status",
     "ide_analyze_file_for_deletion", "ide_analyze_folder_for_deletion",
-    "ide_get_frontend_skill", "ide_get_frontend_design_research",
-    "ide_list_frontend_skills", "ide_get_frontend_skill_doc",
-    "ide_get_backend_skill", "ide_get_storage_skill", "ide_frontend_deal",
-    "ide_frontend_check_page",
+    "ide_get_backend_skill", "ide_get_storage_skill",
 })
 
 # Leaves the machine or destroys data with no undo. ide_delete_file/
@@ -71,7 +68,7 @@ TOOL_TIMEOUTS_S = {
     "browser_run_task": 900, "browser_login": 600,
     "ide_build_project": 600, "ide_run_project": 300, "ide_run_file": 300,
     "ide_run_task": 600, "ide_clone_repository": 600,
-    "ide_run_act_script": 1800, "ide_frontend_install_kit": 180,
+    "ide_run_act_script": 1800,
     "generate_image": 300, "generate_video": 900, "check_ai_models": 180,
     "create_web_account": 300, "check_email": 60, "read_email": 60,
 }

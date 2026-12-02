@@ -1,0 +1,80 @@
+/* src/styles/tokens/primitive-tokens.css
+ * Semantic tokens for Native-First Core UI Primitives (Light, Dark & Forced-Colors).
+ */
+:root {
+  color-scheme: light;
+
+  /* Ergonomic pointer & touch targets (WCAG 2.5.8 24px AA min / 2.5.5 44px comfortable) */
+  --target-min-aa: 1.5rem;      /* 24px */
+  --target-comfortable: 2.75rem;/* 44px */
+
+  /* Radii & Focus Ring */
+  --prim-radius-sm: 0.5rem;     /* 8px — buttons, inputs */
+  --prim-radius-md: 0.75rem;    /* 12px — cards, dialogs, popovers */
+  --prim-radius-pill: 9999px;   /* badges */
+  --focus-ring-color: #1d4ed8;
+
+  /* Surfaces, Ink & WCAG 1.4.11 >= 3:1 Control Borders */
+  --prim-canvas: #f8fafc;
+  --prim-surface: #ffffff;
+  --prim-surface-subtle: #f1f5f9;
+  --prim-ink: #0f172a;
+  --prim-ink-muted: #475569;
+  --prim-border-subtle: #e2e8f0;
+  --prim-border-control: #64748b; /* >= 3:1 against #ffffff */
+
+  /* Brand & Semantic Status Trios */
+  --prim-accent: #1d4ed8;
+  --prim-accent-hover: #1e40af;
+  --prim-accent-fg: #ffffff;
+
+  --status-active-bg: #dcfce7;
+  --status-active-fg: #166534;
+  --status-active-border: #86efac;
+
+  --status-pending-bg: #fef3c7;
+  --status-pending-fg: #92400e;
+  --status-pending-border: #fcd34d;
+
+  --status-danger-bg: #fee2e2;
+  --status-danger-fg: #991b1b;
+  --status-danger-border: #fca5a5;
+  --status-danger-solid: #b91c1c;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --focus-ring-color: #60a5fa;
+  --prim-canvas: #0b1120;
+  --prim-surface: #111827;
+  --prim-surface-subtle: #1e293b;
+  --prim-ink: #f8fafc;
+  --prim-ink-muted: #94a3b8;
+  --prim-border-subtle: rgb(248 250 252 / 0.14);
+  --prim-border-control: #94a3b8;
+
+  --prim-accent: #3b82f6;
+  --prim-accent-hover: #2563eb;
+  --prim-accent-fg: #ffffff;
+
+  --status-active-bg: rgb(22 101 52 / 0.35);
+  --status-active-fg: #bbf7d0;
+  --status-active-border: rgb(134 239 172 / 0.45);
+
+  --status-pending-bg: rgb(146 64 14 / 0.35);
+  --status-pending-fg: #fde68a;
+  --status-pending-border: rgb(252 211 77 / 0.45);
+
+  --status-danger-bg: rgb(153 27 27 / 0.35);
+  --status-danger-fg: #fecaca;
+  --status-danger-border: rgb(252 165 165 / 0.45);
+  --status-danger-solid: #f87171;
+}
+
+@media (forced-colors: active) {
+  :root {
+    --prim-border-subtle: CanvasText;
+    --prim-border-control: ButtonBorder;
+  }
+}

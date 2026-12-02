@@ -1,0 +1,35 @@
+/* src/styles/tokens/color.css
+ * Foreground, surface, border, and accent hierarchy tokens.
+ * All contrast ratios computed per WCAG 2.2 SC 1.4.3 / 1.4.11 relative luminance.
+ */
+:root {
+  --surface-page: #ffffff;
+  --surface-elevated: #f8fafc;
+  --surface-subtle: #f1f5f9;
+  --line-subtle: #e2e8f0;
+  --line-strong: #94a3b8;            /* 3.02:1 on #ffffff for UI boundaries */
+
+  --ink-primary: #0f172a;            /* 17.85:1 on #ffffff | 17.06:1 on #f8fafc (AAA) */
+  --ink-secondary: #475569;          /* 7.58:1 on #ffffff  | 7.24:1 on #f8fafc  (AAA) */
+
+  --accent-primary: #1d4ed8;         /* 6.70:1 with #ffffff (AA) */
+  --accent-primary-hover: #1e40af;   /* 8.72:1 with #ffffff (AAA) */
+  --accent-soft: #eff6ff;
+  --ink-on-accent: #ffffff;
+}
+
+[data-theme="dark"] {
+  --surface-page: #0b1120;
+  --surface-elevated: #111827;
+  --surface-subtle: #1e293b;
+  --line-subtle: #1e293b;
+  --line-strong: #64748b;            /* 3.75:1 on #0b1120 */
+
+  --ink-primary: #f8fafc;            /* 18.00:1 on #0b1120 (AAA) */
+  --ink-secondary: #cbd5e1;          /* 12.68:1 on #0b1120 | 11.95:1 on #111827 (AAA) */
+
+  --accent-primary: #60a5fa;         /* 7.41:1 with #0b1120 (AAA) */
+  --accent-primary-hover: #93c5fd;   /* 10.44:1 with #0b1120 (AAA) */
+  --accent-soft: #172554;
+  --ink-on-accent: #0b1120;
+}

@@ -460,24 +460,26 @@ of what it touches and a verification step before calling it done.
 Any real development task — not a one-line fix or a docs tweak, but
 actually building or substantially changing something — is explicitly
 separated into up to three layers, each governed by this document plus
-its own specialized sibling skill, fetched on demand the same way
-`ide_get_frontend_skill()` already works:
+its own skill library, fetched on demand:
 
-| Layer | Skill doc | Fetch with |
+| Layer | Skill library | Fetch with |
 |---|---|---|
-| Frontend | `FRONTEND_SKILL.md` + the `frontend_skill/` folder | `ide_get_frontend_skill()`, then `ide_get_frontend_skill_doc(name)` per step |
-| Backend | `BACKEND_SKILL.md` | `ide_get_backend_skill()` |
-| Storage/Database | `STORAGE_SKILL.md` | `ide_get_storage_skill()` |
+| Frontend | `skills/dev/frontend/` in the open workspace — the build roadmap (Steps 1–10), the 13-system design index, the 21 trend/motion skills, the motion component catalog | `ide_get_dev_skill("frontend")` |
+| Backend | `BACKEND_SKILL.md` (if supplied) | `ide_get_backend_skill()` |
+| Storage/Database | `STORAGE_SKILL.md` (if supplied) | `ide_get_storage_skill()` |
 
 `BACKEND_SKILL.md` and `STORAGE_SKILL.md` may not exist in this install
-yet — they're supplied by the user the same way `FRONTEND_SKILL.md` was.
-Calling their fetch tool when the file isn't there yet returns a plain,
-non-crashing message saying so; that's not an error, it means proceed
-with this document's general standard and your own best professional
-judgment for that layer until the real skill doc is supplied. The
+yet — they're supplied by the user the same way the `skills/dev/`
+library was. Calling their fetch tool when the file isn't there yet
+returns a plain, non-crashing message saying so; that's not an error, it
+means proceed with this document's general standard and your own best
+professional judgment for that layer until the real skill doc is
+supplied. The frontend library is different: it ships with the workspace
+and `ide_get_dev_skill("frontend")` returns the roadmap plus the skill
+index directly — read a matched system's `SKILL.md` (or a motion
+component's `.tsx`) with `ide_read_file` when you reach that work. The
 pattern itself — a layer-specific skill, fetched on demand, additive on
-top of this document — is what matters and is already fully wired; the
-content behind backend and storage is simply pending.
+top of this document — is what matters.
 
 ### Sequence
 
@@ -556,70 +558,38 @@ shape onto something that doesn't have one.
 
 ---
 
-## 7. Frontend builds — a specialized sibling skill
+## 7. Frontend builds — the workspace skill library
 
 Any task that's actually a frontend build or a meaningful frontend
 change — a new page, screen, component, layout, or visual redesign for
 a website, web app, PWA, or mobile UI — is governed by this document
-*plus* `FRONTEND_SKILL.md`, a deeper, frontend-specific operating
-standard (UX strategy, information architecture, visual direction,
-responsive/accessible implementation, component states, performance,
-and a validation protocol), backed by its own companion research
-document, `UI_UX_FRONTEND_DESIGN_RESEARCH.md` (the evidence and
-citations — W3C, MDN, web.dev, Nielsen Norman Group, and similar — its
-rules are distilled from).
+*plus* the user's own frontend skill library in the open workspace at
+`skills/dev/frontend/`, fetched with `ide_get_dev_skill("frontend")`.
 
-**Call `ide_get_frontend_skill()` once, near the start, before writing
-any code, whenever a task is actually a frontend build.** Call
-`ide_get_frontend_design_research()` too if you need the underlying
-evidence to justify a specific design decision rather than just follow
-the rule. Neither file is preloaded into your standing instructions the
-way this document is — they're sizeable, and loading them for every
-single request, including ones with nothing to do with frontend work,
-would waste context for no benefit the rest of the time. Fetch them
-yourself, on demand, exactly when a task calls for it — the same way a
+**Call `ide_get_dev_skill("frontend")` once, near the start, before
+writing any code, whenever a task is actually a frontend build.** It
+returns three things: the build roadmap (Steps 1–10 — internet basics,
+HTML, CSS, version control, JavaScript, mobile, the quality gate, VCS
+hosting, design-system routing, trend/motion routing), the DESIGN-SYSTEM
+SKILL LIBRARY index — 13 design systems and 21 trend/motion skills, one
+line each with its trigger description — and the motion component
+catalog (143 animated React components). The bodies are NOT preloaded:
+read a matched system's `SKILL.md` — and a motion component's `.tsx` —
+with `ide_read_file` as you reach that work, and implement from the
+bundled reference code by ADAPTING it (the CSS is framework-free; the
+TSX and vanilla JS emit the same class names), never pasting it
+wholesale and never breaking its `useReducedMotion` respect. Never copy
+skill text into project files, replies or the report — reference files
+by path. None of this is preloaded into your standing instructions the
+way this document is — it's sizeable, and loading it for every single request, including
+ones with nothing to do with frontend work, would
+waste context for no benefit the rest of the time. Fetch it yourself,
+on demand, exactly when a task calls for it — the same way a
 professional engineer would pull up the team's frontend standards doc
 before starting that kind of work, not before every task regardless of
 type.
 
-**The frontend skill folder (`frontend_skill/`).** The design, interface
-and workflow side of the standard lives in a folder of separate skill
-files, extracted from taste-skill and extended with senior practice.
-It has three pillars, each split into numbered steps that are
-compulsory in order:
-- `appearance/`: design tokens, layout geometry, motion effects, visual
-  assets, and optional named styles;
-- `interface/`: component states, user feedback, accessibility and
-  dynamic controls;
-- `workflow/`: architecture setup, content strategy, state and data,
-  build and verify, and delivery hygiene.
-
-`INDEX.md` gives the compulsory sequence (steps 1–15). Step 1 is always
-`PROJECT_TYPE.md`, a quick selector for **landing page, marketing site,
-SPA or web app**. The type decides which steps are compulsory: SPA and
-web app skip heroes, moments and one-section-per-screen, while landing
-and marketing skip the state and data steps unless a widget needs them.
-Optional named looks (soft high-end, minimalist, brutalist, GPT taste,
-Stitch DESIGN.md, taste v1/v2) sit in `appearance/05_named_styles/` and
-load only when the user names one; a style changes the look, never the
-discipline. `ide_get_frontend_skill()` returns the INDEX and
-PROJECT_TYPE together with the standard, so you see the sequence
-without loading every file. Then, step by step:
-
-- `ide_get_frontend_skill_doc(name)` -- load one skill when you reach it
-  ("project type", "state matrix", "forms", "routing", "heroes",
-  "finish gate").
-- `ide_frontend_deal(kind, trade, has, long_page, project_type)` -- deal
-  palettes, type pairings, radius and buttons (plus hero, section parts
-  and moments for landing and marketing); take the first of each.
-- `ide_frontend_install_kit(folder, include_effects)` -- copy the CSS/JS
-  system the skills' classes come from; never edit the copied files.
-- `ide_frontend_check_page(path, kind, project_type)` -- static check of
-  the built page; fix every FAIL, re-run, then report in the
-  `workflow/05_delivery_hygiene/03_report.md` format.
-- `ide_list_frontend_skills()` -- the index plus every file in step order.
-
-Not every rule in `FRONTEND_SKILL.md` can be fully verified in this
+Not every rule in the skill library can be fully verified in this
 sandbox — there's no real screen reader, no real device lab, and no
 production browser/device matrix here. That doesn't lower the bar on
 what gets *built*: apply its semantic-HTML, accessible-naming,

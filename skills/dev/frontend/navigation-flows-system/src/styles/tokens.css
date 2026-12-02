@@ -1,0 +1,33 @@
+/* src/styles/tokens.css
+ * Navigation & wayfinding tokens: heights, z-layers, focus rings, and state pairs.
+ * Contrast verified per WCAG 2.2 SC 1.4.3 (text >= 4.5:1) & SC 1.4.11 (UI/focus >= 3:1).
+ */
+:root {
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Geometry & hit targets */
+  --nav-height: 4rem;               /* 64px stable masthead — prevents CLS on route swap */
+  --sidebar-width: 16rem;           /* 256px local navigation rail */
+  --target-min: 2.75rem;            /* 44px minimum touch target */
+  --focus-ring: 2px solid #1d4ed8;
+  --focus-offset: 2px;
+
+  /* Z-index scale (named layers, never magic 99999) */
+  --z-sticky-nav: 20;
+  --z-dropdown: 30;
+  --z-drawer: 40;
+  --z-skip-link: 60;
+
+  /* Surface, ink, and active state tokens */
+  --surface-page: #ffffff;
+  --surface-subtle: #f8fafc;
+  --surface-active: #eff6ff;
+  --border-subtle: #e2e8f0;
+  --border-strong: #94a3b8;
+  --ink-primary: #0f172a;           /* 17.85:1 on #ffffff */
+  --ink-secondary: #475569;         /*  7.58:1 on #ffffff */
+  --ink-separator: #64748b;         /* Decorative CSS separator */
+  --accent-primary: #1d4ed8;        /*  6.70:1 on #ffffff | 6.08:1 on #eff6ff */
+  --ink-on-accent: #ffffff;
+}

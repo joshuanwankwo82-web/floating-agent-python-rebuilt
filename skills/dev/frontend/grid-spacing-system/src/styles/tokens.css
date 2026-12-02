@@ -1,0 +1,16 @@
+/* Spacing scale, fluid gutter, and container max-width tokens (:root) */
+:root {
+  --space-unit: 0.25rem;
+  --space-1: calc(var(--space-unit) * 1);   /* 4px  */
+  --space-2: calc(var(--space-unit) * 2);   /* 8px  */
+  --space-3: calc(var(--space-unit) * 3);   /* 12px */
+  --space-4: calc(var(--space-unit) * 4);   /* 16px */
+  --space-6: calc(var(--space-unit) * 6);   /* 24px */
+  --space-8: calc(var(--space-unit) * 8);   /* 32px */
+  --space-12: calc(var(--space-unit) * 12); /* 48px */
+
+  /* Zoom-safe fluid gutter & section rhythm (rem + vw) */
+  --gutter: clamp(1rem, 0.75rem + 1.5vw, 2rem);
+  --section-gap: clamp(2rem, 1.5rem + 2.5vw, 4rem);
+  --container-max: 80rem;
+}

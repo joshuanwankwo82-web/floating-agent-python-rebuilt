@@ -1,0 +1,62 @@
+/* ==========================================================================
+   Motion, Easing & Compositor Tokens (WCAG 2.2 AA + Vestibular Safe)
+   ========================================================================== */
+
+:root {
+  color-scheme: light;
+
+  /* 1. Purposeful Duration Scale (routine UI stays crisp inside 90ms–300ms) */
+  --duration-press: 90ms;       /* Active press down / release */
+  --duration-micro: 150ms;      /* Tooltips, icon swaps, focus/hover state changes */
+  --duration-exit: 190ms;       /* Exit faster (~80% of entry) so dismissal feels snappy */
+  --duration-enter: 240ms;      /* Drawers, modals, popovers settling into rest */
+  --duration-continuous: 900ms; /* Indeterminate spinners & progress loops */
+
+  /* 2. Physical Easing Curves */
+  --ease-enter: cubic-bezier(0.22, 1, 0.36, 1); /* Decelerates smoothly into rest (ease-out family) */
+  --ease-out-ui: ease-out;                       /* Standard crisp entry/settle */
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);       /* Accelerates cleanly off-screen (ease-in family) */
+  --ease-linear: linear;                         /* Strictly for continuous spinners / progress */
+
+  /* 3. Focus & Surface Tokens (Light) */
+  --focus-ring: #1d4ed8;
+  --focus-halo: #ffffff;
+  --surface-canvas: #f8fafc;
+  --surface-card: #ffffff;
+  --surface-subtle: #f1f5f9;
+  --ink-primary: #0f172a;
+  --ink-muted: #475569;
+  --border-subtle: #e2e8f0;
+  --border-control: #94a3b8;
+  --tooltip-bg: #0f172a;
+  --tooltip-fg: #ffffff;
+  --backdrop-scrim: rgb(15 23 42 / 0.42);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --focus-ring: #60a5fa;
+  --focus-halo: #0b1120;
+  --surface-canvas: #0b1120;
+  --surface-card: #111827;
+  --surface-subtle: #1e293b;
+  --ink-primary: #f8fafc;
+  --ink-muted: #94a3b8;
+  --border-subtle: rgb(248 250 252 / 0.14);
+  --border-control: #64748b;
+  --tooltip-bg: #f8fafc;
+  --tooltip-fg: #0f172a;
+  --backdrop-scrim: rgb(2 6 23 / 0.65);
+}
+
+/* 4. OS Reduced-Motion Token Override
+   0.01ms (rather than 0s) collapses visible motion while still firing
+   transitionend / getAnimations() promises cleanly in JS controllers. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-press: 0.01ms;
+    --duration-micro: 80ms;
+    --duration-exit: 80ms;
+    --duration-enter: 100ms;
+  }
+}

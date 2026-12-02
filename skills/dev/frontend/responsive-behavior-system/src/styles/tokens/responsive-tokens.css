@@ -1,0 +1,68 @@
+/* ==========================================================================
+   Responsive Fluid, Viewport & Touch-Target Tokens (WCAG 2.2 AA Compliant)
+   - Every fluid clamp() pairs `rem` + `vw`/`cqi` (never raw `vw` alone) so
+     200%–400% browser zoom always scales text cleanly (WCAG 1.4.4 / 1.4.10).
+   ========================================================================== */
+
+:root {
+  color-scheme: light;
+
+  /* 1. Zoom-Safe Fluid Spacing & Shell Measure */
+  --space-gutter: clamp(1rem, 0.75rem + 1.5vw, 2rem);
+  --space-cluster: clamp(0.75rem, 0.6rem + 0.8vw, 1.25rem);
+  --shell-max-inline: 90rem;
+  --prose-max-inline: 68ch;
+
+  /* 2. Zoom-Safe Fluid Typography Scale (rem + vw) */
+  --text-body: clamp(0.95rem, 0.9rem + 0.25vw, 1.0625rem);
+  --text-card-title: clamp(0.95rem, 0.9rem + 0.25vw, 1.125rem);
+  --text-metric: clamp(1.25rem, 1.1rem + 0.8vw, 1.75rem);
+  --text-display: clamp(1.45rem, 1.2rem + 1.2vw, 2.15rem);
+
+  /* 3. Touch & Pointer Hit-Target Floors (WCAG 2.5.8 AA = 24px, 2.5.5 AAA = 44px) */
+  --target-aa-floor: 1.5rem;      /* 24px CSS minimum */
+  --target-comfortable: 2.75rem;  /* 44px ergonomic touch standard */
+  --target-gap-min: 0.5rem;       /* 8px buffer prevents adjacent mis-taps */
+
+  /* 4. Light Theme Surface & Focus Tokens */
+  --focus-ring: #1d4ed8;
+  --focus-halo: #ffffff;
+  --surface-canvas: #f8fafc;
+  --surface-card: #ffffff;
+  --surface-subtle: #f1f5f9;
+  --ink-primary: #0f172a;
+  --ink-muted: #475569;
+  --border-subtle: #e2e8f0;
+  --border-control: #cbd5e1;
+  --accent-primary: #1d4ed8;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --focus-ring: #60a5fa;
+  --focus-halo: #0b1120;
+  --surface-canvas: #0b1120;
+  --surface-card: #111827;
+  --surface-subtle: #1e293b;
+  --ink-primary: #f8fafc;
+  --ink-muted: #94a3b8;
+  --border-subtle: rgb(248 250 252 / 0.14);
+  --border-control: #475569;
+  --accent-primary: #3b82f6;
+}
+
+/* Foundational responsive box & media reset */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+img,
+picture,
+video,
+svg {
+  display: block;
+  max-inline-size: 100%;
+  block-size: auto;
+}

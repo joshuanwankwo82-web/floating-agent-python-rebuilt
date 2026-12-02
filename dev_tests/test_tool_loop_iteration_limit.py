@@ -126,12 +126,12 @@ def part_d_reported_scenario():
              "checkout.html", "data.json", "README.md", "favicon.svg", "about.html"]
 
     def script():
-        return ([reply("", call("ide_get_frontend_skill"))]
+        return ([reply("", call("ide_get_dev_skill"))]
                 + [reply(f"Writing {f}", call("ide_write_file", path=f, content="x"))
                    for f in files]
                 + [reply("The ecommerce frontend is built: 11 files.")])
 
-    agent_tools.TOOL_FUNCTIONS.setdefault("ide_get_frontend_skill", lambda **kw: "skill")
+    agent_tools.TOOL_FUNCTIONS.setdefault("ide_get_dev_skill", lambda **kw: "skill")
     WRITES.clear()
     r_old, _ = _run(script(), harness.Budget(max_steps=5))
     check("under the OLD cap of 5 this realistic build does not finish",

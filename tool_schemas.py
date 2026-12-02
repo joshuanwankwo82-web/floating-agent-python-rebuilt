@@ -1620,172 +1620,11 @@ TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
-            "name": "ide_get_frontend_skill",
-            "description": (
-                "Load Friday's full professional frontend operating standard "
-                "(FRONTEND_SKILL.md) -- UX strategy, information architecture, "
-                "visual direction, responsive/accessible implementation, "
-                "component states, performance, and validation -- for "
-                "websites, web apps, PWAs, and mobile UI. Call this once near "
-                "the start of any real frontend build or meaningful "
-                "frontend change, before writing code. Not preloaded into "
-                "standing instructions since it's large and only sometimes "
-                "relevant -- fetch it yourself when a task actually calls "
-                "for it."
-            ),
-            "parameters": {"type": "object", "properties": {}},
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "ide_get_frontend_design_research",
-            "description": (
-                "Load the companion research document behind the frontend "
-                "skill (UI_UX_FRONTEND_DESIGN_RESEARCH.md) -- the evidence "
-                "and citations (W3C/MDN/web.dev/NN-G and similar) the "
-                "frontend skill's rules are distilled from. Call this when "
-                "you need to justify a specific design decision with real "
-                "evidence, not as a routine first step."
-            ),
-            "parameters": {"type": "object", "properties": {}},
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "ide_list_frontend_skills",
-            "description": "List Friday's frontend skill folder (frontend_skill/: appearance, interface, workflow): the INDEX (the compulsory step-by-step sequence, steps 1-15, and the tools) and every skill file in step order. Use it to find the name of a skill to load with ide_get_frontend_skill_doc.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "include_source": {
-                        "type": "boolean",
-                        "description": "Also list the upstream taste-skill originals (loadable as source/<name>)."
-                    }
-                }
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "ide_get_frontend_skill_doc",
-            "description": "Load ONE file from Friday's frontend skill folder, when you reach its step (not the whole folder up front). Accepts PROJECT_TYPE (step 1 selector), a path (appearance/02_layout_geometry/02_heroes, interface/01_component_states/02_state_matrix), a short name (heroes, state matrix, feedback, forms, controls, routing, project setup, build sequence, finish gate), a pillar (appearance, interface, workflow), a classic style (brutalist, minimalist, stitch), an upstream original (source/motion, source/sections-library) or a library file (palettes.json, type.json, heroes.json).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "name": {
-                        "type": "string",
-                        "description": "The skill to load."
-                    }
-                },
-                "required": [
-                    "name"
-                ]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "ide_frontend_deal",
-            "description": "Deal the design system from Friday's curated library: three trade-fit palettes, three type pairings, radius and button look, plus (landing/marketing) the hero, section parts (nav, footer, close, rhythm, mark) and motion moment(s), away from this workspace's history. Returns the ready <head> block (font link + :root tokens). Take the FIRST palette and pairing; never pick colours or fonts by taste.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "kind": {
-                        "type": "string",
-                        "description": "software | gaming | tech | product | service | place (aliases like saas, ai, cafe, clinic, shop work)."
-                    },
-                    "trade": {
-                        "type": "string",
-                        "description": "What the business is in plain words, e.g. 'bakery', 'law firm', 'developer tools'."
-                    },
-                    "has": {
-                        "type": "string",
-                        "description": "Comma-separated material the brief really has: photo, ui, film, object, setting."
-                    },
-                    "long_page": {
-                        "type": "boolean",
-                        "description": "True for 8+ sections (two moments)."
-                    },
-                    "dark": {
-                        "type": "boolean",
-                        "description": "Ask for a dark page (tech kinds only)."
-                    },
-                    "record": {
-                        "type": "boolean",
-                        "description": "Save the deal to the workspace history (default true)."
-                    },
-                    "project_type": {
-                        "type": "string",
-                        "description": "landing | marketing | spa | web app (PROJECT_TYPE.md). SPA and web app get palette, type, radius and buttons only."
-                    }
-                },
-                "required": [
-                    "kind"
-                ]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "ide_frontend_install_kit",
-            "description": "Copy the frontend CSS/JS system (system.css/js, starter.html, ui cards and fragments, motion, layout, icons, backgrounds, moments, diagrams) into the open workspace so the classes the frontend skills use exist. Never edit the copied kit files.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "folder": {
-                        "type": "string",
-                        "description": "Workspace-relative folder (default 'assets')."
-                    },
-                    "overwrite": {
-                        "type": "boolean",
-                        "description": "Replace files that already exist (default false)."
-                    },
-                    "include_effects": {
-                        "type": "boolean",
-                        "description": "Also copy effects, fx components and scenes: software, gaming and tech pages ONLY."
-                    }
-                }
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "ide_frontend_check_page",
-            "description": "Statically check a built page against the frontend skills: head tags, lang, alt, labels, heading order, tabindex, link targets, copy slop, banned fonts, violet, effects on non-tech kinds, scroll reveals, carousels, image sizing and weight. Returns CHECK: PASS or each FAIL/WARN with its fix and what still needs a visual check. Fix every FAIL and re-run.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {
-                        "type": "string",
-                        "description": "Workspace-relative page path (default 'index.html')."
-                    },
-                    "kind": {
-                        "type": "string",
-                        "description": "software, gaming, tech, product, service, place, or 'app' for an application."
-                    },
-                    "project_type": {
-                        "type": "string",
-                        "description": "landing | marketing | spa | web app. SPA and web app skip the website-only rules."
-                    }
-                }
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
             "name": "ide_get_backend_skill",
             "description": (
                 "Load Friday's professional backend operating standard "
                 "(BACKEND_SKILL.md) -- API design, data flow, auth, error "
-                "handling, validation -- the backend sibling of "
-                "ide_get_frontend_skill. Call this once near the start of "
+                "handling, validation. Call this once near the start of "
                 "any real backend build or meaningful backend change, "
                 "before writing code. May not exist in this install yet "
                 "(returns a plain message saying so, not an error) if the "
@@ -1802,8 +1641,7 @@ TOOL_SCHEMAS = [
             "description": (
                 "Load Friday's professional storage/database operating "
                 "standard (STORAGE_SKILL.md) -- schema design, migrations, "
-                "query/indexing discipline, data integrity, validation -- "
-                "the storage/database sibling of ide_get_frontend_skill. "
+                "query/indexing discipline, data integrity, validation. "
                 "Call this once near the start of any real storage/database "
                 "build or schema change, before writing code. May not "
                 "exist in this install yet (returns a plain message saying "

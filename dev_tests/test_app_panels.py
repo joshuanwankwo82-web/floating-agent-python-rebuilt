@@ -523,14 +523,14 @@ def part_b():
           "Chrome (minimized)" in listing and "Scratchpad (minimized)" in listing)
 
     active_on = {f.__name__ for f in at.get_active_gemini_tools()}
-    check("131 tools active while Agent Mode is on (64 original + 12 new IDE "
-          "tools + 7 new memory/task tools + 2 new frontend-skill tools + "
-          "3 new Build Protocol tools + 15 new general-purpose browser_* tools + "
-          "1 new ide_run_act_script tool + 1 ide_workspace_task + "
-          "1 ide_run_dev_task (the Development Act Script) + 1 "
-          "ide_get_dev_skill + 2 web-login tools + 15 access tools + "
-          "1 ide_progress_update tool + 5 frontend skills-folder tools)",
-          len(active_on) == 131)
+    check("124 tools active while Agent Mode is on (the old bundled "
+          "frontend-skill tool family -- ide_get_frontend_skill, "
+          "ide_get_frontend_design_research, ide_list_frontend_skills, "
+          "ide_get_frontend_skill_doc, ide_frontend_deal, "
+          "ide_frontend_check_page, ide_frontend_install_kit -- is "
+          "removed, replaced by the user's skills/dev/ library + "
+          "ide_get_dev_skill)",
+          len(active_on) == 124)
     for name in ("open_app", "list_open_apps", "minimize_app", "restore_app",
                  "close_app", "add_task"):
         check(f"{name} still active while on", name in active_on)

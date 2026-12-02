@@ -1,0 +1,110 @@
+/* src/styles/tokens/semantic.css
+ * Tier 2 — Semantic Intent Tokens (Light default, OS Dark, manual [data-theme], Forced-Colors).
+ * Every text pair verified >= 4.5:1 (WCAG 1.4.3) and UI boundary >= 3:1 (WCAG 1.4.11).
+ */
+:root,
+[data-theme="light"] {
+  color-scheme: light dark;
+
+  /* Neutral surfaces & boundaries (~60-90% of UI surface area) */
+  --bg-canvas: var(--gray-50);
+  --bg-surface: var(--white);
+  --bg-surface-raised: var(--gray-100);
+  --border-subtle: var(--gray-300);      /* Decorative divider */
+  --border-control: var(--gray-400);     /* 3.49:1 on #ffffff (Passes SC 1.4.11) */
+
+  /* Neutral foreground hierarchy */
+  --text-primary: var(--gray-950);       /* 19.79:1 on #ffffff (AAA) */
+  --text-secondary: var(--gray-600);     /*  5.74:1 on #ffffff | 5.50:1 on --gray-50 (AA) */
+
+  /* Brand primary & secondary actions */
+  --brand-primary: var(--blue-600);      /*  5.18:1 with #ffffff (AA) */
+  --brand-primary-hover: var(--blue-700);/*  7.02:1 with #ffffff (AAA) */
+  --brand-secondary: var(--violet-600);  /*  5.63:1 with #ffffff (AA) */
+  --brand-secondary-subtle: var(--violet-100);
+  --text-on-brand: var(--white);
+  --focus-ring: var(--brand-primary);
+
+  /* Coordinated status trios (surface + border + foreground) */
+  --status-success-bg: var(--green-100);
+  --status-success-border: var(--green-800);
+  --status-success-fg: var(--green-800); /*  7.91:1 on --green-100 (AAA) */
+
+  --status-warning-bg: var(--amber-100);
+  --status-warning-border: var(--amber-800);
+  --status-warning-fg: var(--amber-800); /*  7.49:1 on --amber-100 (AAA) */
+
+  --status-error-bg: var(--red-100);
+  --status-error-border: var(--red-700);
+  --status-error-fg: var(--red-700);     /*  5.38:1 on --red-100 (AA) */
+
+  --status-info-bg: var(--blue-100);
+  --status-info-border: var(--blue-800);
+  --status-info-fg: var(--blue-800);     /*  7.46:1 on --blue-100 (AAA) */
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg-canvas: var(--gray-950);        /* Layered obsidian slate, never pure #000000 */
+    --bg-surface: var(--gray-900);
+    --bg-surface-raised: var(--gray-800);
+    --border-subtle: oklch(0.320 0.014 250);
+    --border-control: oklch(0.540 0.014 250); /* 3.50:1 on --gray-900 (Passes SC 1.4.11) */
+
+    --text-primary: var(--gray-50);      /* 16.96:1 on --gray-900 (AAA, halation-safe) */
+    --text-secondary: oklch(0.740 0.010 250); /* 7.68:1 on --gray-900 (AAA) */
+
+    --brand-primary: var(--blue-500);    /*  6.18:1 with --gray-950 (AA) */
+    --brand-primary-hover: var(--blue-400);
+    --brand-secondary: var(--violet-400);
+    --brand-secondary-subtle: oklch(0.255 0.055 295);
+    --text-on-brand: var(--gray-950);
+    --focus-ring: var(--blue-400);
+
+    --status-success-bg: var(--green-950);
+    --status-success-border: var(--green-300);
+    --status-success-fg: var(--green-300); /* 10.35:1 on --green-950 */
+
+    --status-warning-bg: var(--amber-950);
+    --status-warning-border: var(--amber-300);
+    --status-warning-fg: var(--amber-300); /* 10.28:1 on --amber-950 */
+
+    --status-error-bg: var(--red-950);
+    --status-error-border: var(--red-300);
+    --status-error-fg: var(--red-300);     /*  9.26:1 on --red-950 */
+
+    --status-info-bg: oklch(0.245 0.055 255);
+    --status-info-border: oklch(0.845 0.095 252);
+    --status-info-fg: oklch(0.845 0.095 252); /* 10.05:1 */
+  }
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-canvas: var(--gray-950);
+  --bg-surface: var(--gray-900);
+  --bg-surface-raised: var(--gray-800);
+  --border-subtle: oklch(0.320 0.014 250);
+  --border-control: oklch(0.540 0.014 250);
+  --text-primary: var(--gray-50);
+  --text-secondary: oklch(0.740 0.010 250);
+  --brand-primary: var(--blue-500);
+  --brand-primary-hover: var(--blue-400);
+  --brand-secondary: var(--violet-400);
+  --brand-secondary-subtle: oklch(0.255 0.055 295);
+  --text-on-brand: var(--gray-950);
+  --focus-ring: var(--blue-400);
+  --status-success-bg: var(--green-950);
+  --status-success-border: var(--green-300);
+  --status-success-fg: var(--green-300);
+  --status-warning-bg: var(--amber-950);
+  --status-warning-border: var(--amber-300);
+  --status-warning-fg: var(--amber-300);
+  --status-error-bg: var(--red-950);
+  --status-error-border: var(--red-300);
+  --status-error-fg: var(--red-300);
+  --status-info-bg: oklch(0.245 0.055 255);
+  --status-info-border: oklch(0.845 0.095 252);
+  --status-info-fg: oklch(0.845 0.095 252);
+}

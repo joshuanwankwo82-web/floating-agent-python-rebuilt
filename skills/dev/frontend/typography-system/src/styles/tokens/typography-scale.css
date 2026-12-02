@@ -1,0 +1,44 @@
+/* src/styles/tokens/typography-scale.css
+ * Fluid Modular Type Scale, Unitless Line-Height, Inverse Tracking & Reading Measure.
+ * Root stays at 100% (never 62.5%) so user browser font preferences are respected.
+ */
+:root {
+  /* Font stacks */
+  --font-sans: "Inter Variable", "Inter Fallback", system-ui, -apple-system, sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+
+  /* Fluid Type Scale (vw ALWAYS paired with rem for WCAG 1.4.4 200% zoom compliance) */
+  --text-xs: clamp(0.75rem, 0.72rem + 0.15vw, 0.8125rem);    /* 12px -> 13px */
+  --text-sm: clamp(0.875rem, 0.84rem + 0.18vw, 0.9375rem);   /* 14px -> 15px */
+  --text-base: clamp(1rem, 0.96rem + 0.22vw, 1.125rem);      /* 16px -> 18px */
+  --text-lg: clamp(1.125rem, 1.05rem + 0.4vw, 1.375rem);     /* 18px -> 22px */
+  --text-xl: clamp(1.375rem, 1.2rem + 0.9vw, 1.875rem);      /* 22px -> 30px */
+  --text-2xl: clamp(1.625rem, 1.35rem + 1.4vw, 2.375rem);    /* 26px -> 38px */
+  --text-display: clamp(2rem, 1.5rem + 2.5vw, 3.5rem);       /* 32px -> 56px */
+
+  /* Crisp non-fluid UI control tokens (predictable density for buttons, inputs & tabs) */
+  --text-ui-sm: 0.875rem;                                    /* 14px stable */
+  --text-ui-md: 1rem;                                        /* 16px stable (prevents iOS input auto-zoom) */
+
+  /* Variable-font calibrated weights */
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 650;
+  --weight-bold: 750;
+
+  /* Unitless line-height ratios (children inherit ratio, never fixed px line boxes) */
+  --leading-tight: 1.12;    /* Display headlines */
+  --leading-snug: 1.3;      /* Section headings & compact UI controls */
+  --leading-normal: 1.6;    /* Long-form prose (>= 1.5 per WCAG 1.4.8 / 1.4.12) */
+
+  /* Size-inverse letter-spacing (tracking) */
+  --tracking-display: -0.025em;
+  --tracking-heading: -0.015em;
+  --tracking-normal: 0em;
+  --tracking-caps: 0.06em;  /* Short uppercase micro-labels (5-8% extra tracking) */
+
+  /* Cross-screen reading measure (55-75 characters optimal) */
+  --measure-narrow: 45ch;
+  --measure-prose: 65ch;
+  --measure-wide: 75ch;
+}

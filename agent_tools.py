@@ -463,17 +463,13 @@ _TOOL_STEP_KINDS = {
     "read": {"ide_read_file", "ide_list_folder", "ide_workspace_tree",
              "ide_exists", "ide_search_workspace", "ide_get_active_tab_content",
              "ide_list_open_tabs", "ide_list_tasks", "ide_get_terminal_output",
-             "ide_git_status", "ide_get_frontend_skill",
-             "ide_get_frontend_design_research", "ide_get_backend_skill",
+             "ide_git_status", "ide_get_backend_skill",
              "ide_get_storage_skill", "ide_get_dev_skill",
              "ide_analyze_file_for_deletion",
-             "ide_list_frontend_skills", "ide_get_frontend_skill_doc",
-             "ide_frontend_deal", "ide_frontend_check_page",
              "ide_analyze_folder_for_deletion"},
     "write": {"ide_write_file", "ide_create_file", "ide_edit_file",
               "ide_create_folder", "ide_rename", "ide_copy", "ide_move",
-              "ide_save_file", "ide_save_all", "ide_find_replace",
-              "ide_frontend_install_kit"},
+              "ide_save_file", "ide_save_all", "ide_find_replace"},
     "delete": {"ide_delete_file", "ide_delete_folder"},
     "undo": {"ide_undo", "ide_redo"},
     "git": {"ide_git_init", "ide_git_add", "ide_git_commit", "ide_git_push",
@@ -583,11 +579,6 @@ def _step_label_for_tool(name, args, status="in_progress"):
         "ide_git_commit": ("Committing", "Committed"),
         "ide_git_push": ("Pushing to the remote", "Pushed to the remote"),
         "ide_git_pull": ("Pulling from the remote", "Pulled from the remote"),
-        "ide_get_frontend_skill": ("Loading the frontend standard", "Loaded the frontend standard"),
-        "ide_get_frontend_design_research": ("Loading the design research", "Loaded the design research"),
-        "ide_list_frontend_skills": ("Reading the frontend skills index", "Read the frontend skills index"),
-        "ide_frontend_deal": ("Dealing the palette, type and hero", "Dealt the palette, type and hero"),
-        "ide_frontend_install_kit": ("Installing the frontend kit", "Installed the frontend kit"),
         "ide_get_backend_skill": ("Loading the backend standard", "Loaded the backend standard"),
         "ide_get_storage_skill": ("Loading the storage standard", "Loaded the storage standard"),
         "ide_undo": ("Undoing the last edit", "Undid the last edit"),
@@ -603,10 +594,6 @@ def _step_label_for_tool(name, args, status="in_progress"):
         return pick("Committing", "Committed")
     if name == "ide_clone_repository":
         return pick("Cloning ", "Cloned ") + _code(args.get("url"))
-    if name == "ide_get_frontend_skill_doc":
-        return pick("Loading the frontend skill ", "Loaded the frontend skill ") + _code(args.get("name"))
-    if name == "ide_frontend_check_page":
-        return pick("Checking ", "Checked ") + (_code(args.get("path")) or "the page") + " against the frontend skills"
     base = name[len("ide_"):] if name.startswith("ide_") else name
     words = base.replace("_", " ")
     label = words[:1].upper() + words[1:]
@@ -4095,68 +4082,20 @@ def _read_own_skill_file(filename, label):
     return content or f"{label} ('{filename}') exists but is currently empty."
 
 
-def ide_get_frontend_skill() -> str:
-    """Load FRONTEND_SKILL.md -- Friday's full professional frontend
-    operating standard (UX strategy, information architecture, visual
-    direction, responsive/accessible implementation, component states,
-    performance, and a validation protocol) for websites, web apps,
-    PWAs, and mobile UI (Agent Mode must be on).
-
-    Call this once, near the start of any task that is actually a
-    frontend build or a meaningful frontend change -- a new page,
-    component, layout, or visual redesign -- before writing code, the
-    same way a professional engineer would pull up the team's frontend
-    standards doc before starting that kind of work. Not needed for
-    small copy/content tweaks, pure backend/logic work, or tasks with no
-    user-facing UI at all. This is deliberately NOT preloaded into your
-    standing instructions the way development_skill.md is: it's sizeable
-    (tens of thousands of tokens), and loading it for every single
-    request -- including ones with nothing to do with frontend work --
-    would waste context for no benefit the rest of the time. Fetch it
-    yourself, on demand, exactly when a task actually calls for it. Its
-    own guidance on validating things you may not have the tooling for
-    in this sandbox (no real screen reader, no real device lab) still
-    applies: build to the standard regardless, then report plainly which
-    checks you could and couldn't actually run here -- never claim a
-    check passed that didn't happen.
-
-    See also ide_get_frontend_design_research() for the evidentiary
-    research/citations this standard is built on, useful when you need
-    to justify a specific design decision rather than just follow the
-    rule.
-    """
-    if not is_agent_mode_on():
-        return "Agent Mode / the IDE isn't open right now."
-    standard = _read_own_skill_file("FRONTEND_SKILL.md", "Friday's frontend skill")
-    index = _frontend_skills_index()
-    if not index:
-        return standard
-    selector = _frontend_project_type_text()
-    return (standard + "\n\n---\n\n"
-            "# Frontend skills folder (frontend_skill/: appearance, interface, workflow)\n\n"
-            "The engineering standard above is paired with Friday's frontend skill "
-            "folder. Its INDEX (the compulsory step-by-step sequence) and PROJECT_TYPE "
-            "selector follow. Step 1 is always the project type. Then load one skill at a "
-            "time with ide_get_frontend_skill_doc(name) when you reach its step; deal the "
-            "palette and type with ide_frontend_deal(..., project_type=...); check the "
-            "built page with ide_frontend_check_page(..., project_type=...).\n\n" + index
-            + ("\n\n---\n\n" + selector if selector else ""))
-
-
 def ide_get_backend_skill() -> str:
     """Load BACKEND_SKILL.md -- Friday's professional backend operating
     standard (API design, data flow, auth, error handling, validation
-    protocol), the backend sibling of ide_get_frontend_skill() (Agent
-    Mode must be on).
+    protocol (Agent Mode must be on).
 
     Call this once, near the start of any task that is actually a
     backend build or a meaningful backend change -- an API, a server,
     business logic, auth, a service layer -- before writing code, same
-    reasoning as ide_get_frontend_skill(): it's sizeable and only
+    reasoning: it's sizeable and only
     sometimes relevant, so it's fetched on demand rather than preloaded.
 
     BACKEND_SKILL.md may not exist in this install yet (it's supplied by
-    the user the same way FRONTEND_SKILL.md was) -- if so this returns a
+    the user the same way the skills/dev/ library was) -- if so this
+    returns a
     plain, non-crashing message saying so. That is not an error: proceed
     using development_skill.md's general engineering standard and your
     own best professional judgment for backend work until the real
@@ -4171,18 +4110,19 @@ def ide_get_storage_skill() -> str:
     """Load STORAGE_SKILL.md -- Friday's professional storage/database
     operating standard (schema design, migrations, query/indexing
     discipline, data integrity, validation protocol), the storage/
-    database sibling of ide_get_frontend_skill() (Agent Mode must be
+    database sibling of ide_get_backend_skill() (Agent Mode must be
     on).
 
     Call this once, near the start of any task that is actually a
     storage/database build or a meaningful schema change -- designing
     tables/collections, writing migrations, wiring an ORM, persistence
     logic -- before writing code, same reasoning as
-    ide_get_frontend_skill(): sizeable and only sometimes relevant, so
+    ide_get_backend_skill(): sizeable and only sometimes relevant, so
     it's fetched on demand rather than preloaded.
 
     STORAGE_SKILL.md may not exist in this install yet (it's supplied by
-    the user the same way FRONTEND_SKILL.md was) -- if so this returns a
+    the user the same way the skills/dev/ library was) -- if so this
+    returns a
     plain, non-crashing message saying so. That is not an error: proceed
     using development_skill.md's general engineering standard and your
     own best professional judgment for storage/database work until the
@@ -4191,52 +4131,6 @@ def ide_get_storage_skill() -> str:
     if not is_agent_mode_on():
         return "Agent Mode / the IDE isn't open right now."
     return _read_own_skill_file("STORAGE_SKILL.md", "Friday's storage/database skill")
-
-
-def ide_get_frontend_design_research() -> str:
-    """Load UI_UX_FRONTEND_DESIGN_RESEARCH.md -- the companion research
-    document behind FRONTEND_SKILL.md: durable UX/accessibility/
-    performance standards versus 2026 trend signals, sourced from W3C/
-    MDN/web.dev/Nielsen Norman Group and similar, with the reasoning and
-    citations FRONTEND_SKILL.md's rules are distilled from (Agent Mode
-    must be on).
-
-    Call this when you need the underlying evidence or a citation to
-    justify a specific design decision (for example, deciding whether a
-    glass/neumorphic treatment is appropriate here, or what a WCAG
-    criterion actually requires) -- not as a routine first step the way
-    ide_get_frontend_skill() is. Same reasoning for why this isn't
-    preloaded into your standing instructions: it's large, and only
-    occasionally relevant.
-    """
-    if not is_agent_mode_on():
-        return "Agent Mode / the IDE isn't open right now."
-    return _read_own_skill_file(
-        "UI_UX_FRONTEND_DESIGN_RESEARCH.md", "Friday's frontend design research")
-
-
-def _frontend_kit():
-    """frontend_kit.py (repo root, stdlib only) -- imported lazily so a
-    missing or broken copy never stops agent_tools from loading."""
-    import importlib
-    base = os.path.dirname(os.path.abspath(__file__))
-    if base not in sys.path:
-        sys.path.insert(0, base)
-    return importlib.import_module("frontend_kit")
-
-
-def _frontend_skills_index():
-    try:
-        return _frontend_kit().index_text()
-    except Exception:  # noqa: BLE001
-        return ""
-
-
-def _frontend_project_type_text():
-    try:
-        return _frontend_kit().project_type_text()
-    except Exception:  # noqa: BLE001
-        return ""
 
 
 def ide_get_dev_skill(structure: str) -> str:
@@ -4378,219 +4272,6 @@ def _skill_frontmatter(text: str) -> tuple:
                 desc = val[:280]
         i += 1
     return name, desc
-
-
-def _frontend_workspace_path(rel):
-    """Workspace-confined absolute path for a project-relative ``rel``."""
-    return _ide_app.fs.resolve(rel or ".")
-
-
-def _frontend_history_path():
-    """Friday's per-workspace design-deal history, kept in FRIDAY'S OWN
-    home -- never inside the user's project (a ``.friday/`` metadata
-    folder in their Explorer read as project content). Keyed by a digest
-    of the workspace root, so each project keeps its own palette memory
-    without any file landing in it. Migrates an old in-project
-    .friday/design-history.json if one exists (the file is copied out;
-    the leftover folder is the user's to delete)."""
-    import hashlib
-
-    ws_root = _frontend_workspace_path(".")
-    digest = hashlib.sha1(os.path.abspath(ws_root).lower().encode("utf-8")).hexdigest()[:12]
-    home = (os.environ.get("FRIDAY_MEMORY_PATH")
-            or os.path.join(os.path.expanduser("~"), ".friday"))
-    hist_dir = os.path.join(home, "design-history")
-    path = os.path.join(hist_dir, f"{digest}.json")
-    if not os.path.exists(path):
-        old_path = os.path.join(ws_root, ".friday", "design-history.json")
-        if os.path.isfile(old_path):
-            try:
-                os.makedirs(hist_dir, exist_ok=True)
-                with open(old_path, encoding="utf-8") as fh:
-                    data = fh.read()
-                with open(path, "w", encoding="utf-8") as fh:
-                    fh.write(data)
-            except OSError:
-                pass                                  # keep going without history
-    return path
-
-
-def _frontend_sync_tree():
-    sync = getattr(getattr(_ide_app, "fs", None), "_sync", None)
-    if callable(sync):
-        try:
-            sync()
-        except Exception:  # noqa: BLE001
-            pass
-
-
-def ide_list_frontend_skills(include_source: bool = False) -> str:
-    """List Friday's frontend skill folder (frontend_skill/): the INDEX
-    (the compulsory step-by-step sequence across appearance/, interface/
-    and workflow/, and the tools) followed by every skill file in step
-    order (Agent Mode must be on).
-
-    Call it at the start of a frontend design task if you haven't already
-    seen the index through ide_get_frontend_skill(), or when you need the
-    exact name of a skill to load with ide_get_frontend_skill_doc().
-
-    Args:
-        include_source: Also list the upstream taste-skill originals
-            (references, libraries, hero demos), loadable as "source/<name>".
-    """
-    if not is_agent_mode_on():
-        return "Agent Mode / the IDE isn't open right now."
-    try:
-        fk = _frontend_kit()
-        rows = fk.list_skills(include_source=bool(include_source))
-    except Exception as exc:  # noqa: BLE001
-        return f"Error reading the frontend skills folder: {exc}"
-    if not rows:
-        return "The frontend_skill/ folder isn't present in this install."
-    lines = [fk.index_text(), "", "## Files", ""]
-    lines += [f"- {rel}: {title}" for rel, title in rows if rel != fk.INDEX_FILE]
-    if include_source:
-        lines.append("- (libraries) palettes.json, type.json, heroes.json, moments.json")
-    return "\n".join(lines)
-
-
-def ide_get_frontend_skill_doc(name: str) -> str:
-    """Load ONE file from Friday's frontend skill folder (Agent Mode must
-    be on). Load skills one at a time, when you reach their step -- not
-    the whole folder up front.
-
-    Args:
-        name: "PROJECT_TYPE" (step 1, the selector), a path
-            ("appearance/02_layout_geometry/02_heroes",
-            "interface/01_component_states/02_state_matrix"), a short name
-            ("heroes", "state matrix", "feedback", "forms", "controls",
-            "routing", "project setup", "build sequence", "finish gate"),
-            a pillar ("appearance", "interface", "workflow"), a classic
-            style ("brutalist", "minimalist"), an upstream original
-            ("source/motion", "source/sections-library", "source/hero-split"),
-            or a library file ("palettes.json", "type.json", "heroes.json").
-    """
-    if not is_agent_mode_on():
-        return "Agent Mode / the IDE isn't open right now."
-    try:
-        rel, content = _frontend_kit().read_skill(str(name or ""))
-    except Exception as exc:  # noqa: BLE001
-        return f"Error reading that frontend skill: {exc}"
-    if rel is None:
-        return content
-    return f"[frontend_skill/{rel}]\n\n{content}"
-
-
-def ide_frontend_deal(kind: str, trade: str = "", has: str = "",
-                      long_page: bool = False, dark: bool = False,
-                      record: bool = True, project_type: str = "") -> str:
-    """Deal the design system for a website from Friday's curated library
-    (Agent Mode must be on): three palettes made for the trade, three type
-    pairings, the hero, the section parts (nav, footer, close, rhythm,
-    buttons, mark), the radius and the motion moment(s), away from what
-    this workspace was dealt before (.friday/design-history.json). Returns
-    the ready <head> block (Google Fonts link + :root tokens). Take the
-    FIRST palette and pairing; never pick colours or fonts by taste.
-
-    Args:
-        kind: software | gaming | tech (hardware) | product | service | place
-            (aliases such as saas, ai, cafe, clinic, shop, agency work).
-        trade: What the business is, in plain words ("bakery", "law firm",
-            "bike shop", "developer tools") -- picks trade-fit palettes.
-        has: Comma-separated material the brief really has: photo, ui,
-            film, object, setting (a game without art files). Decides the hero.
-        long_page: True for 8+ sections (deals two moments instead of one).
-        dark: Ask for a dark page (tech kinds only).
-        record: Save this deal to the workspace history (default True).
-        project_type: landing | marketing | spa | web app (PROJECT_TYPE.md).
-            SPA and web app get the palette, type, radius and button look
-            only -- no hero, moments or section parts.
-    """
-    if not is_agent_mode_on():
-        return "Agent Mode / the IDE isn't open right now."
-    try:
-        fk = _frontend_kit()
-        has_list = [h.strip().lower() for h in str(has or "").replace(";", ",").split(",")
-                    if h.strip()]
-        history = _frontend_history_path()
-        d = fk.deal(kind, trade=trade, has=has_list or None, history_path=history,
-                    record=bool(record), dark=(True if dark else None),
-                    long_page=bool(long_page), project_type=str(project_type or ""))
-        out = fk.format_deal(d)
-    except Exception as exc:  # noqa: BLE001
-        return f"Error dealing the design system: {exc}"
-    if record:
-        _frontend_sync_tree()
-    return out
-
-
-def ide_frontend_install_kit(folder: str = "assets", overwrite: bool = False,
-                             include_effects: bool = False) -> str:
-    """Copy the frontend CSS/JS system (taste-skill's kit) into the open
-    workspace (Agent Mode must be on), so the classes the frontend skills
-    use exist: system.css/system.js, starter.html (the page skeleton), ui
-    cards and fragments, motion, layout, icons, backgrounds, moments and
-    diagrams. Never edit the copied kit files; write page CSS after them.
-
-    Args:
-        folder: Workspace-relative folder to copy into (default "assets").
-        overwrite: Replace files that already exist (default False: keep them).
-        include_effects: Also copy effects/ (fx.js + shader grounds),
-            components/ (fx-* parts) and scenes/ -- for software, gaming and
-            tech pages ONLY; leave False for product, service and place.
-    """
-    if not is_agent_mode_on():
-        return "Agent Mode / the IDE isn't open right now."
-    try:
-        fk = _frontend_kit()
-        dest_root = _frontend_workspace_path(".")
-        rel = str(folder or "assets").strip().strip("/\\") or "assets"
-        _frontend_workspace_path(rel)   # workspace-confinement check
-        copied, skipped = fk.install_kit(dest_root, subdir=rel, overwrite=bool(overwrite),
-                                         include_effects=bool(include_effects))
-    except Exception as exc:  # noqa: BLE001
-        return f"Error installing the frontend kit: {exc}"
-    _frontend_sync_tree()
-    tops = sorted({c[len(rel) + 1:].split("/")[0] for c in copied})
-    msg = [f"Installed {len(copied)} kit file(s) into {rel}/"
-           + (f" ({len(skipped)} already there, kept)" if skipped else "") + "."]
-    if tops:
-        msg.append("Folders/files: " + ", ".join(tops[:30]))
-    msg.append(f"Start from {rel}/starter.html. Link order: system.css, ui/cards.css, "
-               "motion/motion.css (then layout/backgrounds/icons as needed), your page CSS last; "
-               "system.js and motion/motion.js as modules.")
-    return "\n".join(msg)
-
-
-def ide_frontend_check_page(path: str = "index.html", kind: str = "",
-                            project_type: str = "") -> str:
-    """Statically check a built page against the frontend skills (Agent
-    Mode must be on): head tags, lang, alt text, field labels, heading
-    order, tabindex, link targets, copy slop and stock phrases, banned
-    fonts, violet, effects/gradients on non-tech kinds, scroll reveals,
-    carousels, image width/height/lazy and weight. Returns "CHECK: PASS" or
-    every FAIL/WARN with its fix, plus what still needs your eyes (section
-    heights, edges, hover, the read-aloud). Fix every FAIL, then re-run.
-
-    Args:
-        path: Workspace-relative path of the page (default "index.html").
-        kind: The business kind (software, gaming, tech, product, service,
-            place) or "app"/"dashboard" for an application.
-        project_type: landing | marketing | spa | web app. SPA and web app
-            skip the website-only rules (hero entrance, moments, share tags,
-            form endpoint, effect-kind).
-    """
-    if not is_agent_mode_on():
-        return "Agent Mode / the IDE isn't open right now."
-    try:
-        fk = _frontend_kit()
-        full = _frontend_workspace_path(path or "index.html")
-        if not os.path.isfile(full):
-            return f"Error: {path} doesn't exist in the workspace."
-        result = fk.check_page(path=full, kind=kind, project_type=project_type)
-        return fk.format_check(result, os.path.relpath(full, _ide_app.fs.root))
-    except Exception as exc:  # noqa: BLE001
-        return f"Error checking the page: {exc}"
 
 
 _BUILD_STATUS_PHASES = ("frontend", "backend", "storage")
@@ -5995,13 +5676,6 @@ GEMINI_TOOLS = [
     ide_save_file,
     ide_save_all,
     ide_list_open_tabs,
-    ide_get_frontend_skill,
-    ide_get_frontend_design_research,
-    ide_list_frontend_skills,
-    ide_get_frontend_skill_doc,
-    ide_frontend_deal,
-    ide_frontend_install_kit,
-    ide_frontend_check_page,
     ide_get_backend_skill,
     ide_get_storage_skill,
     ide_progress_update,
@@ -6146,13 +5820,6 @@ TOOL_FUNCTIONS = {
     "ide_save_file": ide_save_file,
     "ide_save_all": ide_save_all,
     "ide_list_open_tabs": ide_list_open_tabs,
-    "ide_get_frontend_skill": ide_get_frontend_skill,
-    "ide_get_frontend_design_research": ide_get_frontend_design_research,
-    "ide_list_frontend_skills": ide_list_frontend_skills,
-    "ide_get_frontend_skill_doc": ide_get_frontend_skill_doc,
-    "ide_frontend_deal": ide_frontend_deal,
-    "ide_frontend_install_kit": ide_frontend_install_kit,
-    "ide_frontend_check_page": ide_frontend_check_page,
     "ide_get_backend_skill": ide_get_backend_skill,
     "ide_get_storage_skill": ide_get_storage_skill,
     "ide_progress_update": ide_progress_update,
@@ -6231,13 +5898,6 @@ _AGENT_MODE_ONLY_TOOLS = {
     "ide_save_file",
     "ide_save_all",
     "ide_list_open_tabs",
-    "ide_get_frontend_skill",
-    "ide_get_frontend_design_research",
-    "ide_list_frontend_skills",
-    "ide_get_frontend_skill_doc",
-    "ide_frontend_deal",
-    "ide_frontend_install_kit",
-    "ide_frontend_check_page",
     "ide_get_backend_skill",
     "ide_get_storage_skill",
     "ide_progress_update",

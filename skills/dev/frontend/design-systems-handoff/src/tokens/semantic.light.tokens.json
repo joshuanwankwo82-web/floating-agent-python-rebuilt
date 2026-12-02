@@ -1,0 +1,68 @@
+{
+  "$description": "Tier 2 Semantic Tokens (Light Mode) — Intent aliases only; zero raw hex literals",
+  "color": {
+    "$type": "color",
+    "brand": {
+      "primary": {
+        "$value": "{color.brand.700}",
+        "$description": "Primary action and active focus accent"
+      },
+      "primaryHover": {
+        "$value": "{color.brand.800}",
+        "$description": "Primary action hover fill"
+      }
+    },
+    "surface": {
+      "canvas": {
+        "$value": "{color.neutral.50}",
+        "$description": "App background canvas"
+      },
+      "raised": {
+        "$value": "{color.neutral.0}",
+        "$description": "Card, popover, and elevated container surface"
+      },
+      "subtle": {
+        "$value": "{color.neutral.100}",
+        "$description": "Secondary button & subtle hover fill"
+      }
+    },
+    "text": {
+      "primary": {
+        "$value": "{color.neutral.900}",
+        "$description": "Primary body and heading ink (>= 4.5:1)"
+      },
+      "muted": {
+        "$value": "{color.neutral.600}",
+        "$description": "Supporting metadata ink (>= 4.5:1)"
+      },
+      "onBrand": {
+        "$value": "{color.neutral.0}",
+        "$description": "Foreground text over primary brand fill"
+      }
+    },
+    "border": {
+      "subtle": {
+        "$value": "{color.neutral.300}",
+        "$description": "Decorative structural divider only"
+      },
+      "control": {
+        "$value": "{color.neutral.500}",
+        "$description": "Interactive input/button boundary (>= 3:1 WCAG 1.4.11)"
+      },
+      "focus": {
+        "$value": "{color.brand.primary}",
+        "$description": "Keyboard :focus-visible outline"
+      }
+    },
+    "status": {
+      "danger": {
+        "$value": "{color.status.red700}",
+        "$description": "Destructive action and error border/icon role"
+      },
+      "success": {
+        "$value": "{color.status.green700}",
+        "$description": "Confirmed state border/icon role"
+      }
+    }
+  }
+}

@@ -1,0 +1,76 @@
+/* src/styles/tokens/state-tokens.css
+ * Tokens for Interaction States (Hover, Active, Dual-Ring Focus, Disabled)
+ * & Data Lifecycle States (Skeleton Shimmer, Empty & Non-Color-Only Error).
+ */
+:root {
+  color-scheme: light;
+
+  /* Universal Dual-Color Focus Indicator (>= 9:1 between inner halo & outer ring
+   * guarantees >= 3:1 WCAG 1.4.11 contrast over ANY light, dark, or brand surface) */
+  --focus-ring-outer: #1d4ed8;
+  --focus-ring-halo: #ffffff;
+
+  /* WCAG 2.2 SC 2.4.11 Focus Not Obscured clearance for sticky bars */
+  --focus-scroll-margin-top: 4.75rem;
+  --focus-scroll-margin-bottom: 2rem;
+
+  /* Timing tokens (NN/G: 90-150ms snappy active/focus, 140-180ms hover) */
+  --duration-press: 90ms;
+  --duration-hover: 140ms;
+
+  /* Surfaces & Controls */
+  --state-canvas: #f8fafc;
+  --state-surface: #ffffff;
+  --state-surface-hover: #f1f5f9;
+  --state-ink: #0f172a;
+  --state-ink-muted: #475569;
+  --state-border: #e2e8f0;
+  --state-border-strong: #64748b;
+
+  --btn-primary-bg: #1d4ed8;
+  --btn-primary-hover: #1e40af;
+  --btn-primary-fg: #ffffff;
+
+  /* Skeleton shimmer stops */
+  --skeleton-base: #e2e8f0;
+  --skeleton-highlight: #f1f5f9;
+
+  /* Semantic Error State Trio */
+  --state-error-bg: #fef2f2;
+  --state-error-border: #dc2626;
+  --state-error-fg: #7f1d1d;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --focus-ring-outer: #60a5fa;
+  --focus-ring-halo: #0b1120;
+
+  --state-canvas: #0b1120;
+  --state-surface: #111827;
+  --state-surface-hover: #1e293b;
+  --state-ink: #f8fafc;
+  --state-ink-muted: #94a3b8;
+  --state-border: rgb(248 250 252 / 0.14);
+  --state-border-strong: #94a3b8;
+
+  --btn-primary-bg: #2563eb;
+  --btn-primary-hover: #3b82f6;
+  --btn-primary-fg: #ffffff;
+
+  --skeleton-base: #1e293b;
+  --skeleton-highlight: #334155;
+
+  --state-error-bg: rgb(127 29 29 / 0.28);
+  --state-error-border: #f87171;
+  --state-error-fg: #fecaca;
+}
+
+@media (forced-colors: active) {
+  :root {
+    --state-border: CanvasText;
+    --state-border-strong: ButtonBorder;
+    --state-error-border: Mark;
+  }
+}

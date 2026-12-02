@@ -351,69 +351,74 @@ def part_d_development_skill():
 
 
 def part_e_frontend_skill():
-    print("\n--- Part E: FRONTEND_SKILL.md / design-research on-demand tools ---")
+    print("\n--- Part E: the old bundled frontend skill is GONE; the "
+          "workspace skill library is wired ---")
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    skill_path = os.path.join(repo_root, "FRONTEND_SKILL.md")
-    research_path = os.path.join(repo_root, "UI_UX_FRONTEND_DESIGN_RESEARCH.md")
 
-    check("FRONTEND_SKILL.md exists in the project root with the clean "
-          "name (no uploaded-file suffix)", os.path.exists(skill_path))
-    check("UI_UX_FRONTEND_DESIGN_RESEARCH.md exists (project root or the "
-          "organized reference/ folder, whichever the checkout uses)",
-          os.path.exists(research_path)
-          or os.path.exists(os.path.join(
-              repo_root, "reference", "UI_UX_FRONTEND_DESIGN_RESEARCH.md")))
+    check("the old frontend_skill/ folder is removed from the project",
+          not os.path.exists(os.path.join(repo_root, "frontend_skill")))
+    check("the old skill loaders (FRONTEND_SKILL.md, the design research "
+          "doc, frontend_kit.py) are removed with it",
+          not os.path.exists(os.path.join(repo_root, "FRONTEND_SKILL.md"))
+          and not os.path.exists(os.path.join(
+              repo_root, "UI_UX_FRONTEND_DESIGN_RESEARCH.md"))
+          and not os.path.exists(os.path.join(repo_root, "reference",
+                                              "UI_UX_FRONTEND_DESIGN_RESEARCH.md"))
+          and not os.path.exists(os.path.join(repo_root, "frontend_kit.py")))
 
     _reset_agent_tools_state()
     try:
-        check("ide_get_frontend_skill() refuses while Agent Mode is off",
-              "isn't open" in at.ide_get_frontend_skill())
-        check("ide_get_frontend_design_research() refuses while Agent "
-              "Mode is off",
-              "isn't open" in at.ide_get_frontend_design_research())
-        check("neither on-demand tool is in the active tool list while "
-              "Agent Mode is off",
-              "ide_get_frontend_skill" not in
-              {f.__name__ for f in at.get_active_gemini_tools()})
+        removed = {"ide_get_frontend_skill", "ide_get_frontend_design_research",
+                   "ide_list_frontend_skills", "ide_get_frontend_skill_doc",
+                   "ide_frontend_deal", "ide_frontend_install_kit",
+                   "ide_frontend_check_page"}
+        check("none of the removed frontend-skill tools is registered any more",
+              not (removed & set(at.TOOL_FUNCTIONS)))
+        check("...and none is offered while Agent Mode is on",
+              not (removed & {f.__name__ for f in at.get_active_gemini_tools()}))
+        check("the new structure-skill loader is registered",
+              "ide_get_dev_skill" in at.TOOL_FUNCTIONS)
+        check("ide_get_dev_skill() refuses while Agent Mode is off",
+              "isn't open" in at.ide_get_dev_skill("frontend"))
+        check("backend/storage siblings survive (they never touched the "
+              "frontend_skill folder)",
+              {"ide_get_backend_skill", "ide_get_storage_skill"}
+              <= set(at.TOOL_FUNCTIONS))
 
-        at._ide_app = object()  # anything truthy flips is_agent_mode_on()
-        skill_text = at.ide_get_frontend_skill()
-        research_text = at.ide_get_frontend_design_research()
-        check("ide_get_frontend_skill() returns the real file's content "
-              "once Agent Mode is on",
-              "Professional Frontend Agent Operating Standard" in skill_text
-              or len(skill_text) > 1000)
-        check("ide_get_frontend_design_research() returns the real "
-              "file's content once Agent Mode is on", len(research_text) > 1000)
-        check("both tools are in the active tool list while Agent Mode "
+        class _StubFS:
+            def list(self, path):
+                return []
+
+            def is_dir(self, path):
+                return False
+
+        class _StubApp:
+            fs = _StubFS()
+
+        at._ide_app = _StubApp()  # anything truthy flips is_agent_mode_on()
+        check("the new structure-skill loader is offered while Agent Mode "
               "is on",
-              {"ide_get_frontend_skill", "ide_get_frontend_design_research"}
-              <= {f.__name__ for f in at.get_active_gemini_tools()})
-        check("both tools are scoped into the IDE embedded chat panel's "
-              "own tool set too (they're genuinely IDE/coding work)",
-              {"ide_get_frontend_skill", "ide_get_frontend_design_research"}
-              <= {f.__name__ for f in at.get_ide_chat_gemini_tools()})
-
-        missing_msg = at._read_own_skill_file("NO_SUCH_FILE.md", "test label")
-        check("a missing skill file fails gracefully with a clear "
-              "message instead of raising",
-              "isn't present" in missing_msg)
+              "ide_get_dev_skill" in
+              {f.__name__ for f in at.get_active_gemini_tools()})
+        check("ide_get_dev_skill() answers (an empty workspace yields the "
+              "graceful no-skills message, not a crash)",
+              "No skill files yet" in at.ide_get_dev_skill("frontend"))
     finally:
         _reset_agent_tools_state()
 
-    check("FRONTEND_SKILL.md's own content is NOT folded into the "
-          "always-on SYSTEM_PROMPT -- it's deliberately fetched on "
-          "demand instead, to avoid a context-budget hit on every "
-          "unrelated request",
-          "Professional Frontend Agent Operating Standard" not in ov.SYSTEM_PROMPT)
-    check("the new development_skill.md cross-reference to the frontend "
-          "skill tool IS present in SYSTEM_PROMPT (that part is always "
-          "loaded, same as the rest of development_skill.md)",
-          "ide_get_frontend_skill()" in ov.SYSTEM_PROMPT)
-    check("development_skill.md explicitly documents why these files "
-          "aren't preloaded (the context-budget rationale)",
-          "wouldn't waste context" in ov.SYSTEM_PROMPT
-          or "waste context for no benefit" in ov.SYSTEM_PROMPT)
+    check("the overlay protocol now routes frontend work through the "
+          "workspace library (ide_get_dev_skill), not the removed tools",
+          'ide_get_dev_skill("frontend")' in ov.SYSTEM_PROMPT
+          and "ide_get_frontend_skill" not in ov.SYSTEM_PROMPT)
+    check("development_skill.md (always loaded) points frontend builds at "
+          "skills/dev/frontend and no longer at FRONTEND_SKILL.md",
+          "skills/dev/frontend" in ov.SYSTEM_PROMPT
+          and "FRONTEND_SKILL.md" not in ov.SYSTEM_PROMPT)
+    _norm = " ".join(ov.SYSTEM_PROMPT.split())   # the overlay reflows text
+    check("development_skill.md still documents why the library isn't "
+          "preloaded (the context-budget rationale)",
+          "waste context for no benefit" in _norm
+          or "wouldn't waste context" in _norm)
 
 
 def main():
