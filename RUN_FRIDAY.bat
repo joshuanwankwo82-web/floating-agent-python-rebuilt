@@ -20,8 +20,9 @@ rem don't maintain a second hardcoded list here.
 python -m pip install --quiet -r requirements.txt
 if errorlevel 1 (
     echo.
-    echo   [INFO] Some optional voice packages may have failed (PyAudio needs
-    echo   a compiler on Windows) -- Friday still runs without them.
+    echo   [INFO] Some optional voice packages may have failed -- e.g.
+    echo   PyAudio/PyAudioWPatch need a compiler on Windows. Friday still
+    echo   runs without them.
     echo.
 )
 set FRIDAY_VOICE_OK=1
