@@ -37,7 +37,7 @@ def _ensure_style():
 
 
 # Settings pages, in the order the window shows them.
-PAGES = ("profile", "permissions", "keys")
+PAGES = ("profile", "permissions", "keys", "skills")
 
 
 def create_window(initial_page="profile", host=None, geometry=None):

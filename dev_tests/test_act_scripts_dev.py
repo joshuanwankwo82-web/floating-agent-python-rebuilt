@@ -246,10 +246,22 @@ def main():
         ws.install()
         attach_fs(ws)
         try:
-            out = at.ide_get_dev_skill("frontend")
-            check("the loader says what's missing and where",
-                  "No skill files yet" in out
-                  and "skills/dev/frontend/" in out)
+            out_fe = at.ide_get_dev_skill("frontend")
+            check("empty workspace auto-falls back to Friday's shipped "
+                  "frontend skill library without polluting the workspace",
+                  "[skills/dev/frontend/00-frontend-dev-skill.md]" in out_fe
+                  and "DESIGN-SYSTEM SKILL LIBRARY" in out_fe
+                  and not os.path.exists(os.path.join(ws.ws, "skills")))
+            # Exercise the real ide_read_file (ws.install() stubs it)
+            real_ide_read = ws._orig["ide_read_file"]
+            check("ide_read_file also falls back to shipped skills/dev/ files",
+                  "color-token-system" in real_ide_read(
+                      "skills/dev/frontend/color-token-system/SKILL.md"))
+            out_be = at.ide_get_dev_skill("backend")
+            check("the loader says what's missing when neither workspace "
+                  "nor shipped library has files yet",
+                  "No skill files yet" in out_be
+                  and "skills/dev/backend/" in out_be)
             check("the loader refuses fake structures",
                   "must be fullstack" in at.ide_get_dev_skill("zzz"))
             ws.seed("skills/dev/backend/00-base.md",

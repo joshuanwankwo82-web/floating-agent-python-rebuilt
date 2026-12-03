@@ -82,16 +82,13 @@ Rectangle {
 
         contentItem: ColumnLayout {
             spacing: 2
-            ColumnLayout {
+            Text {
                 Layout.margins: 10
-                Layout.bottomMargin: 6
-                spacing: 2
-                Text { text: "Reply model"; color: chat.text; font.pixelSize: 13; font.bold: true }
-                Text {
-                    Layout.fillWidth: true
-                    text: "From Settings \u2192 Keys & Connect. Auto picks the best fit for each reply."
-                    color: chat.muted; font.pixelSize: 11; wrapMode: Text.WordWrap
-                }
+                Layout.bottomMargin: 4
+                text: "Model"
+                color: chat.text
+                font.pixelSize: 12
+                font.bold: true
             }
             ListView {
                 id: options

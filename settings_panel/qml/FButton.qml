@@ -6,6 +6,7 @@ Button {
     id: control
     property string variant: "default"
     property bool compact: false
+    property bool spinning: false
 
     readonly property color baseColor: variant === "primary" ? theme.accent
                                      : variant === "ghost" ? "transparent"
@@ -32,13 +33,49 @@ Button {
     scale: down ? 0.96 : 1.0
     Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
 
-    contentItem: Text {
-        text: control.text
-        font: control.font
-        color: control.textColor
-        horizontalAlignment: Text.AlignHCenter
-        verticalAlignment: Text.AlignVCenter
-        elide: Text.ElideRight
+    contentItem: Item {
+        implicitWidth: btnContentRow.implicitWidth
+        implicitHeight: btnContentRow.implicitHeight
+
+        Row {
+            id: btnContentRow
+            anchors.centerIn: parent
+            spacing: 6
+
+            Item {
+                visible: control.spinning
+                width: control.compact ? 11 : 12
+                height: width
+                anchors.verticalCenter: parent.verticalCenter
+                RotationAnimation on rotation {
+                    running: control.spinning && control.visible
+                    from: 0; to: 360; duration: 850
+                    loops: Animation.Infinite
+                }
+                Repeater {
+                    model: 8
+                    Rectangle {
+                        required property int index
+                        width: 1.8; height: 3.6; radius: 0.9
+                        x: parent.width / 2 - width / 2 + (parent.width * 0.34) * Math.sin(index * Math.PI / 4)
+                        y: parent.height / 2 - height / 2 - (parent.height * 0.34) * Math.cos(index * Math.PI / 4)
+                        rotation: index * 45
+                        color: control.textColor
+                        opacity: 0.25 + 0.75 * index / 7
+                    }
+                }
+            }
+
+            Text {
+                text: control.text
+                font: control.font
+                color: control.textColor
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+                anchors.verticalCenter: parent.verticalCenter
+            }
+        }
     }
 
     background: Rectangle {

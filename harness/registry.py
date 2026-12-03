@@ -34,7 +34,7 @@ READ_TOOLS = frozenset({
     "ide_search_workspace", "ide_get_terminal_output", "ide_list_tasks",
     "ide_get_active_tab_content", "ide_list_open_tabs", "ide_git_status",
     "ide_analyze_file_for_deletion", "ide_analyze_folder_for_deletion",
-    "ide_get_backend_skill", "ide_get_storage_skill",
+    "ide_get_backend_skill", "ide_get_storage_skill", "ide_get_dev_skill",
 })
 
 # Leaves the machine or destroys data with no undo. ide_delete_file/
@@ -50,8 +50,8 @@ IRREVERSIBLE_TOOLS = frozenset({
 # repeating a side effect the previous model already caused).
 NO_REPEAT_TOOLS = IRREVERSIBLE_TOOLS | frozenset({
     "add_task", "create_calendar_event", "remember", "create_web_account",
-    "add_ai_model", "generate_image", "generate_video", "ide_git_commit",
-    "ide_clone_repository", "ide_git_init",
+    "add_ai_model", "generate_image", "ide_generate_image", "generate_video",
+    "ide_git_commit", "ide_clone_repository", "ide_git_init",
 })
 
 # Safe to run side by side when a model asks for several in one turn:
@@ -68,8 +68,10 @@ TOOL_TIMEOUTS_S = {
     "browser_run_task": 900, "browser_login": 600,
     "ide_build_project": 600, "ide_run_project": 300, "ide_run_file": 300,
     "ide_run_task": 600, "ide_clone_repository": 600,
-    "ide_run_act_script": 1800,
-    "generate_image": 300, "generate_video": 900, "check_ai_models": 180,
+    "ide_run_act_script": 1800, "ide_run_dev_task": 1800,
+    "ide_workspace_task": 1800,
+    "generate_image": 300, "ide_generate_image": 300,
+    "generate_video": 900, "check_ai_models": 180,
     "create_web_account": 300, "check_email": 60, "read_email": 60,
 }
 

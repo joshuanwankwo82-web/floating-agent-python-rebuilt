@@ -263,27 +263,16 @@ ApplicationWindow {
                         active: win.sidebarOpen
                         onClicked: win.sidebarOpen = !win.sidebarOpen
                     }
-                    ColumnLayout {
+                    Text {
+                        id: titleLabel
+                        objectName: "titleLabel"
                         Layout.fillWidth: true
                         Layout.leftMargin: win.compact ? 4 : 4
-                        spacing: 3
-                        Text {
-                            id: titleLabel
-                            objectName: "titleLabel"
-                            Layout.fillWidth: true
-                            text: backend.title
-                            color: chat.text
-                            font.pixelSize: 18
-                            font.bold: true
-                            elide: Text.ElideRight
-                        }
-                        Text {
-                            Layout.fillWidth: true
-                            text: "Your space, without the noise."
-                            color: chat.muted
-                            font.pixelSize: 11
-                            elide: Text.ElideRight
-                        }
+                        text: backend.title
+                        color: chat.text
+                        font.pixelSize: 17
+                        font.bold: true
+                        elide: Text.ElideRight
                     }
                     // presence badge: Settings -> Profile (hidden until you add one)
                     Rectangle {
@@ -556,30 +545,12 @@ ApplicationWindow {
                         Behavior on anchors.verticalCenterOffset { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
                         Rectangle {
                             anchors.horizontalCenter: parent.horizontalCenter
-                            width: 62; height: 62; radius: 20
+                            width: 58; height: 58; radius: 18
                             color: chat.surface
                             border.color: chat.border
-                            Icon { anchors.centerIn: parent; name: "spark"; size: 30; color: chat.accent }
+                            Icon { anchors.centerIn: parent; name: "spark"; size: 28; color: chat.accent }
                         }
                         Item { width: 1; height: 22 }
-                        Text {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            text: "A little room to think."
-                            color: chat.text
-                            font.pixelSize: 26
-                            font.bold: true
-                        }
-                        Item { width: 1; height: 10 }
-                        Text {
-                            width: parent.width
-                            horizontalAlignment: Text.AlignHCenter
-                            text: "A quiet place for questions, ideas,\nand everything in between."
-                            color: chat.muted
-                            font.pixelSize: 13
-                            lineHeight: 1.2
-                            wrapMode: Text.WordWrap
-                        }
-                        Item { width: 1; height: 28 }
                         Flow {
                             objectName: "suggestions"
                             anchors.horizontalCenter: parent.horizontalCenter
@@ -628,22 +599,17 @@ ApplicationWindow {
                         onAttachRequested: attachDialog.open()
                     }
                     RowLayout {
+                        visible: !backend.canSave
                         width: parent.width
                         spacing: 6
-                        Icon { name: "lock"; size: 11; color: chat.muted }
+                        Icon { name: "lock"; size: 11; color: chat.warn }
                         Text {
                             objectName: "privacyLabel"
                             Layout.fillWidth: true
                             text: backend.privacyText
-                            color: chat.muted
+                            color: chat.warn
                             font.pixelSize: 11
                             elide: Text.ElideRight
-                        }
-                        Text {
-                            text: composerArea.width < 560 ? "Enter \u21b5  \u00b7  Shift + Enter"
-                                                            : "Enter to send  \u00b7  Shift + Enter for a new line"
-                            color: chat.muted
-                            font.pixelSize: 11
                         }
                     }
                 }
@@ -697,12 +663,6 @@ ApplicationWindow {
                             color: chat.text
                             font.pixelSize: 16
                             font.weight: Font.DemiBold
-                        }
-                        Text {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            text: "Images, documents, spreadsheets, audio, video, code \u2014 any file"
-                            color: chat.muted
-                            font.pixelSize: 12
                         }
                     }
                 }

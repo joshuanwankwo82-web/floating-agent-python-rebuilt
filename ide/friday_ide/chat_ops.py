@@ -101,10 +101,12 @@ class ChatMixin:
         self._more_models.update({"chatModel": self.chatModel})
         self._mic_rec = None
         self._notice_timer = None
+        self._active_modal = None
         self.chat_panel = _ChatFacade(self) if self.agent_controlled or self._agent_host else None
         self._set(chatVisible=self.chat_panel is not None, chatPending=False,
                   chatOptions=[], chatBuild=[], chatRefs=[], chatNotice=FOOTER,
-                  chatMic=False, chatAgentLabel=self._chat_agent_label(), panelW=360)
+                  chatMic=False, chatAgentLabel=self._chat_agent_label(), panelW=360,
+                  chatModalOpen=False, chatModal={}, chatFeedbackOpen=False)
         self._chat_add("friday", WELCOME)
         if self.chat_panel is not None:
             self._register_chat()
@@ -171,11 +173,33 @@ class ChatMixin:
             self._set(chatRefs=[])
         if not text:
             return False
+        st.stopped = False
         st.progress = []
         st.progress_open = None
         st.task_title = text.splitlines()[0][:64]
         st.task_started = time.monotonic()
         self._chat_dismiss_options()
+        self._set(chatFeedbackOpen=False, chatModalOpen=False)
+        # If this workspace already has Friday's private build `.txt`, log the
+        # user's follow-up change/revert request inside it automatically, and
+        # archive the work process into memory when the user accepts the build.
+        try:
+            import ide_build_notes
+            if getattr(self, "root_dir", "") and ide_build_notes.read_process_file(self.root_dir):
+                low = text.lower()
+                accept_phrases = (
+                    "looks good", "looks great", "love it", "perfect",
+                    "accepted", "i accept", "keep the changes", "ship it",
+                )
+                if any(p in low for p in accept_phrases):
+                    ide_build_notes.archive_process_to_memory(
+                        self.root_dir, summary=f"User accepted build: {text}"
+                    )
+                else:
+                    kind = "revert" if ("revert" in low or "undo" in low) else "change"
+                    ide_build_notes.record_change_or_revert(self.root_dir, kind, text)
+        except Exception:  # noqa: BLE001
+            pass
         self._chat_add("you", text)
         ident = uuid4().hex
         st.pending_id = ident
@@ -196,21 +220,80 @@ class ChatMixin:
             self._chat_resolve(ident, False, str(exc))
         return True
 
+    def chat_stop(self):
+        """Stop Friday's in-flight response in the IDE chat (the send
+        button's Stop mode, or Esc). Cancels the running worker / Act
+        Script and leaves the conversation ready for the next message."""
+        st = self._chat_state
+        ident = st.pending_id
+        if not ident:
+            return False
+        st.stopped = True
+        host = self._agent_host
+        if host is not None:
+            stopper = getattr(host, "stop_ask", None)
+            if callable(stopper):
+                try:
+                    stopper()
+                except Exception:  # noqa: BLE001
+                    pass
+        for rec in st.messages:
+            if rec["id"] == ident:
+                rec.update(text="Response stopped.", pending=False, error=False)
+        i = self.chatModel.find("id", ident)
+        if i >= 0:
+            self.chatModel.update(i, text="Response stopped.", pending=False, error=False)
+        st.pending_id = None
+        self._progress_finish(False)
+        self._set(chatPending=False, chatAgentLabel=self._chat_agent_label())
+        self.chat_notice("Response stopped.")
+        self.editorCommand.emit("chatScrollEnd", [])
+        return True
+
     def _chat_resolve(self, ident, ok, text, options=None):
         st = self._chat_state
         if ident != st.pending_id:
             return
+        display_text = str(text or "")
+        modal_payload = None
+        try:
+            import ide_build_notes
+            modal_payload = ide_build_notes.pop_pending_modal()
+            cleaned, parsed_modal = ide_build_notes.extract_paused_as_modal(display_text)
+            display_text = cleaned
+            if modal_payload is None and parsed_modal is not None:
+                modal_payload = parsed_modal
+            elif modal_payload is not None and parsed_modal is not None:
+                modal_payload.setdefault("resume_id", parsed_modal.get("resume_id", ""))
+                modal_payload.setdefault("tool_name", parsed_modal.get("tool_name", ""))
+        except Exception:  # noqa: BLE001
+            pass
+
+        if modal_payload is None and ok and options:
+            try:
+                import ide_build_notes
+                modal_payload = ide_build_notes.build_pause_modal(
+                    question=display_text, options=list(options)
+                )
+            except Exception:  # noqa: BLE001
+                modal_payload = None
+
         for rec in st.messages:
             if rec["id"] == ident:
-                rec.update(text=str(text or ""), pending=False, error=not ok)
+                rec.update(text=display_text, pending=False, error=not ok)
         i = self.chatModel.find("id", ident)
         if i >= 0:
-            self.chatModel.update(i, text=str(text or ""), pending=False, error=not ok)
+            self.chatModel.update(i, text=display_text, pending=False, error=not ok)
         st.pending_id = None
         self._progress_finish(ok)
         self._set(chatPending=False, chatAgentLabel=self._chat_agent_label())
-        if ok and options:
-            self._chat_show_options(options)
+        if modal_payload is not None:
+            self.chat_open_modal(modal_payload)
+        elif ok:
+            if options:
+                self._chat_show_options(options)
+            else:
+                self._set(chatFeedbackOpen=True)
         self.editorCommand.emit("chatScrollEnd", [])
 
     def chat_receive(self, text, options=None):
@@ -242,6 +325,110 @@ class ChatMixin:
         self._chat_dismiss_options()
         self.chat_submit(str(text), raw=True)
 
+    # ---- pop modals, Play (live preview) & post-task 👍/👎 feedback ----------
+    def chat_open_modal(self, payload):
+        if not isinstance(payload, dict):
+            return False
+        self._active_modal = dict(payload)
+        self._chat_dismiss_options()
+        self._set(chatFeedbackOpen=False, chatModal=dict(payload), chatModalOpen=True)
+        return True
+
+    def chat_cancel_modal(self):
+        self._active_modal = None
+        self._set(chatModalOpen=False)
+        return True
+
+    def chat_submit_modal(self, answers_json):
+        modal = dict(self._active_modal or {})
+        self._active_modal = None
+        self._set(chatModalOpen=False)
+
+        raw_str = str(answers_json or "").strip()
+        human_bubble = raw_str
+        forward_answer = raw_str
+        try:
+            import ide_build_notes
+            parsed = ide_build_notes.parse_clarification_answers(raw_str)
+            if parsed:
+                human_bubble = ide_build_notes.format_answers_for_chat(parsed)
+                if list(parsed.keys()) == ["decision"]:
+                    forward_answer = parsed["decision"]
+        except Exception:  # noqa: BLE001
+            pass
+
+        resume_id = str(modal.get("resume_id") or "").strip()
+        tool_name = str(modal.get("tool_name") or "").strip()
+        host = self._agent_host
+
+        if resume_id and tool_name and host is not None and hasattr(host, "resume_modal"):
+            st = self._chat_state
+            if st.pending_id:
+                return False
+            st.stopped = False
+            st.progress = []
+            st.progress_open = None
+            st.task_started = time.monotonic()
+            self._chat_add("you", human_bubble)
+            ident = uuid4().hex
+            st.pending_id = ident
+            self._chat_add("friday", "Friday is building…", pending=True, identifier=ident)
+            self._set(chatPending=True, chatAgentLabel=self._chat_agent_label(),
+                      chatFeedbackOpen=False)
+            post = self._post
+
+            def on_done(ok, result, options=None):
+                post("call", lambda: self._chat_resolve(ident, ok, result, options))
+
+            try:
+                host.resume_modal(tool_name, resume_id, forward_answer, on_done)
+            except Exception as exc:  # noqa: BLE001
+                self._chat_resolve(ident, False, str(exc))
+            return True
+
+        return self.chat_submit(forward_answer or human_bubble, raw=True)
+
+    def chat_run_program(self):
+        """Play icon next to 'Review changes': launch the built project in
+        the browser from its run directory ON USER CLICK ONLY."""
+        try:
+            import agent_tools
+            if agent_tools._ide_app is self:
+                msg = agent_tools.ide_launch_built_project()
+                if msg:
+                    self.chat_notice(msg)
+                    return msg
+        except Exception:  # noqa: BLE001
+            pass
+        opener = getattr(self, "open_in_browser", None)
+        if callable(opener):
+            opener()
+            self.chat_notice("Opened workspace preview in browser.")
+            return "Opened workspace preview in browser."
+        self.chat_notice("No runnable entry found in this workspace yet.")
+        return ""
+
+    def chat_rate_task(self, liked):
+        is_liked = bool(liked)
+        self._set(chatFeedbackOpen=False)
+        try:
+            import ide_build_notes
+            ctx = ide_build_notes.get_last_task_context()
+            if not ctx.get("workspace_dir") and getattr(self, "root_dir", ""):
+                ctx["workspace_dir"] = self.root_dir
+            ide_build_notes.record_task_feedback(is_liked, ctx)
+        except Exception:  # noqa: BLE001
+            pass
+        if is_liked:
+            self.chat_notice("Liked! Saved as Friday's build preference & archived to memory.")
+        else:
+            self.chat_notice("Noted — Friday won't use that design style again.")
+        return is_liked
+
+    def chat_dismiss_feedback(self):
+        self._set(chatFeedbackOpen=False)
+        return True
+
     # ---- build status card ----------------------------------------------
     def chat_build_status(self, phase, status, detail=""):
         names = dict(PHASES)
@@ -264,6 +451,8 @@ class ChatMixin:
         if not self._alive:
             return
         st = self._chat_state
+        if getattr(st, "stopped", False):
+            return
         label = str(label or "").strip()
         if kind == "thought":
             if label:

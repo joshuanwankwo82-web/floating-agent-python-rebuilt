@@ -115,6 +115,11 @@ Canvas {
         case "stop":
             g.rect(5, 5, 10, 10)
             break
+        case "stop-solid":
+            g.roundedRect(5.2, 5.2, 9.6, 9.6, 2.0, 2.0)
+            g.fill()
+            g.restore()
+            return
         case "terminal":
             g.rect(2.5, 3.5, 15, 13); g.moveTo(6, 8); g.lineTo(9, 10.5); g.lineTo(6, 13)
             g.moveTo(10.5, 13); g.lineTo(14, 13)
@@ -236,6 +241,23 @@ Canvas {
         case "more":
             g.arc(5, 10, 1.2, 0, Math.PI * 2); g.fill(); g.beginPath(); g.arc(10, 10, 1.2, 0, Math.PI * 2); g.fill()
             g.beginPath(); g.arc(15, 10, 1.2, 0, Math.PI * 2); g.fill()
+            break
+        case "play-solid":
+            g.moveTo(6.2, 4.0); g.lineTo(16.2, 10.0); g.lineTo(6.2, 16.0); g.closePath()
+            g.fill()
+            g.restore()
+            return
+        case "thumb-up":
+            g.rect(3.0, 9.0, 3.2, 7.5)
+            g.moveTo(6.2, 9.5); g.lineTo(9.6, 3.6); g.quadraticCurveTo(11.6, 3.4, 11.6, 5.6)
+            g.lineTo(11.2, 8.2); g.lineTo(15.6, 8.2); g.quadraticCurveTo(17.2, 8.4, 16.8, 10.4)
+            g.lineTo(15.6, 15.4); g.quadraticCurveTo(15.2, 16.5, 13.8, 16.5); g.lineTo(6.2, 16.5)
+            break
+        case "thumb-down":
+            g.rect(3.0, 3.5, 3.2, 7.5)
+            g.moveTo(6.2, 10.5); g.lineTo(9.6, 16.4); g.quadraticCurveTo(11.6, 16.6, 11.6, 14.4)
+            g.lineTo(11.2, 11.8); g.lineTo(15.6, 11.8); g.quadraticCurveTo(17.2, 11.6, 16.8, 9.6)
+            g.lineTo(15.6, 4.6); g.quadraticCurveTo(15.2, 3.5, 13.8, 3.5); g.lineTo(6.2, 3.5)
             break
         }
         g.stroke()

@@ -2399,9 +2399,11 @@ TOOL_SCHEMAS = [
             "name": "ide_get_dev_skill",
             "description": (
                 "Read one development structure's skill from the open "
-                "workspace (fullstack, database, backend or frontend). "
-                "Returns the structure's own .md files IN FULL (the "
-                "frontend build roadmap, for example), the DESIGN-SYSTEM "
+                "workspace, automatically falling back to Friday's own "
+                "bundled skills/dev/<structure>/ library when the open "
+                "workspace has none (fullstack, database, backend or "
+                "frontend). Returns the structure's own .md files IN FULL "
+                "(the frontend build roadmap, for example), the DESIGN-SYSTEM "
                 "SKILL LIBRARY index -- 13 design systems and 21 UI "
                 "trend/motion skills, one line each with its trigger "
                 "description -- and the motion component catalog. Indexed "
@@ -2422,6 +2424,45 @@ TOOL_SCHEMAS = [
                                                  "read."},
                 },
                 "required": ["structure"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "ide_generate_image",
+            "description": (
+                "Generate a custom AI image for UI styling (hero "
+                "artwork, portfolio project thumbnails, product renders, "
+                "editorial illustrations, avatars, atmospheric backgrounds) "
+                "directly via the AI models listed under Settings -> Image "
+                "(Image Generation) and save it inside the open IDE workspace "
+                "(e.g. 'assets/hero.png' or 'assets/hero.jpg')."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "prompt": {
+                        "type": "string",
+                        "description": (
+                            "Detailed visual prompt describing subject, "
+                            "composition, lighting, colour palette and style."
+                        ),
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": (
+                            "Workspace-relative destination path such as "
+                            "'assets/hero.png' or 'assets/project-1.png'."
+                        ),
+                    },
+                    "aspect": {
+                        "type": "string",
+                        "enum": ["16:9", "4:3", "1:1", "3:4", "9:16"],
+                        "description": "Aspect ratio for the generated image.",
+                    },
+                },
+                "required": ["prompt", "path"],
             },
         },
     },

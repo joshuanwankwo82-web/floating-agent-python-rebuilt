@@ -57,15 +57,10 @@ AbstractButton {
                 font.bold: true
                 font.family: "Consolas"
             }
-            Text {
-                text: "tokens"
-                color: theme.fg_dim
-                font.pixelSize: 11
-            }
             Rectangle { width: 1; height: 14; color: theme.border; visible: !meter.usage.empty }
             Text {
                 visible: !meter.usage.empty
-                text: "today " + meter.usage.today
+                text: meter.usage.today + " today"
                 color: theme.fg_faint
                 font.pixelSize: 10
             }
@@ -78,7 +73,7 @@ AbstractButton {
         objectName: "tokenDetails"
         y: meter.height + 6
         x: meter.width - width
-        width: 320
+        width: 300
         padding: 14
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
         enter: Transition {
@@ -97,31 +92,33 @@ AbstractButton {
 
         contentItem: ColumnLayout {
             spacing: 8
-            Text {
-                text: "Tokens pulled from your models"
-                color: theme.fg_bright
-                font.pixelSize: 13
-                font.bold: true
-            }
-            Text {
-                text: meter.usage.exact + " total" + (meter.usage.providerCount > 0
-                      ? " from " + meter.usage.providerCount + " provider" + (meter.usage.providerCount === 1 ? "" : "s") : "")
-                      + (meter.usage.since ? "  \u00b7  since " + meter.usage.since : "")
-                color: theme.fg_dim
-                font.pixelSize: 11
-                wrapMode: Text.WordWrap
+            RowLayout {
                 Layout.fillWidth: true
+                Text {
+                    text: "Token usage"
+                    color: theme.fg_bright
+                    font.pixelSize: 13
+                    font.bold: true
+                    Layout.fillWidth: true
+                }
+                Text {
+                    text: meter.usage.exact
+                    color: theme.warn
+                    font.pixelSize: 12
+                    font.bold: true
+                    font.family: "Consolas"
+                }
             }
             ColumnLayout {
                 spacing: 3
                 Layout.fillWidth: true
                 Repeater {
                     model: [
-                        ["Prompt (sent)", meter.usage.input],
-                        ["Reply (received)", meter.usage.output],
+                        ["Prompt", meter.usage.input],
+                        ["Reply", meter.usage.output],
                         ["Today", meter.usage.today],
-                        ["This tab's models", meter.usage.tab],
-                        ["Model calls", meter.usage.calls]
+                        ["Tab", meter.usage.tab],
+                        ["Calls", meter.usage.calls]
                     ]
                     delegate: RowLayout {
                         required property var modelData
@@ -222,19 +219,16 @@ AbstractButton {
             }
             Text {
                 visible: meter.usage.empty
-                text: "Nothing yet -- the count starts with Friday's next model call."
+                text: "No usage recorded yet"
                 color: theme.fg_faint
                 font.pixelSize: 11
-                font.italic: true
-                wrapMode: Text.WordWrap
                 Layout.fillWidth: true
             }
             Text {
                 visible: meter.usage.hasEstimated
-                text: meter.usage.estimated + " estimated from text length (those replies didn't report usage)."
+                text: "~" + meter.usage.estimated + " estimated"
                 color: theme.fg_faint
                 font.pixelSize: 10
-                wrapMode: Text.WordWrap
                 Layout.fillWidth: true
             }
             RowLayout {
@@ -242,7 +236,7 @@ AbstractButton {
                 Item { Layout.fillWidth: true }
                 FButton {
                     objectName: "tokenReset"
-                    text: "Reset count"
+                    text: "Reset"
                     compact: true
                     variant: "ghost"
                     enabled: !meter.usage.empty

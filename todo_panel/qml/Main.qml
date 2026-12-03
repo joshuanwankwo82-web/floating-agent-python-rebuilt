@@ -463,21 +463,9 @@ ApplicationWindow {
                             : backend.view === "completed" ? "Nothing completed yet"
                             : backend.show === "done" ? "Nothing done here yet"
                             : backend.view === "all" ? "No tasks yet" : "All clear"
-                        color: theme.fg
-                        font.pixelSize: 16
-                        font.bold: true
-                        wrapMode: Text.WordWrap
-                    }
-                    Text {
-                        width: parent.width
-                        horizontalAlignment: Text.AlignHCenter
-                        visible: !backend.search.length
-                        text: backend.view === "today" ? "Enjoy the free time \u2014 or add something above."
-                            : backend.view === "planned" ? "Give a task a due date and it shows up here."
-                            : backend.view === "completed" ? "Tick a task off and it lands here."
-                            : "Add a task above, or ask Friday to."
                         color: theme.fg_dim
-                        font.pixelSize: 13
+                        font.pixelSize: 14
+                        font.bold: true
                         wrapMode: Text.WordWrap
                     }
                 }

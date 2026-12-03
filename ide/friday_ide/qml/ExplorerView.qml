@@ -8,6 +8,8 @@ Item {
     id: view
     property string menuPath: ""
     property bool menuIsDir: false
+    property string dropTargetPath: ""
+    property string dropTargetLabel: ""
 
     Connections {
         target: ide
@@ -42,21 +44,7 @@ Item {
                 wrapMode: Text.WordWrap
             }
             FlatButton { Layout.fillWidth: true; text: "Open Folder"; primary: true; onClicked: ide.call("open_folder_dialog", []) }
-            Text {
-                Layout.fillWidth: true
-                text: "You can clone a repository locally."
-                color: ide.colors.fg_dim
-                font.pixelSize: 12
-                wrapMode: Text.WordWrap
-            }
             FlatButton { Layout.fillWidth: true; text: "Clone Repository"; onClicked: ide.call("clone_repository_dialog", []) }
-            Text {
-                Layout.fillWidth: true
-                text: "Or ask Friday to start a project — files appear here as he writes them."
-                color: ide.colors.fg_faint
-                font.pixelSize: 11
-                wrapMode: Text.WordWrap
-            }
         }
 
         ListView {
@@ -103,9 +91,11 @@ Item {
                 width: ListView.view.width
                 height: 24
                 radius: 7
-                border.width: row.ListView.view.activeFocus && row.ListView.isCurrentItem ? 1 : 0
+                readonly property bool isDropTarget: explorerDrop.containsDrag && row.isDir && view.dropTargetPath === row.path
+                border.width: isDropTarget ? 1 : (row.ListView.view.activeFocus && row.ListView.isCurrentItem ? 1 : 0)
                 border.color: ide.colors.accent
-                color: agent ? Qt.rgba(0.23, 0.51, 0.96, 0.22)
+                color: isDropTarget ? Qt.rgba(0.23, 0.51, 0.96, 0.24)
+                     : agent ? Qt.rgba(0.23, 0.51, 0.96, 0.22)
                      : isCurrent ? ide.colors.list_sel
                      : (rh.hovered ? ide.colors.hover : "transparent")
                 Behavior on color { ColorAnimation { duration: 200 } }
@@ -174,6 +164,92 @@ Item {
             TapHandler {
                 acceptedButtons: Qt.RightButton
                 onTapped: { view.menuPath = ide.state.rootDir; view.menuIsDir = true; ctx.popup() }
+            }
+        }
+    }
+
+    // Drag & drop files/folders from the OS straight into the workspace
+    // (or into whichever Explorer folder row is hovered).
+    DropArea {
+        id: explorerDrop
+        objectName: "explorerDropArea"
+        anchors.fill: parent
+        z: 30
+        function updateTarget(mx, my) {
+            if (ide.state.noFolder || !tree.visible) {
+                view.dropTargetPath = ""
+                view.dropTargetLabel = ide.state.noFolder ? "new workspace" : ide.state.workspaceName
+                return
+            }
+            const pt = view.mapToItem(tree, mx, my)
+            const idx = (pt.x >= 0 && pt.y >= 0 && pt.x <= tree.width && pt.y <= tree.height)
+                        ? tree.indexAt(pt.x, pt.y + tree.contentY) : -1
+            if (idx >= 0 && idx < treeModel.count) {
+                const rec = treeModel.get(idx)
+                if (rec.isDir) {
+                    view.dropTargetPath = rec.path
+                    view.dropTargetLabel = rec.name + "/"
+                    return
+                }
+                const slash = Math.max(rec.path.lastIndexOf("/"), rec.path.lastIndexOf("\\"))
+                const parentDir = slash > 0 ? rec.path.slice(0, slash) : ""
+                if (parentDir !== "" && parentDir !== ide.state.rootDir) {
+                    const pSlash = Math.max(parentDir.lastIndexOf("/"), parentDir.lastIndexOf("\\"))
+                    view.dropTargetPath = parentDir
+                    view.dropTargetLabel = parentDir.slice(pSlash + 1) + "/"
+                    return
+                }
+            }
+            view.dropTargetPath = ""
+            view.dropTargetLabel = ide.state.workspaceName
+        }
+        onEntered: (drag) => {
+            if (!drag.hasUrls) { drag.accepted = false; return }
+            updateTarget(drag.x, drag.y)
+        }
+        onPositionChanged: (drag) => updateTarget(drag.x, drag.y)
+        onExited: { view.dropTargetPath = ""; view.dropTargetLabel = "" }
+        onDropped: (drop) => {
+            if (!drop.hasUrls) return
+            const urls = []
+            for (let i = 0; i < drop.urls.length; ++i)
+                urls.push(drop.urls[i].toString())
+            const target = view.dropTargetPath
+            view.dropTargetPath = ""
+            view.dropTargetLabel = ""
+            ide.call("drop_paths", [urls, target])
+            drop.acceptProposedAction()
+        }
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: 4
+            radius: 10
+            visible: explorerDrop.containsDrag
+            color: Qt.rgba(0.23, 0.51, 0.96, 0.10)
+            border.width: 1.5
+            border.color: ide.colors.accent
+            Rectangle {
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 10
+                width: Math.min(parent.width - 16, dropHintRow.implicitWidth + 20)
+                height: 28
+                radius: 8
+                color: ide.colors.panel
+                border.color: ide.colors.accent
+                RowLayout {
+                    id: dropHintRow
+                    anchors.centerIn: parent
+                    spacing: 6
+                    Icon { width: 13; height: 13; name: "upload"; color: ide.colors.accent }
+                    Text {
+                        text: "Drop into " + (view.dropTargetLabel || ide.state.workspaceName || "workspace")
+                        color: ide.colors.fg
+                        font.pixelSize: 11
+                        elide: Text.ElideMiddle
+                        Layout.maximumWidth: 190
+                    }
+                }
             }
         }
     }

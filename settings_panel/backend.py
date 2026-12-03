@@ -12,10 +12,12 @@ import time
 
 from PySide6.QtCore import (QAbstractListModel, QModelIndex, QObject, Qt,
                             QTimer, QUrl, Property, Signal, Slot)
+from PySide6.QtGui import QDesktopServices
 
 import model_kinds
 import permissions
 import model_rank
+import skill_manager
 import token_meter
 import provider_autodetect as pa
 import settings_checks
@@ -262,6 +264,90 @@ class ConnectionsModel(QAbstractListModel):
                 self.dataChanged.emit(self.index(i), self.index(i))
 
 
+class SkillsModel(QAbstractListModel):
+    """Incremental Qt list model for the Settings -> Skills page."""
+
+    ROLES = (
+        "skillId", "name", "description", "category", "categoryLabel",
+        "skillEnabled", "builtin", "updatable", "updating", "sourceType",
+        "source", "sourceDisplay", "skillPath", "filesCount", "badgesText",
+    )
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._rows = []
+        self._role_map = {
+            Qt.UserRole + 1 + idx: name.encode("utf-8")
+            for idx, name in enumerate(self.ROLES)
+        }
+        self._role_name = {
+            Qt.UserRole + 1 + idx: name
+            for idx, name in enumerate(self.ROLES)
+        }
+
+    def roleNames(self):
+        return self._role_map
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self._rows)
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid() or not (0 <= index.row() < len(self._rows)):
+            return None
+        key = self._role_name.get(role)
+        if key is None:
+            return None
+        return self._rows[index.row()].get(key)
+
+    def sync(self, new_rows):
+        new_ids = {r["skillId"] for r in new_rows}
+        for i in range(len(self._rows) - 1, -1, -1):
+            if self._rows[i]["skillId"] not in new_ids:
+                self.beginRemoveRows(QModelIndex(), i, i)
+                del self._rows[i]
+                self.endRemoveRows()
+        for i, row in enumerate(new_rows):
+            j = next(
+                (n for n in range(i, len(self._rows))
+                 if self._rows[n]["skillId"] == row["skillId"]),
+                -1,
+            )
+            if j < 0:
+                self.beginInsertRows(QModelIndex(), i, i)
+                self._rows.insert(i, row)
+                self.endInsertRows()
+                continue
+            if j != i:
+                self.beginMoveRows(QModelIndex(), j, j, QModelIndex(), i)
+                self._rows.insert(i, self._rows.pop(j))
+                self.endMoveRows()
+            if self._rows[i] != row:
+                self._rows[i] = row
+                self.dataChanged.emit(self.index(i), self.index(i))
+
+
+_SKILL_FILTER_TABS = [
+    ("all", "All"),
+    ("installed", "Installed"),
+    ("frontend", "Frontend"),
+    ("ui-design", "UI Design"),
+    ("backend", "Backend"),
+    ("database", "Database"),
+    ("fullstack", "Full-stack"),
+    ("builtin", "Built-in"),
+]
+_SKILL_INSTALL_CATEGORY_OPTIONS = [
+    ("Auto-detect", "auto"),
+    ("Frontend", "frontend"),
+    ("UI Design", "ui-design"),
+    ("Backend", "backend"),
+    ("Database", "database"),
+    ("Full-stack", "fullstack"),
+]
+_SKILL_LABEL_TO_CAT = {lbl.lower(): cid for lbl, cid in _SKILL_INSTALL_CATEGORY_OPTIONS}
+_SKILL_LABEL_TO_CAT.update({cid: cid for _lbl, cid in _SKILL_INSTALL_CATEGORY_OPTIONS})
+
+
 class SettingsBackend(QObject):
     """Everything the QML panel can ask for. Lives on the Qt GUI thread."""
 
@@ -288,10 +374,29 @@ class SettingsBackend(QObject):
     usageChanged = Signal()           # Friday used a permission (shown under each switch)
     _usageDirty = Signal()            # from permissions usage listeners, any thread
     _fetchDone = Signal("QVariantMap")
+    skillsChanged = Signal()
+    skillOpChanged = Signal()
+    _skillsDirty = Signal()           # from skill_manager listeners, any thread
+    _skillProgress = Signal("QVariantMap")
+    _skillOpDone = Signal("QVariantMap")
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._model = ConnectionsModel(self)
+        self._skills_model = SkillsModel(self)
+        self._skill_filter = "all"
+        self._skill_search = ""
+        self._installing_skill = False
+        self._updating_skills = set()
+        self._skill_status = ""
+        self._skill_status_error = False
+        self._skill_phase = ""
+        self._skill_progress = -1.0
+        self._skill_detail = ""
+        self._skill_op_started = 0.0
+        self._skill_cancel_event = threading.Event()
+        self._skills_installed_all = []
+        self._skills_builtin_all = []
         self._data = {}
         self._selected = set()
         self._checking = set()
@@ -329,12 +434,20 @@ class SettingsBackend(QObject):
         self._usageDirty.connect(self.usageChanged)
         permissions.add_usage_listener(self._usageDirty.emit)
         settings_store.add_listener(self._modelsDirty.emit)
+        self._skillsDirty.connect(self._reload_skills)
+        self._skillProgress.connect(self._on_skill_progress)
+        self._skillOpDone.connect(self._finish_skill_op)
+        self._skill_elapsed_timer = QTimer(self)
+        self._skill_elapsed_timer.setInterval(200)
+        self._skill_elapsed_timer.timeout.connect(self.skillOpChanged.emit)
+        skill_manager.add_listener(self._skillsDirty.emit)
         self._scoresRefreshed.connect(self._rebuild)
         try:
             self._data = settings_store.load()
         except Exception as exc:  # noqa: BLE001
             self._load_error = str(exc) or exc.__class__.__name__
         self._rebuild()
+        self._reload_skills()
         model_rank.refresh_in_background(self._scoresRefreshed.emit)
 
     # -- properties -----------------------------------------------------
@@ -1250,11 +1363,411 @@ class SettingsBackend(QObject):
             self.notice.emit("Permissions", f"Couldn't save that change: {exc}")
             self.permissionsChanged.emit()
 
+    # -- Skills page (Agent Skills Installer & Manager) --------------------
+    @Property(QObject, constant=True)
+    def skills(self):
+        return self._skills_model
+
+    @Property("QVariantList", constant=True)
+    def skillCategories(self):
+        return [{"id": cid, "label": lbl} for cid, lbl in _SKILL_FILTER_TABS]
+
+    @Property("QVariantList", constant=True)
+    def skillInstallCategories(self):
+        return [lbl for lbl, _cid in _SKILL_INSTALL_CATEGORY_OPTIONS]
+
+    @Property("QVariantList", constant=True)
+    def skillCategoryChoices(self):
+        return [lbl for lbl, cid in _SKILL_INSTALL_CATEGORY_OPTIONS if cid != "auto"]
+
+    @Property(str, notify=skillsChanged)
+    def skillFilter(self):
+        return self._skill_filter
+
+    @Property(str, notify=skillsChanged)
+    def skillSearch(self):
+        return self._skill_search
+
+    @Property(int, notify=skillsChanged)
+    def skillsInstalledCount(self):
+        return len(self._skills_installed_all)
+
+    @Property(int, notify=skillsChanged)
+    def skillsEnabledCount(self):
+        return sum(1 for r in self._skills_installed_all if r.get("enabled"))
+
+    @Property(int, notify=skillsChanged)
+    def skillsBuiltinCount(self):
+        return len(self._skills_builtin_all)
+
+    @Property(int, notify=skillsChanged)
+    def skillsVisibleCount(self):
+        return self._skills_model.rowCount()
+
+    @Property(str, constant=True)
+    def skillsStorePath(self):
+        return skill_manager.installed_skills_dir()
+
+    @Property(bool, notify=skillOpChanged)
+    def installingSkill(self):
+        return self._installing_skill
+
+    @Property(bool, notify=skillOpChanged)
+    def skillBusy(self):
+        return self._installing_skill or bool(self._updating_skills)
+
+    @Property(str, notify=skillOpChanged)
+    def skillStatus(self):
+        return self._skill_status
+
+    @Property(bool, notify=skillOpChanged)
+    def skillStatusIsError(self):
+        return self._skill_status_error
+
+    @Property(str, notify=skillOpChanged)
+    def skillPhase(self):
+        return self._skill_phase
+
+    @Property(int, notify=skillOpChanged)
+    def skillStepIndex(self):
+        p = self._skill_phase
+        if p == "connecting":
+            return 0
+        if p == "downloading":
+            return 1
+        if p in ("scanning", "extracting"):
+            return 2
+        if p == "saving":
+            return 3
+        if p == "done":
+            return 4
+        return -1
+
+    @Property(float, notify=skillOpChanged)
+    def skillProgress(self):
+        return float(self._skill_progress)
+
+    @Property(str, notify=skillOpChanged)
+    def skillProgressDetail(self):
+        return self._skill_detail
+
+    @Property(str, notify=skillOpChanged)
+    def skillElapsedText(self):
+        if not self._skill_op_started:
+            return ""
+        secs = max(0.0, time.monotonic() - self._skill_op_started)
+        return f"{secs:.1f}s"
+
+    def _reload_skills(self):
+        if self._closing:
+            return
+        try:
+            self._skills_installed_all = skill_manager.list_installed_skills()
+        except Exception:  # noqa: BLE001
+            self._skills_installed_all = []
+        if not self._skills_builtin_all:
+            try:
+                self._skills_builtin_all = skill_manager.list_builtin_skills_summary()
+            except Exception:  # noqa: BLE001
+                self._skills_builtin_all = []
+        self._sync_skills_model()
+        self.skillsChanged.emit()
+
+    def _sync_skills_model(self):
+        flt = self._skill_filter
+        q = self._skill_search.strip().lower()
+        combined = []
+        if flt != "builtin":
+            combined.extend(self._skills_installed_all)
+        if flt in ("all", "builtin", "frontend", "ui-design"):
+            combined.extend(self._skills_builtin_all)
+
+        visible = []
+        for item in combined:
+            if flt == "installed" and item.get("builtin"):
+                continue
+            if flt == "builtin" and not item.get("builtin"):
+                continue
+            if flt in ("frontend", "ui-design", "backend", "database", "fullstack"):
+                if item.get("category") != flt:
+                    continue
+            if q:
+                hay = " ".join((
+                    str(item.get("name") or ""),
+                    str(item.get("description") or ""),
+                    str(item.get("categoryLabel") or ""),
+                    str(item.get("sourceDisplay") or ""),
+                    str(item.get("badgesText") or ""),
+                )).lower()
+                if q not in hay:
+                    continue
+            sid = str(item.get("id") or "")
+            visible.append({
+                "skillId": sid,
+                "name": str(item.get("name") or sid),
+                "description": str(item.get("description") or ""),
+                "category": str(item.get("category") or "frontend"),
+                "categoryLabel": str(item.get("categoryLabel") or "Frontend"),
+                "skillEnabled": bool(item.get("enabled", True)),
+                "builtin": bool(item.get("builtin", False)),
+                "updatable": bool(item.get("updatable", False)),
+                "updating": sid in self._updating_skills,
+                "sourceType": str(item.get("sourceType") or "local"),
+                "source": str(item.get("source") or ""),
+                "sourceDisplay": str(item.get("sourceDisplay") or ""),
+                "skillPath": str(item.get("path") or ""),
+                "filesCount": int(item.get("filesCount") or 1),
+                "badgesText": str(item.get("badgesText") or ""),
+            })
+        self._skills_model.sync(visible)
+
+    @Slot(str)
+    def setSkillFilter(self, filter_id):
+        cid = str(filter_id or "all").strip().lower()
+        valid = {k for k, _ in _SKILL_FILTER_TABS}
+        if cid not in valid:
+            cid = "all"
+        if cid == self._skill_filter:
+            return
+        self._skill_filter = cid
+        self._sync_skills_model()
+        self.skillsChanged.emit()
+
+    @Slot(str)
+    def setSkillSearch(self, query):
+        q = str(query or "")
+        if q == self._skill_search:
+            return
+        self._skill_search = q
+        self._sync_skills_model()
+        self.skillsChanged.emit()
+
+    def _begin_skill_op_ui(self, initial_msg: str):
+        self._skill_cancel_event = threading.Event()
+        self._skill_op_started = time.monotonic()
+        self._skill_phase = "connecting"
+        self._skill_progress = -1.0
+        self._skill_detail = "Starting"
+        self._skill_status = initial_msg
+        self._skill_status_error = False
+        if not self._skill_elapsed_timer.isActive():
+            self._skill_elapsed_timer.start()
+        self.skillOpChanged.emit()
+
+    def _on_skill_progress(self, ev):
+        if self._closing or not self.skillBusy:
+            return
+        phase = str(ev.get("phase") or "")
+        if phase:
+            self._skill_phase = phase
+        msg = str(ev.get("message") or "")
+        if msg:
+            self._skill_status = msg
+        if "progress" in ev and ev["progress"] is not None:
+            self._skill_progress = float(ev["progress"])
+        detail = str(ev.get("detail") or "")
+        if detail or phase in ("saving", "done"):
+            self._skill_detail = detail
+        self.skillOpChanged.emit()
+
+    @Slot(str, str, str)
+    def installSkill(self, spec, category_label="Auto-detect", skill_name=""):
+        clean_spec = str(spec or "").strip()
+        if not clean_spec:
+            self._skill_phase = "error"
+            self._skill_progress = 0.0
+            self._skill_detail = ""
+            self._skill_status = "Paste a GitHub URL, `npx skills add ...` command, or local folder/file first."
+            self._skill_status_error = True
+            self.skillOpChanged.emit()
+            return
+        if self._installing_skill:
+            return
+        cat_code = _SKILL_LABEL_TO_CAT.get(str(category_label or "").strip().lower(), "auto")
+        clean_filter = str(skill_name or "").strip()
+        self._installing_skill = True
+        self._begin_skill_op_ui(f"Connecting to {clean_spec[:64]}\u2026")
+        cancel_ev = self._skill_cancel_event
+
+        def _worker():
+            res = skill_manager.install_skill(
+                clean_spec,
+                category=cat_code,
+                skill_filter=clean_filter,
+                on_progress=lambda ev: (not self._closing) and self._skillProgress.emit(ev),
+                cancel_event=cancel_ev,
+            )
+            if not self._closing:
+                self._skillOpDone.emit({
+                    "op": "install",
+                    "ok": bool(res.get("ok")),
+                    "cancelled": bool(res.get("cancelled")),
+                    "message": str(res.get("message") or ""),
+                    "error": str(res.get("error") or ""),
+                })
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    @Slot(str)
+    def updateSkill(self, skill_id):
+        sid = str(skill_id or "").strip()
+        if not sid or sid in self._updating_skills:
+            return
+        self._updating_skills.add(sid)
+        self._sync_skills_model()
+        self._begin_skill_op_ui(f"Updating '{sid}'\u2026")
+        cancel_ev = self._skill_cancel_event
+
+        def _worker():
+            res = skill_manager.update_skill(
+                sid,
+                on_progress=lambda ev: (not self._closing) and self._skillProgress.emit(ev),
+                cancel_event=cancel_ev,
+            )
+            if not self._closing:
+                self._skillOpDone.emit({
+                    "op": "update",
+                    "skill_id": sid,
+                    "ok": bool(res.get("ok")),
+                    "cancelled": bool(res.get("cancelled")),
+                    "message": str(res.get("message") or ""),
+                    "error": str(res.get("error") or ""),
+                })
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    @Slot()
+    def updateAllSkills(self):
+        if self._installing_skill:
+            return
+        self._installing_skill = True
+        self._begin_skill_op_ui("Checking & updating installed skills\u2026")
+        cancel_ev = self._skill_cancel_event
+
+        def _worker():
+            res = skill_manager.update_all_skills(
+                on_progress=lambda ev: (not self._closing) and self._skillProgress.emit(ev),
+                cancel_event=cancel_ev,
+            )
+            if not self._closing:
+                self._skillOpDone.emit({
+                    "op": "update_all",
+                    "ok": bool(res.get("ok")),
+                    "cancelled": bool(res.get("cancelled")),
+                    "message": str(res.get("message") or ""),
+                    "error": str(res.get("error") or ""),
+                })
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    @Slot()
+    def cancelSkillInstall(self):
+        if not self.skillBusy:
+            return
+        self._skill_cancel_event.set()
+        self._skill_status = "Cancelling\u2026"
+        self._skill_detail = "Stopping active transfer"
+        self.skillOpChanged.emit()
+
+    @Slot()
+    def clearSkillStatus(self):
+        if self.skillBusy:
+            return
+        self._skill_status = ""
+        self._skill_status_error = False
+        self._skill_phase = ""
+        self._skill_progress = -1.0
+        self._skill_detail = ""
+        self._skill_op_started = 0.0
+        self.skillOpChanged.emit()
+
+    def _finish_skill_op(self, payload):
+        if self._closing:
+            return
+        op = str(payload.get("op") or "")
+        if op in ("install", "update_all"):
+            self._installing_skill = False
+        elif op == "update":
+            self._updating_skills.discard(str(payload.get("skill_id") or ""))
+        if not self.skillBusy:
+            self._skill_elapsed_timer.stop()
+        ok = bool(payload.get("ok"))
+        cancelled = bool(payload.get("cancelled"))
+        elapsed_s = max(0.0, time.monotonic() - self._skill_op_started) if self._skill_op_started else 0.0
+        if ok:
+            self._skill_phase = "done"
+            self._skill_progress = 1.0
+            self._skill_detail = f"Done in {elapsed_s:.1f}s" if elapsed_s > 0 else "Done"
+            self._skill_status = str(payload.get("message") or "Skill ready.")
+            self._skill_status_error = False
+        elif cancelled:
+            self._skill_phase = "cancelled"
+            self._skill_progress = 0.0
+            self._skill_detail = ""
+            self._skill_status = "Installation cancelled."
+            self._skill_status_error = False
+        else:
+            self._skill_phase = "error"
+            self._skill_progress = 0.0
+            self._skill_detail = ""
+            self._skill_status = str(payload.get("error") or "Operation failed.")
+            self._skill_status_error = True
+        self._skill_op_started = 0.0
+        self._reload_skills()
+        self.skillOpChanged.emit()
+
+    @Slot(str, bool)
+    def setSkillEnabled(self, skill_id, enabled):
+        try:
+            skill_manager.set_skill_enabled(str(skill_id or ""), bool(enabled))
+        except Exception as exc:  # noqa: BLE001
+            self.notice.emit("Skills", f"Couldn't toggle skill: {exc}")
+            self._reload_skills()
+
+    @Slot(str, str)
+    def setSkillCategory(self, skill_id, category_label):
+        cat_code = _SKILL_LABEL_TO_CAT.get(str(category_label or "").strip().lower(), "")
+        if not cat_code or cat_code == "auto":
+            return
+        try:
+            skill_manager.set_skill_category(str(skill_id or ""), cat_code)
+        except Exception as exc:  # noqa: BLE001
+            self.notice.emit("Skills", f"Couldn't change skill category: {exc}")
+            self._reload_skills()
+
+    @Slot(str)
+    def removeSkill(self, skill_id):
+        sid = str(skill_id or "").strip()
+        if not sid:
+            return
+        try:
+            ok = skill_manager.uninstall_skill(sid)
+            if ok:
+                self._skill_status = f"Removed skill '{sid}'."
+                self._skill_status_error = False
+                self.skillOpChanged.emit()
+        except Exception as exc:  # noqa: BLE001
+            self.notice.emit("Skills", f"Couldn't remove skill: {exc}")
+            self._reload_skills()
+
+    @Slot(str)
+    def openSkillFolder(self, path):
+        target = str(path or "").strip()
+        if not target or not os.path.exists(target):
+            target = skill_manager.installed_skills_dir()
+        QDesktopServices.openUrl(QUrl.fromLocalFile(target))
+
     def shutdown(self):
         self._closing = True
+        self._skill_cancel_event.set()
+        try:
+            self._skill_elapsed_timer.stop()
+        except RuntimeError:
+            pass
         permissions.remove_listener(self._on_permissions_changed)
         user_profile.remove_listener(self._on_profile_changed)
         settings_store.remove_listener(self._modelsDirty.emit)
         permissions.remove_usage_listener(self._usageDirty.emit)
         token_meter.remove_listener(self._tokensDirty.emit)
+        skill_manager.remove_listener(self._skillsDirty.emit)
         token_meter.flush()

@@ -297,26 +297,16 @@ Item {
                         Text {
                             objectName: "profileHeaderHandles"
                             Layout.fillWidth: true
-                            text: page.handlesText.length ? page.handlesText : "Add your dev handles below"
+                            text: page.handlesText.length ? page.handlesText : "No handles set"
                             color: page.handlesText.length ? theme.fg_dim : theme.fg_faint
                             font.pixelSize: 12
                             elide: Text.ElideRight
                         }
 
-                        Text {
-                            objectName: "profileSummary"
-                            Layout.fillWidth: true
-                            Layout.topMargin: 6
-                            text: "Who you are, and the accounts Friday uses for you. Passwords are encrypted and never reach the AI."
-                            color: theme.fg_faint
-                            font.pixelSize: 11
-                            wrapMode: Text.WordWrap
-                        }
-
                         // completeness meter
                         RowLayout {
                             Layout.fillWidth: true
-                            Layout.topMargin: 8
+                            Layout.topMargin: 6
                             spacing: 10
                             Rectangle {
                                 Layout.fillWidth: true
@@ -343,30 +333,29 @@ Item {
 
                         RowLayout {
                             Layout.fillWidth: true
-                            Layout.topMargin: 10
+                            Layout.topMargin: 8
                             spacing: 6
-                            FButton { objectName: "uploadPhoto"; text: "Upload photo\u2026"; onClicked: photoPicker.open() }
+                            FButton { objectName: "uploadPhoto"; text: "Upload\u2026"; compact: true; onClicked: photoPicker.open() }
                             FButton {
                                 objectName: "removePhoto"
-                                text: "\u2715  Remove photo"
+                                text: "\u2715"
+                                compact: true
                                 variant: "ghost"
                                 enabled: photoF.text.length > 0
                                 onClicked: page.clearPhoto()
                             }
-                            Item { Layout.fillWidth: true }
-                        }
-                        FField {
-                            id: photoF
-                            Layout.fillWidth: true
-                            Layout.topMargin: 2
-                            placeholderText: "\u2026or paste an image path / https:// URL and press Enter"
-                            onEditingFinished: page.refreshPhoto()
+                            FField {
+                                id: photoF
+                                Layout.fillWidth: true
+                                placeholderText: "Image path or https:// URL"
+                                onEditingFinished: page.refreshPhoto()
+                            }
                         }
                         Text {
                             Layout.fillWidth: true
                             visible: text.length > 0
-                            text: avatar.status === Image.Error ? "Couldn't load that photo \u2014 check the path or URL."
-                                : avatar.status === Image.Loading ? "Loading photo\u2026" : ""
+                            text: avatar.status === Image.Error ? "Couldn't load image"
+                                : avatar.status === Image.Loading ? "Loading\u2026" : ""
                             color: avatar.status === Image.Error ? theme.danger : theme.fg_faint
                             font.pixelSize: 11
                             wrapMode: Text.WordWrap
@@ -387,24 +376,24 @@ Item {
                     columns: page.wide ? 2 : 1
                     columnSpacing: 12
                     rowSpacing: 2
-                    Label2 { text: "Real name"; Layout.preferredWidth: 1 }
-                    Label2 { text: "Dev names / handles (comma-separated)"; visible: page.wide; Layout.preferredWidth: 1 }
-                    FField { id: nameF; placeholderText: "e.g. Ada Lovelace"; Layout.fillWidth: true; Layout.preferredWidth: 1 }
-                    Label2 { text: "Dev names / handles (comma-separated)"; visible: !page.wide; Layout.preferredWidth: 1 }
-                    FField { id: devF; placeholderText: "e.g. alovelace, ada-dev"; Layout.fillWidth: true; Layout.preferredWidth: 1 }
+                    Label2 { text: "Name"; Layout.preferredWidth: 1 }
+                    Label2 { text: "Handles"; visible: page.wide; Layout.preferredWidth: 1 }
+                    FField { id: nameF; placeholderText: "Ada Lovelace"; Layout.fillWidth: true; Layout.preferredWidth: 1 }
+                    Label2 { text: "Handles"; visible: !page.wide; Layout.preferredWidth: 1 }
+                    FField { id: devF; placeholderText: "alovelace, ada-dev"; Layout.fillWidth: true; Layout.preferredWidth: 1 }
                 }
-                Label2 { text: "Bio \u2014 describe yourself" }
+                Label2 { text: "Bio" }
                 TextArea {
                     id: bioF
                     Layout.fillWidth: true
-                    Layout.preferredHeight: Math.max(110, contentHeight + 22)
+                    Layout.preferredHeight: Math.max(96, contentHeight + 22)
                     Behavior on Layout.preferredHeight { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
                     wrapMode: TextEdit.Wrap
                     color: theme.fg
                     font.pixelSize: 12
                     selectByMouse: true
                     selectionColor: theme.hover
-                    placeholderText: "A few sentences about who you are, what you do and how you like to work."
+                    placeholderText: "Role, stack, working style\u2026"
                     placeholderTextColor: theme.fg_faint
                     padding: 10
                     background: Rectangle {
@@ -418,11 +407,11 @@ Item {
                     columns: page.wide ? 2 : 1
                     columnSpacing: 12
                     rowSpacing: 2
-                    Label2 { text: "Interests \u2014 what you care about"; Layout.preferredWidth: 1 }
-                    Label2 { text: "Goals \u2014 what you're working toward"; visible: page.wide; Layout.preferredWidth: 1 }
-                    FField { id: interestsF; placeholderText: "e.g. AI agents, music production, fintech"; Layout.fillWidth: true; Layout.preferredWidth: 1 }
-                    Label2 { text: "Goals \u2014 what you're working toward"; visible: !page.wide; Layout.preferredWidth: 1 }
-                    FField { id: goalsF; placeholderText: "e.g. ship a SaaS, pass finals, learn Rust"; Layout.fillWidth: true; Layout.preferredWidth: 1 }
+                    Label2 { text: "Interests"; Layout.preferredWidth: 1 }
+                    Label2 { text: "Goals"; visible: page.wide; Layout.preferredWidth: 1 }
+                    FField { id: interestsF; placeholderText: "AI agents, music, fintech"; Layout.fillWidth: true; Layout.preferredWidth: 1 }
+                    Label2 { text: "Goals"; visible: !page.wide; Layout.preferredWidth: 1 }
+                    FField { id: goalsF; placeholderText: "Ship a SaaS, learn Rust"; Layout.fillWidth: true; Layout.preferredWidth: 1 }
                 }
             }
 
@@ -658,7 +647,7 @@ Item {
                 elide: Text.ElideRight
             }
             Text {
-                text: "Encrypted on this device  \u00b7  Ctrl+S"
+                text: "Ctrl+S"
                 color: theme.fg_faint
                 font.pixelSize: 11
                 visible: saveStatus.opacity < 0.05
@@ -686,7 +675,7 @@ Item {
         default property alias content: cardBody.data
         property string title
         property string subtitle
-        property string uses             // what Friday does with this, in a few words
+        property string uses             // hover hint on the permission badge
         property string permission       // the Permissions switch that governs it
         readonly property var permState: permission ? backend.permissionStates[permission] : null
         readonly property bool allowed: !permState || (permState.on && !permState.blocked)
@@ -702,59 +691,45 @@ Item {
             spacing: 8
             ColumnLayout {
                 Layout.fillWidth: true
-                spacing: 3
+                spacing: 4
                 visible: card.title.length > 0
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 8
                     Text { text: card.title; color: theme.fg_bright; font.pixelSize: 15; font.bold: true; Layout.fillWidth: true }
-                    Rectangle {                         // is Friday allowed to use it?
+                    Rectangle {
                         objectName: card.objectName + "_perm"
                         visible: card.permission.length > 0
-                        implicitWidth: permText.implicitWidth + 16
+                        implicitWidth: permBadgeRow.implicitWidth + 14
                         implicitHeight: 20
                         radius: 10
-                        readonly property color tint: card.allowed ? theme.accent : theme.warn
+                        readonly property color tint: card.allowed ? theme.success : theme.warn
                         color: Qt.rgba(tint.r, tint.g, tint.b, 0.12)
-                        border.color: Qt.rgba(tint.r, tint.g, tint.b, 0.40)
-                        Text {
-                            id: permText
+                        border.color: Qt.rgba(tint.r, tint.g, tint.b, 0.36)
+                        Row {
+                            id: permBadgeRow
                             anchors.centerIn: parent
-                            text: card.allowed ? "Friday can use this" : "Off in Permissions"
-                            color: parent.tint
-                            font.pixelSize: 10
-                            font.bold: true
+                            spacing: 5
+                            Rectangle {
+                                width: 6; height: 6; radius: 3
+                                anchors.verticalCenter: parent.verticalCenter
+                                color: parent.parent.tint
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: card.allowed ? "Active" : "Locked"
+                                color: parent.parent.tint
+                                font.pixelSize: 10
+                                font.bold: true
+                            }
                         }
+                        HoverHandler { id: permHover }
+                        ToolTip.visible: permHover.hovered && (card.uses.length > 0 || card.subtitle.length > 0)
+                        ToolTip.delay: 300
+                        ToolTip.text: card.uses.length > 0 ? card.uses : card.subtitle
                     }
                 }
-                RowLayout {                             // "Friday uses this to ..."
-                    objectName: card.objectName + "_uses"
-                    visible: card.uses.length > 0
-                    Layout.fillWidth: true
-                    spacing: 7
-                    Rectangle {
-                        Layout.alignment: Qt.AlignTop
-                        Layout.topMargin: 4
-                        width: 6; height: 6; radius: 3
-                        color: card.allowed ? theme.accent : theme.fg_faint
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        text: card.uses
-                        color: theme.fg
-                        font.pixelSize: 12
-                        wrapMode: Text.WordWrap
-                    }
-                }
-                Text {
-                    text: card.subtitle
-                    visible: text.length > 0
-                    color: theme.fg_faint
-                    font.pixelSize: 11
-                    wrapMode: Text.WordWrap
-                    Layout.fillWidth: true
-                }
-                Rectangle { Layout.fillWidth: true; Layout.topMargin: 6; height: 1; color: theme.border_soft }
+                Rectangle { Layout.fillWidth: true; Layout.topMargin: 2; height: 1; color: theme.border_soft }
             }
             ColumnLayout {
                 id: cardBody

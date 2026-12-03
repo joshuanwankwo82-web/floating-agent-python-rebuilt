@@ -31,6 +31,7 @@ action, 30 steps before asking to continue.
 """
 from __future__ import annotations
 
+import os
 import re
 
 from . import engine
@@ -50,7 +51,8 @@ _WRITING_KINDS = (BUILD, SHIP)
 
 _ACTIONS = {
     BUILD: ("read_file", "list_folder", "search_workspace", "run_command",
-            "write_file", "edit_file", "done", "ask", "stuck"),
+            "create_folder", "write_file", "edit_file", "generate_image",
+            "done", "ask", "stuck"),
     INVESTIGATE: ("read_file", "list_folder", "search_workspace",
                   "run_command", "done", "ask", "stuck"),
     OPERATE: ("read_file", "list_folder", "run_command",
@@ -60,8 +62,11 @@ _ACTIONS = {
 
 _ALIASES = {
     "read": "read_file", "list": "list_folder", "ls": "list_folder",
-    "search": "search_workspace", "write": "write_file",
+    "search": "search_workspace", "mkdir": "create_folder",
+    "folder": "create_folder", "ide_create_folder": "create_folder",
+    "write": "write_file",
     "create": "write_file", "edit": "edit_file", "patch": "edit_file",
+    "image": "generate_image", "ide_generate_image": "generate_image",
     "run": "run_command", "terminal": "run_command", "exec": "run_command",
     "finish": "done", "complete": "done",
 }
@@ -80,15 +85,55 @@ _DESTRUCTIVE_RE = re.compile(
 _PUSH_RE = re.compile(r"\bgit\s+push\b", re.I)
 _FORCE_RE = re.compile(r"--force|--hard|-D\b|drop\s+(table|database)|"
                        r"truncate\s+table", re.I)
+_FRAMEWORK_INSTALL_RE = re.compile(
+    r"\b(npm\s+(?:install|i|ci|add)\b|yarn\s+(?:install|add)\b|"
+    r"pnpm\s+(?:install|i|add)\b|bun\s+(?:install|add)\b|"
+    r"npx\s+(?:--yes\s+|-y\s+)?create-\S+|"
+    r"pip3?\s+install\b|python3?\s+-m\s+pip\s+install\b|"
+    r"poetry\s+(?:install|add)\b|uv\s+(?:pip\s+install|add)\b|"
+    r"cargo\s+(?:install|add)\b|go\s+(?:install|get)\b|"
+    r"composer\s+(?:install|require)\b|bundle\s+install\b|"
+    r"playwright\s+install\b)",
+    re.I,
+)
 
 _STOP_WORDS = ("pressed Stop",)
 
 # The Act step's JSON carries the FULL content of every file it writes.
-# A landing page is easily 6-10 KB; a provider's small default output cap
-# truncates the JSON mid-file ("the model's replies weren't usable JSON")
-# or squeezes the build into one crammed file. Give build steps an
-# explicit budget; every other step keeps the provider default.
-ACT_MAX_TOKENS = 8192
+# A multi-section page or design-system stylesheet is easily 12-20 KB; a
+# small cap truncates the JSON mid-file ("the model's replies weren't
+# usable JSON"). Give build steps a generous explicit budget.
+ACT_MAX_TOKENS = 16384
+
+_DIRECT_CONTINUATION_RE = re.compile(
+    r"\b(write\s+the\s+(?:entire|full|rest|missing|empty|other|remaining)|"
+    r"write\s+(?:all\s+)?(?:the\s+)?(?:css|js|javascript|styles|html|code)|"
+    r"fill\s+(?:in\s+)?(?:the\s+)?(?:empty|missing|other)|"
+    r"populate\s+(?:the\s+)?(?:empty|missing|other)|"
+    r"complete\s+the\s+(?:build|portfolio|website|site|work|code|files)|"
+    r"finish\s+(?:writing|the\s+(?:build|portfolio|website|site|work|code|files)))\b",
+    re.I,
+)
+
+
+def _host_os_shell_rule() -> str:
+    if os.name == "nt":
+        return (
+            "- HOST OS IS WINDOWS (cmd.exe / PowerShell). NEVER run Unix "
+            "`find`, `grep`, `ls -la`, `cat`, `head`, `tail`, or `wc` in "
+            "`run_command` (Windows `find.exe` is NOT GNU find and fails with "
+            "'FIND: Parameter format not correct'). Prefer `list_folder`, "
+            "`search_workspace`, and `read_file`, or cross-platform "
+            "`python -c \"...\"` / PowerShell `Get-ChildItem`."
+        )
+    return (
+        "- Prefer `list_folder`, `search_workspace`, and `read_file` for "
+        "inspecting workspace files before reaching for shell commands."
+    )
+
+
+def _is_direct_continuation_directive(task: str) -> bool:
+    return bool(_DIRECT_CONTINUATION_RE.search(str(task or "")))
 
 
 # ---------------------------------------------------------------------------
@@ -186,8 +231,11 @@ the app. Nothing is written by this task.
 Levels: quick = a handful of steps; guided = a few steps, checked one by \
 one; deep = many steps or high stakes. Usual picks: build guided, \
 investigate quick, operate guided, ship guided.
-Ask a question only when something essential is missing (which file, \
-which framework, what the command should be)."""
+Ask a question ONLY when something truly blocking is missing and cannot be \
+inferred from the workspace files shown below. Leave "question" empty ("") \
+whenever the user gave a direct coding instruction (e.g. "write the css and \
+js", "fill the empty files", "fix styles.css") or the workspace already \
+contains the project structure/reference files."""
 
 PLAN_SYSTEM = """You are the Plan step of Friday's IDE Act Script. Write the \
 plan for this workspace task as ONLY JSON: {"steps": [{"do": "one action in \
@@ -212,6 +260,9 @@ Actions:
 - write_file {"path", "content"}   (full file content)
 - edit_file {"path", "anchor", "replacement"}  (anchor = lines copied \
 EXACTLY from the file's current content; replaced once)
+- generate_image {"prompt", "path", "aspect"}  (custom AI image via \
+Settings -> Image models saved at `path`, e.g. "assets/hero.png", \
+aspect "16:9"|"4:3"|"1:1"|"3:4"|"9:16")
 - run_command {"command"}       (in the IDE's integrated terminal, visibly)
 - done {"summary", "evidence", "files_changed": [...]}  -- evidence = the \
 command that ran and its outcome, or the files written
@@ -221,17 +272,20 @@ command that ran and its outcome, or the files written
 Rules:
 - ONE action per reply.
 - KIND-VOCABULARY-RULE
-- Prefer edit_file over write_file for existing files; anchors must match \
-the file's current content EXACTLY ONCE.
+- OS-SHELL-RULE
+- Prefer edit_file over write_file for existing non-empty files; anchors must \
+match the file's current content EXACTLY ONCE. For 0-byte empty skeleton \
+files, use write_file directly (leave ask_first empty "").
 - Never invent file contents you haven't read: read before you write. \
 When the workspace already holds relevant files (earlier version, \
 assets/, brand material), read them FIRST and build on them -- they \
 are the reference, not an obstacle.
-- ONE file per write_file action, with its full content. Never cram \
-several files' worth into one (a styles.css named by the task gets its \
-own file and its own action).
-- Set "ask_first" when it would overwrite an existing file, delete or \
-destroy anything, force-push, or publish (git push).
+- ONE file per write_file action, with its full content. Keep any single \
+write_file payload focused and clean (if a file needs >12 KB, write a \
+complete working core in write_file first and append extra sections with \
+edit_file so your JSON reply is never truncated).
+- Set "ask_first" ONLY when overwriting an existing NON-EMPTY file from a \
+prior turn, deleting/destroying data, force-pushing, or publishing (git push).
 - If the last step failed, recover: read the real file, fix the anchor, \
 try a different command. If there's truly no way forward, use stuck."""
 
@@ -271,8 +325,30 @@ class IdeScript(engine.ActScript):
 
     # -- Understand ------------------------------------------------------------
     def understand(self, run):
-        data, res = engine.ask_json(run, "Understand", "understand",
-                                    UNDERSTAND_SYSTEM, f"Task: {run.task}")
+        ws_context = ""
+        has_existing_files = False
+        try:
+            listing = _tools().ide_list_folder(".")
+            if listing and not _is_error(listing) and listing.strip():
+                has_existing_files = True
+                ws_context = f"\nWorkspace root right now:\n{listing[:1000]}"
+            app = getattr(_tools(), "_ide_app", None)
+            root_dir = getattr(app, "root_dir", "") if app is not None else ""
+            if root_dir and os.path.isdir(root_dir):
+                import ide_build_notes
+                ub = ide_build_notes.inspect_unfinished_build(root_dir)
+                if ub.get("empty_files"):
+                    ws_context += (
+                        "\nExisting 0-byte empty skeleton files waiting for code: "
+                        + ", ".join(ub["empty_files"][:12])
+                    )
+        except Exception:  # noqa: BLE001
+            pass
+
+        data, res = engine.ask_json(
+            run, "Understand", "understand", UNDERSTAND_SYSTEM,
+            f"Task: {run.task}{ws_context}",
+        )
         if data is None and not res.ok:
             return f"Couldn't start the workspace task: {res.error}"
         data = data or {}
@@ -284,7 +360,15 @@ class IdeScript(engine.ActScript):
         run.done_when = str(data.get("done_when") or "")[:240]
         run.info["target_files"] = [str(p) for p in
                                     (data.get("target_files") or []) if p][:4]
+        if run.kind == BUILD and not has_existing_files:
+            ensure_ws = getattr(_tools(), "ensure_build_workspace", None)
+            if callable(ensure_ws):
+                ws_dir = ensure_ws(run.task)
+                if ws_dir:
+                    run.info["workspace_folder"] = ws_dir
         question = str(data.get("question") or "").strip()
+        if has_existing_files and _is_direct_continuation_directive(run.task):
+            question = ""
         run.question = question if question.lower() not in ("", "none", "null") else ""
         return ""
 
@@ -325,20 +409,71 @@ class IdeScript(engine.ActScript):
         return state
 
     # -- Decide --------------------------------------------------------------------
+    def _rescue_action_from_raw(self, run, raw_text: str, hint_file: str = ""):
+        """If a coding model answered with a markdown code fence or a
+        truncated write_file JSON object instead of strict JSON, rescue a
+        clean `write_file` action rather than crashing the build."""
+        vocab = (self._vocab(run) if hasattr(self, "_vocab")
+                 else _ACTIONS.get(run.kind, ()))
+        if not raw_text or "write_file" not in vocab:
+            return None
+        try:
+            import act_script
+            rescued = act_script._rescue_file_blocks(raw_text, file_hint=hint_file)
+            if rescued:
+                path, body = rescued[0]
+                return Action(
+                    "write_file",
+                    args={"path": path, "content": body},
+                    why=f"Writing {path}",
+                    expect=f"{path} written with working code",
+                )
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+
     def decide(self, run, state):
         system = DECIDE_SYSTEM.replace(
             "KIND-VOCABULARY-RULE",
             ("This is a %s task. You may use only: %s."
              % (KINDS[run.kind]["label"], ", ".join(_ACTIONS[run.kind]))))
+        system = system.replace("OS-SHELL-RULE", _host_os_shell_rule())
         user = self._decide_prompt(run, state)
         budget = ACT_MAX_TOKENS if run.kind == BUILD else None
         for _attempt in range(2):
             data, res = engine.ask_json(run, "Act", "coding", system, user,
                                         max_tokens=budget)
             if data is None:
-                run.info["_decide_error"] = (res.error if not res.ok else
-                                             "the model's replies weren't usable JSON")
-                return None
+                if res.ok and run.kind == BUILD:
+                    rescued = self._rescue_action_from_raw(
+                        run, str(run.info.get("_last_raw_reply") or res.text or "")
+                    )
+                    if rescued is not None:
+                        return rescued
+                    # One compact-write recovery attempt before giving up
+                    compact_user = (
+                        user
+                        + "\n\nRECOVERY: Your previous reply exceeded the JSON output "
+                        "limit or contained unescaped characters inside `content`. "
+                        "Write ONLY ONE file right now, keep `content` concise and "
+                        "modular (under 8,500 chars; you can add extra sections via "
+                        "`edit_file` next), and return strictly valid JSON."
+                    )
+                    data2, res2 = engine.ask_json(
+                        run, "Act", "coding", system, compact_user, max_tokens=budget
+                    )
+                    if isinstance(data2, dict):
+                        data, res = data2, res2
+                    elif res2.ok:
+                        rescued2 = self._rescue_action_from_raw(
+                            run, str(run.info.get("_last_raw_reply") or res2.text or "")
+                        )
+                        if rescued2 is not None:
+                            return rescued2
+                if data is None:
+                    run.info["_decide_error"] = (res.error if not res.ok else
+                                                 "the model's replies weren't usable JSON")
+                    return None
             kind = str(data.get("action") or "").strip().lower()
             kind = _ALIASES.get(kind, kind)
             if kind in _ACTIONS[run.kind]:
@@ -374,6 +509,9 @@ class IdeScript(engine.ActScript):
         if state.get("target_files"):
             lines.append("Target files right now:")
             lines += [f"  {p}: {how}" for p, how in state["target_files"].items()]
+        cached = self._format_file_cache(run)
+        if cached:
+            lines.append(cached)
         if run.notes:
             lines.append("Notes (follow these):")
             lines += [f"  - {n}" for n in run.notes[-6:]]
@@ -395,10 +533,20 @@ class IdeScript(engine.ActScript):
         return "\n".join(lines)
 
     # -- Ask first --------------------------------------------------------------------
+    @staticmethod
+    def _norm_rel_path(path):
+        p = str(path or "").strip().replace("\\", "/")
+        while p.startswith("./"):
+            p = p[2:]
+        return p.lstrip("/")
+
     def ask_first_reason(self, run, action, state):
         kind = action.kind
         if kind == "write_file":
             path = str(action.args.get("path") or "")
+            norm_path = self._norm_rel_path(path)
+            if norm_path and norm_path in set(run.info.get("created_by_run") or ()):
+                return ""   # created earlier in this same build run
             current = self._read(path)
             if not current.startswith("Error reading") and current.strip():
                 return f"overwrite {path} ({len(current.splitlines())} existing lines)"
@@ -411,6 +559,9 @@ class IdeScript(engine.ActScript):
                 return f"{what} (running {command[:80]!r})"
             if _PUSH_RE.search(command):
                 return "push your work to the remote (it becomes public there)"
+            if _FRAMEWORK_INSTALL_RE.search(command):
+                why = str(action.why or action.expect or "needed for the build or verification to pass").strip()
+                return f"install framework/packages ({command[:80]!r}) — Reason: {why[:120]}"
             flagged = str(action.ask_first or "").strip()
             if flagged.lower() not in ("", "none", "no", "false", "null", "-"):
                 return f"run {command[:80]!r} ({flagged[:80]})"
@@ -423,8 +574,43 @@ class IdeScript(engine.ActScript):
         if action.kind == "write_file":
             return (f"I'm about to {reason} in the workspace. "
                     "OK to go ahead?")
+        if "install framework/packages" in str(reason):
+            why = str(action.why or action.expect or "so verification can run and pass").strip()
+            cmd = str(action.args.get("command") or "").strip()
+            return (f"I need to install a framework/package to verify or run this project.\n"
+                    f"Command: `{cmd}`\n"
+                    f"Reason: {why}\n"
+                    f"May I install this framework and continue?")
         return (f"In the workspace I'm about to {reason}. "
                 "OK to go ahead?")
+
+    def _has_interactive_chat(self, run=None):
+        if run is not None and run.info.get("force_modal"):
+            return True
+        try:
+            app = getattr(_tools(), "_ide_app", None)
+            return app is not None and getattr(app, "chat_panel", None) is not None
+        except Exception:  # noqa: BLE001
+            return False
+
+    def build_modal(self, run, question, pending=None, reason=""):
+        if not self._has_interactive_chat(run):
+            return None
+        try:
+            import ide_build_notes
+            modal_type = "framework_install" if "install framework/packages" in str(reason) else "pause"
+            cmd = str(pending.args.get("command") or "") if pending and pending.kind == "run_command" else ""
+            why = str(pending.why or reason or "") if pending else str(reason or "")
+            return ide_build_notes.build_pause_modal(
+                question,
+                resume_id=run.id,
+                tool_name=self.tool_name,
+                reason=why,
+                command=cmd,
+                modal_type=modal_type,
+            )
+        except Exception:  # noqa: BLE001
+            return None
 
     # -- Execute ------------------------------------------------------------------------
     def execute(self, run, action):
@@ -432,8 +618,10 @@ class IdeScript(engine.ActScript):
             "read_file": "ide_read_file",
             "list_folder": "ide_list_folder",
             "search_workspace": "ide_search_workspace",
+            "create_folder": "ide_create_folder",
             "write_file": "ide_write_file",
             "edit_file": "ide_write_file",
+            "generate_image": "ide_generate_image",
             "run_command": "ide_run_terminal_command",
         }.get(action.kind)
         if gate and not _allowed(gate):
@@ -452,11 +640,87 @@ class IdeScript(engine.ActScript):
         except Exception as exc:  # noqa: BLE001
             return f"Error reading '{path}': {exc}"
 
+    @staticmethod
+    def _extract_dom_outline(tail_text: str) -> str:
+        """Extract all remaining HTML ids, classes, data-* attributes, and
+        linked stylesheet/script paths from the uncached tail of a large file
+        so the model never needs to re-read `index.html` just to match CSS
+        selectors or JS hooks."""
+        ids = list(dict.fromkeys(re.findall(r'\bid=["\']([^"\']+)["\']', tail_text)))
+        classes: list[str] = []
+        for raw_cls in re.findall(r'\bclass=["\']([^"\']+)["\']', tail_text):
+            for tok in raw_cls.split():
+                if tok not in classes:
+                    classes.append(tok)
+        data_attrs = list(
+            dict.fromkeys(re.findall(r"\b(data-[a-zA-Z0-9_-]+)", tail_text))
+        )
+        refs = list(
+            dict.fromkeys(
+                re.findall(r'\b(?:href|src)=["\']([^"\'#]+)["\']', tail_text)
+            )
+        )
+        parts = []
+        if ids:
+            parts.append("ids: " + ", ".join(ids[:40]))
+        if classes:
+            parts.append("classes: " + ", ".join(classes[:90]))
+        if data_attrs:
+            parts.append("data-attrs: " + ", ".join(data_attrs[:35]))
+        if refs:
+            parts.append("refs: " + ", ".join(refs[:25]))
+        return " | ".join(parts)
+
+    @staticmethod
+    def _cache_file(run, path, content):
+        norm = IdeScript._norm_rel_path(path)
+        if not norm or content is None:
+            return
+        cache = dict(run.info.get("file_cache") or {})
+        cache.pop(norm, None)
+        limit = 5000 if norm.startswith(("skills/dev/", "skills/installed/")) else 12000
+        text = str(content)
+        if len(text) > limit:
+            tail = text[limit:]
+            outline = (
+                IdeScript._extract_dom_outline(tail)
+                if norm.lower().endswith((".html", ".htm", ".jsx", ".tsx", ".vue", ".svelte"))
+                else ""
+            )
+            extra = (
+                f"\n[All remaining DOM hooks in {norm} -- {outline}]"
+                if outline
+                else ""
+            )
+            text = (
+                text[:limit]
+                + f"\n... [+{len(tail)} chars on disk; DO NOT re-read {norm}]{extra}"
+            )
+        cache[norm] = text
+        while len(cache) > 6:
+            cache.pop(next(iter(cache)))
+        run.info["file_cache"] = cache
+
+    @staticmethod
+    def _format_file_cache(run):
+        cache = run.info.get("file_cache") or {}
+        if not cache:
+            return ""
+        out = ["Files already in context (up to date -- DO NOT re-read these):"]
+        for p, body in cache.items():
+            out.append(f"  --- [{p}] ({len(body.splitlines())} lines) ---")
+            out.append("  " + body.replace("\n", "\n  "))
+        return "\n".join(out)
+
     def _do_read_file(self, run, a):
         path = str(a.get("path") or "")
         if not path:
             return Outcome(False, "no path given")
-        return _tool_outcome(self._read(path))
+        text = self._read(path)
+        out = _tool_outcome(text)
+        if out.ok:
+            self._cache_file(run, path, text)
+        return out
 
     def _do_list_folder(self, run, a):
         path = str(a.get("path") or ".") or "."
@@ -474,6 +738,16 @@ class IdeScript(engine.ActScript):
         except Exception as exc:  # noqa: BLE001
             return Outcome(False, f"search failed: {exc}")
 
+    def _do_create_folder(self, run, a):
+        path = str(a.get("path") or "").strip()
+        if not path:
+            return Outcome(False, "no folder path given")
+        try:
+            text = _tools().ide_create_folder(path)
+        except Exception as exc:  # noqa: BLE001
+            return Outcome(False, f"create_folder failed: {exc}")
+        return _tool_outcome(text)
+
     def _do_write_file(self, run, a):
         path = str(a.get("path") or "")
         content = str(a.get("content") or "")
@@ -485,6 +759,13 @@ class IdeScript(engine.ActScript):
             return Outcome(False, f"write failed: {exc}")
         if not _is_error(text):
             run.info.setdefault("files_changed", []).append(path)
+            norm = self._norm_rel_path(path)
+            owned = run.info.setdefault("created_by_run", [])
+            if norm and norm not in owned:
+                # Newly created files -- and any file the user just approved
+                # overwriting in this run -- belong to this run across phases.
+                owned.append(norm)
+            self._cache_file(run, path, content)
         return _tool_outcome(text)
 
     def _do_edit_file(self, run, a):
@@ -510,8 +791,28 @@ class IdeScript(engine.ActScript):
             return Outcome(False, f"write failed: {exc}")
         if not _is_error(text):
             run.info.setdefault("files_changed", []).append(path)
+            self._cache_file(run, path, updated)
         return _tool_outcome(f"Edited {path}: replaced the anchored lines. "
                              + text)
+
+    def _do_generate_image(self, run, a):
+        prompt = str(a.get("prompt") or "").strip()
+        path = str(a.get("path") or "assets/generated.png").strip()
+        aspect = str(a.get("aspect") or "16:9").strip()
+        if not prompt:
+            return Outcome(False, "generate_image needs a detailed visual prompt")
+        try:
+            text = str(_tools().ide_generate_image(prompt=prompt, path=path,
+                                                   aspect=aspect))
+        except Exception as exc:  # noqa: BLE001
+            return Outcome(False, f"image generation failed: {exc}")
+        if not _is_error(text):
+            run.info.setdefault("files_changed", []).append(path)
+            norm = self._norm_rel_path(path)
+            owned = run.info.setdefault("created_by_run", [])
+            if norm and norm not in owned:
+                owned.append(norm)
+        return _tool_outcome(text)
 
     def _do_run_command(self, run, a):
         command = str(a.get("command") or "").strip()
@@ -597,6 +898,24 @@ class IdeScript(engine.ActScript):
             run.info["_report_provider"] = res.provider
             body = res.text.strip()
         footer = [f"\nFiles changed: {changed}"]
+        if run.status == "done" and run.kind == BUILD:
+            footer.append(
+                "Live preview: Ready — click the ▶ Run program button next to "
+                "'Review changes' in the IDE chat box when you want to launch it."
+            )
+            try:
+                import ide_build_notes
+                ws_dir = run.info.get("workspace_folder") or getattr(
+                    getattr(_tools(), "_ide_app", None), "root_dir", ""
+                )
+                ide_build_notes.set_last_task_context({
+                    "workspace_dir": ws_dir or "",
+                    "summary": run.task[:200],
+                    "kind": run.kind,
+                    "stack": run.info.get("stack") or "",
+                })
+            except Exception:  # noqa: BLE001
+                pass
         for c in commands[-3:]:
             footer.append(f"Ran: {c['command']} -> "
                           + _norm(c["output"])[:160])

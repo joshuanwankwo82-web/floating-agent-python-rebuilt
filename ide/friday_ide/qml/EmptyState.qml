@@ -14,12 +14,7 @@ Item {
             border.color: ide.colors.border
             Icon { anchors.centerIn: parent; width: 24; height: 24; name: "spark"; color: ide.colors.accent }
         }
-        ColumnLayout {
-            Layout.alignment: Qt.AlignHCenter
-            spacing: 3
-            Text { Layout.alignment: Qt.AlignHCenter; text: "Friday IDE"; color: ide.colors.fg; font.pixelSize: 18; font.bold: true }
-            Text { Layout.alignment: Qt.AlignHCenter; text: "Open a file, or ask Friday to build something."; color: ide.colors.fg_faint; font.pixelSize: 12 }
-        }
+        Text { Layout.alignment: Qt.AlignHCenter; text: "Friday IDE"; color: ide.colors.fg; font.pixelSize: 18; font.bold: true }
         Rectangle {
             Layout.alignment: Qt.AlignHCenter
             Layout.preferredWidth: 260; Layout.preferredHeight: 1

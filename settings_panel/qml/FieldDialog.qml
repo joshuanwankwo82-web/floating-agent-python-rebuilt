@@ -121,7 +121,7 @@ Popup {
                 Layout.bottomMargin: 6
             }
 
-            Text { text: "Provider (pick one, or paste any key below and let it be detected)"; color: theme.fg_dim; font.pixelSize: 11; Layout.fillWidth: true; wrapMode: Text.WordWrap }
+            Text { text: "Provider"; color: theme.fg_dim; font.pixelSize: 11; Layout.fillWidth: true }
             FCombo {
                 id: providerBox
                 objectName: "providerBox"
@@ -142,8 +142,8 @@ Popup {
                 Behavior on Layout.preferredHeight { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
             }
 
-            Text { text: "Display name (e.g. \"GLM @ Z.ai\")"; color: theme.fg_dim; font.pixelSize: 11; Layout.topMargin: 8 }
-            FField { id: nameField; objectName: "nameField"; Layout.fillWidth: true }
+            Text { text: "Name"; color: theme.fg_dim; font.pixelSize: 11; Layout.topMargin: 8 }
+            FField { id: nameField; objectName: "nameField"; placeholderText: "e.g. GLM @ Z.ai"; Layout.fillWidth: true }
 
             Text { text: "Model"; color: theme.fg_dim; font.pixelSize: 11; Layout.topMargin: 8 }
             RowLayout {
@@ -157,11 +157,12 @@ Popup {
                     model: []
                 }
                 FButton {
-                    text: dlg.fetching ? "Fetching\u2026" : "Fetch models"
+                    text: dlg.fetching ? "Fetching\u2026" : "Fetch"
+                    spinning: dlg.fetching
                     enabled: !dlg.fetching
                     onClicked: {
                         if (!baseField.text.trim().length) {
-                            hintLabel.text = "Fill (or pick) the provider's base URL first, then fetch its model list."
+                            hintLabel.text = "Enter a base URL first."
                             return
                         }
                         dlg.fetching = true
@@ -183,9 +184,9 @@ Popup {
                 Behavior on Layout.preferredHeight { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
             }
             FButton {
-                visible: dlg.faculty !== "Image Generation"
+                visible: dlg.faculty !== "Image Generation" && dlg.bulkCount > 0
                 objectName: "bulkButton"
-                text: dlg.bulkCount ? "Add all FREE + TRIAL models (" + dlg.bulkCount + ")" : "Add all FREE + TRIAL models"
+                text: "+ Add free & trial (" + dlg.bulkCount + ")"
                 variant: "secondary"
                 enabled: dlg.bulkCount > 0
                 Layout.fillWidth: true
@@ -198,19 +199,12 @@ Popup {
                     if (dlg.notify) dlg.notify("Models added", r.message)
                 }
             }
-            Text {
-                visible: dlg.faculty !== "Image Generation"
-                text: "Adds one unchecked row per free or trial model, each under its own tab (text, image, video, audio, transcription, embedding) as the provider labels it. Rerank and moderation models are skipped. No generation checks are run."
-                color: theme.fg_faint
-                font.pixelSize: 10
-                wrapMode: Text.WordWrap
-                Layout.fillWidth: true
-            }
 
-            Text { text: "API base URL (auto-filled for known providers)"; color: theme.fg_dim; font.pixelSize: 11; Layout.topMargin: 8 }
+            Text { text: "Base URL"; color: theme.fg_dim; font.pixelSize: 11; Layout.topMargin: 8 }
             FField {
                 id: baseField
                 objectName: "baseField"
+                placeholderText: "https://..."
                 Layout.fillWidth: true
                 onTextChanged: {
                     if (dlg._seeding) return
@@ -219,7 +213,7 @@ Popup {
                 }
             }
 
-            Text { text: "API key (any format \u2014 free or paid; leave empty for a local server)"; color: theme.fg_dim; font.pixelSize: 11; Layout.topMargin: 8; Layout.fillWidth: true; wrapMode: Text.WordWrap }
+            Text { text: "API key"; color: theme.fg_dim; font.pixelSize: 11; Layout.topMargin: 8; Layout.fillWidth: true }
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
@@ -227,6 +221,7 @@ Popup {
                     id: keyField
                     objectName: "keyField"
                     secret: true
+                    placeholderText: "Paste key (optional for local server)"
                     Layout.fillWidth: true
                     onTextChanged: {
                         if (dlg._seeding) return

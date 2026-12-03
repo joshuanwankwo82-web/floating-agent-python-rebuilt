@@ -112,16 +112,6 @@ Rectangle {
         }
     }
 
-    // keyboard hint at the bottom
-    Text {
-        anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 14 }
-        visible: side.height > 470
-        wrapMode: Text.WordWrap
-        text: "Tip: type !high or #work while adding a task."
-        color: theme.fg_faint
-        font.pixelSize: 11
-    }
-
     PopupMenu {
         id: listMenu
         parent: side.menuHost

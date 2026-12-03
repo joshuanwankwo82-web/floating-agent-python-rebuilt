@@ -393,6 +393,135 @@ class ExplorerMixin:
         self.search_scope = self._base_dir(base)
         self.show_sidebar_mode("search")
 
+    def drop_paths(self, raw_items, target_dir=""):
+        """Import dragged-and-dropped OS files/folders into the workspace.
+
+        `raw_items` may be QML `drop.urls` strings ('file:///C:/...',
+        'file:///home/...') or plain filesystem paths. `target_dir` is an
+        optional folder (or file, resolved to its parent) inside the open
+        workspace; empty means the workspace root. Returns the list of
+        destination paths added (or [opened_root] when a single folder is
+        dropped onto an empty 'noFolder' IDE).
+        """
+        import shutil as _sh
+        from PySide6.QtCore import QUrl
+
+        sources = []
+        for item in list(raw_items or []):
+            s = str(item or "").strip()
+            if not s:
+                continue
+            if s.lower().startswith("file:"):
+                local = QUrl(s).toLocalFile()
+            else:
+                local = s
+            if local:
+                local = os.path.abspath(local)
+                if os.path.exists(local) and local not in sources:
+                    sources.append(local)
+        if not sources:
+            return []
+
+        # Dropping onto an unopened ('friday-empty-*') IDE: a single folder
+        # opens directly as the workspace; dropped files promote to a real
+        # workspace folder first so nothing stays trapped in %TEMP%.
+        if self._st.get("noFolder"):
+            if len(sources) == 1 and os.path.isdir(sources[0]) and not target_dir:
+                self.set_root(sources[0])
+                self._index_workspace()
+                self.toast(f"Opened folder: {os.path.basename(sources[0])}")
+                return [sources[0]]
+            base_parent = os.path.join(os.path.expanduser("~"),
+                                       ".friday", "workspace", "created")
+            try:
+                import memory as _mem
+                base_parent = _mem.workspace_db_dir("created")
+            except Exception:  # noqa: BLE001
+                os.makedirs(base_parent, exist_ok=True)
+            stem = os.path.splitext(os.path.basename(sources[0]))[0] or "workspace"
+            ws_dest = os.path.join(base_parent, f"{stem} workspace")
+            n = 2
+            while os.path.exists(ws_dest) and os.listdir(ws_dest):
+                ws_dest = os.path.join(base_parent, f"{stem} workspace {n}")
+                n += 1
+            os.makedirs(ws_dest, exist_ok=True)
+            self.set_root(ws_dest)
+
+        dest_dir = self.root_dir
+        if target_dir:
+            cand = (target_dir if os.path.isabs(target_dir)
+                    else os.path.join(self.root_dir, target_dir))
+            cand = os.path.abspath(cand)
+            if os.path.isfile(cand):
+                cand = os.path.dirname(cand)
+            try:
+                if os.path.commonpath([self.root_dir, cand]) == self.root_dir and os.path.isdir(cand):
+                    dest_dir = cand
+            except ValueError:
+                pass
+        os.makedirs(dest_dir, exist_ok=True)
+
+        added = []
+        first_file = None
+        for src in sources:
+            name = os.path.basename(src.rstrip("/\\"))
+            if not name:
+                continue
+            dst = os.path.join(dest_dir, name)
+            # Self-drop onto the exact same folder: nothing to copy, just open.
+            if os.path.normcase(os.path.abspath(src)) == os.path.normcase(os.path.abspath(dst)):
+                if os.path.isfile(dst) and first_file is None:
+                    first_file = dst
+                continue
+            # Prevent dropping a parent directory inside itself.
+            if os.path.isdir(src):
+                try:
+                    if os.path.commonpath([os.path.abspath(src),
+                                           os.path.abspath(dest_dir)]) == os.path.abspath(src):
+                        self.toast(f"Skipped '{name}': cannot copy a folder into itself.")
+                        continue
+                except ValueError:
+                    pass
+            if os.path.exists(dst):
+                stem, ext = (os.path.splitext(name) if not os.path.isdir(src)
+                             else (name, ""))
+                i = 2
+                while os.path.exists(os.path.join(dest_dir, f"{stem}-{i}{ext}")):
+                    i += 1
+                dst = os.path.join(dest_dir, f"{stem}-{i}{ext}")
+            try:
+                if os.path.isdir(src):
+                    _sh.copytree(src, dst)
+                else:
+                    _sh.copy2(src, dst)
+                    if first_file is None:
+                        first_file = dst
+                added.append(dst)
+            except Exception as exc:  # noqa: BLE001
+                self._fs_error(exc)
+
+        if dest_dir != self.root_dir:
+            cur = dest_dir
+            while cur and cur != self.root_dir and len(cur) > len(self.root_dir):
+                self._expanded.add(os.path.normpath(cur))
+                cur = os.path.dirname(cur)
+        self.fs._sync()
+        self.refresh_explorer()
+        self._index_workspace()
+        if first_file and os.path.isfile(first_file):
+            try:
+                self.open_file(first_file)
+            except Exception:  # noqa: BLE001
+                pass
+        if added:
+            rel_label = (os.path.basename(self.root_dir)
+                         if dest_dir == self.root_dir
+                         else os.path.relpath(dest_dir, self.root_dir))
+            label = (os.path.basename(added[0]) if len(added) == 1
+                     else f"{len(added)} items")
+            self.toast(f"Added {label} to {rel_label}")
+        return added
+
 
 def _no_window():
     """subprocess kwargs that keep a console window from flashing (Windows)."""

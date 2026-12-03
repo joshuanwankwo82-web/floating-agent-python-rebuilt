@@ -618,6 +618,13 @@ class GitMixin:
                     self.fs.trash(rel)
                 except Exception as exc:  # noqa: BLE001
                     self.panel_error(f"Couldn't discard {rel}: {exc}")
+            try:
+                import ide_build_notes
+                ide_build_notes.record_change_or_revert(
+                    self.root_dir, "revert", f"Reverted / discarded changes to '{rel}'."
+                )
+            except Exception:  # noqa: BLE001
+                pass
             self.refresh_explorer()
             self.refresh_git_view()
         self._ask("confirm", go, title="Discard changes?",

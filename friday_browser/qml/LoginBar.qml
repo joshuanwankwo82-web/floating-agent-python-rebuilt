@@ -35,7 +35,7 @@ Rectangle {
             Text {
                 objectName: "loginTitle"
                 width: parent.width
-                text: "Friday needs you to sign in to " + (bar.req.host || "this site")
+                text: "Sign in to " + (bar.req.host || "this site")
                 color: theme.fg_bright
                 font.pixelSize: 13
                 font.bold: true
@@ -43,10 +43,9 @@ Rectangle {
             }
             Text {
                 objectName: "loginReason"
+                visible: !!bar.req.reason
                 width: parent.width
-                text: (bar.req.reason ? bar.req.reason.charAt(0).toUpperCase() + bar.req.reason.slice(1) + ". " : "")
-                      + (bar.req.canSave ? "Sign in on this page \u2014 he'll carry on when you're done."
-                                         : "Finish it on this page \u2014 he'll carry on when you're done.")
+                text: bar.req.reason ? (bar.req.reason.charAt(0).toUpperCase() + bar.req.reason.slice(1)) : ""
                 color: theme.fg_dim
                 font.pixelSize: 12
                 elide: Text.ElideRight
@@ -90,7 +89,7 @@ Rectangle {
                 }
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
-                    text: bar.req.captured ? "Save this login to Profile" : "Save to Profile \u203a Web passwords"
+                    text: "Save login"
                     color: theme.fg
                     font.pixelSize: 12
                 }

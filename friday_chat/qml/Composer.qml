@@ -110,17 +110,8 @@ Rectangle {
             IconButton {
                 objectName: "attachButton"
                 iconName: "clip"; iconSize: 17
-                tip: "Attach files or images"
+                tip: "Attach files or images (or drop / paste)"
                 onClicked: comp.attachRequested()
-            }
-            Text {
-                text: "Attach files or images  \u00b7  drop or paste"
-                color: hintHover.hovered ? chat.secondary : chat.muted
-                font.pixelSize: 11
-                visible: backend.attachments.length === 0 && comp.width > 520
-                Behavior on color { ColorAnimation { duration: 120 } }
-                HoverHandler { id: hintHover; cursorShape: Qt.PointingHandCursor }
-                TapHandler { onTapped: comp.attachRequested() }
             }
             Item { Layout.fillWidth: true }
             IconButton {

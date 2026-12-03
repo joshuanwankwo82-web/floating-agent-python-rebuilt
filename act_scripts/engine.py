@@ -50,9 +50,11 @@ _QUICK_RE = re.compile(
     r"be quick|just do it|no need to plan|don'?t overthink)\b", re.I)
 
 _YES_RE = re.compile(
-    r"^\s*(y|yes|yeah|yep|yup|ok|okay|sure|go|go ahead|go for it|do it|proceed|"
-    r"approved?|confirm(ed)?|continue|carry on|keep going|fine|please do|"
-    r"yes please|submit it|send it)\b", re.I)
+    r"^\s*(y|yes|yeah|yep|yup|ok|okay|sure|go|go ahead|go for it|do it|do that|"
+    r"proceed|approved?|confirm(ed)?|continue|carry on|keep going|go on|fine|"
+    r"alright|all right|sounds good|please do|yes please|submit it|send it|"
+    r"install( it| the framework)?|"
+    r"overwrite( it)?|replace( it)?|update( it)?|make the change)\b", re.I)
 _NO_RE = re.compile(
     r"^\s*(n|no|nope|nah|don'?t|do not|stop|cancel|abort|never ?mind|wait|hold on|"
     r"leave it|skip( it)?)\b", re.I)
@@ -205,27 +207,64 @@ def ask_model(run, step, role, system, user, exclude=None, max_tokens=None):
 
 
 def ask_json(run, step, role, system, user, exclude=None, max_tokens=None):
-    """ask_model, parsed as JSON; one retry with a stricter nudge when the
-    reply isn't JSON. Returns (dict_or_None, CallResult)."""
+    """ask_model, parsed as JSON; retries with stricter JSON nudges (and
+    rotates away from a broken/truncating provider if another is available).
+    Returns (dict_or_None, CallResult)."""
     act = _act()
     res = ask_model(run, step, role, system, user, exclude=exclude,
                     max_tokens=max_tokens)
+    run.info["_last_raw_reply"] = res.text if res else ""
     if not res.ok:
         return None, res
     data = act._extract_json(res.text)
     if isinstance(data, dict):
         return data, res
-    retry = ask_model(run, step, role, system,
-                      user + "\n\nYour last reply wasn't valid JSON. Reply with ONLY the "
-                             "JSON object, nothing else.", exclude=exclude,
-                      max_tokens=max_tokens)
+    if stop_requested():
+        return None, act.CallResult(ok=False, error="stopped by the user")
+    strict_nudge = (
+        "\n\nYour last reply wasn't valid JSON (or was truncated mid-string). "
+        "Reply with ONLY a single valid JSON object -- properly escape all "
+        "quotes/newlines inside strings, no markdown fences, no commentary."
+    )
+    retry = ask_model(run, step, role, system, user + strict_nudge,
+                      exclude=exclude, max_tokens=max_tokens)
+    run.info["_last_raw_reply"] = retry.text if retry else ""
     if not retry.ok:
         return None, retry
     data = act._extract_json(retry.text)
-    return (data if isinstance(data, dict) else None), retry
+    if isinstance(data, dict):
+        return data, retry
+    if stop_requested():
+        return None, act.CallResult(ok=False, error="stopped by the user")
+    # Third chance on a different provider when available (avoids aborting a
+    # multi-step build because one provider truncated or mangled JSON).
+    if retry.provider:
+        alt_excl = set(exclude or ()) | {retry.provider}
+        alt = ask_model(run, step, role, system, user + strict_nudge,
+                        exclude=alt_excl, max_tokens=max_tokens)
+        if alt.ok:
+            run.info["_last_raw_reply"] = alt.text or ""
+            alt_data = act._extract_json(alt.text)
+            if isinstance(alt_data, dict):
+                return alt_data, alt
+    return None, retry
+
+
+_MANUAL_STOP = threading.Event()
+
+
+def request_stop():
+    """Signal active ActScript runs (including direct modal resumes) to stop."""
+    _MANUAL_STOP.set()
+
+
+def clear_stop():
+    _MANUAL_STOP.clear()
 
 
 def stop_requested():
+    if _MANUAL_STOP.is_set():
+        return True
     try:
         return _act()._stop_requested()
     except Exception:  # noqa: BLE001
@@ -234,7 +273,10 @@ def stop_requested():
 
 def progress(run, text, step=""):
     """One progress message (the Chat panel's status line or the IDE chat),
-    with the model that did `step` when there was one. Never raises."""
+    with the model that did `step` when there was one. Never raises, and
+    stays silent once the user has clicked Stop."""
+    if stop_requested():
+        return
     text = str(text or "").strip().replace("\n", " ")
     if not text:
         return
@@ -271,6 +313,16 @@ class ActScript:
     def plan(self, run):
         """A list of {"do": ..., "expect": ...} for Guided/Deep runs."""
         return []
+
+    def on_understand_answer(self, run, question, answer):
+        """Optional hook called when the user answers an understand-stage
+        clarification modal before planning begins."""
+        return ""
+
+    def build_modal(self, run, question, pending=None, reason=""):
+        """Optional hook returning a structured Pop Modal dict for IDE chat
+        when this script pauses (clarification, framework install, or choice)."""
+        return None
 
     # -- the loop -------------------------------------------------------------
     def observe(self, run):
@@ -315,6 +367,7 @@ class ActScript:
 # ---------------------------------------------------------------------------
 def run_task(script, task="", effort="auto", resume_id="", answer=""):
     """Start a task, or resume a paused one with the user's answer."""
+    clear_stop()
     try:
         if str(resume_id or "").strip():
             return _resume(script, resume_id, answer)
@@ -338,6 +391,8 @@ def _start(script, task, effort):
     err = script.understand(run)
     if err:
         return err
+    if stop_requested():
+        return "Stopped by the user."
     if run.override:
         run.level = run.override
         run.level_reason = "you asked for it"
@@ -347,22 +402,34 @@ def _start(script, task, effort):
     if stop:
         return stop
 
+    if run.question and run.info.get("defer_understood_until_clarified"):
+        progress(
+            run,
+            "Analysed request — opening clarification modal to confirm scope, design vibe & stack",
+            "Understand",
+        )
+        return _pause(script, run, run.question)
+
     label = script.kinds.get(run.kind, {}).get("label", run.kind)
     progress(run, f"Understood: {label}, {LEVEL_LABELS[run.level]} — "
                   f"done when {run.done_when or 'the task is finished'}", "Understand")
     if run.question:
         return _pause(script, run, run.question)
     _make_plan(script, run)
+    if stop_requested():
+        return "Stopped by the user."
     return _drive(script, run)
 
 
 def _make_plan(script, run):
-    if run.level == QUICK or run.plan:
+    if run.level == QUICK or run.plan or stop_requested():
         return
     try:
         steps = script.plan(run) or []
     except Exception:  # noqa: BLE001
         steps = []
+    if stop_requested():
+        return
     run.plan = steps[:MAX_PLAN_STEPS]
     if run.plan:
         listed = "; ".join(f"{i}. {s.get('do', '')}" for i, s in enumerate(run.plan, 1))
@@ -408,15 +475,28 @@ def _resume(script, resume_id, answer):
             return _finish(script, run)
     elif run.info.pop("_understand_question", False):  # a missing detail
         run.task = f"{run.task}\n(The user added: {answer})"
+        hook_err = _guard(lambda: script.on_understand_answer(run, question, answer), "")
+        if hook_err:
+            _drop(run)
+            return hook_err
+        if stop_requested():
+            _drop(run)
+            return "Stopped by the user."
         err = script.understand(run) if not run.kind else ""
         if err:
             _drop(run)
             return err
+        if stop_requested():
+            _drop(run)
+            return "Stopped by the user."
         if run.override:
             run.level = run.override
         if run.question:                               # still missing something
             return _pause(script, run, run.question)
         _make_plan(script, run)
+        if stop_requested():
+            _drop(run)
+            return "Stopped by the user."
     return _drive(script, run)
 
 
@@ -428,6 +508,16 @@ def _pause(script, run, question, pending=None, reason=""):
     if pending is None and not run.steps_used and not run.plan:
         run.info["_understand_question"] = True
     _store(run)
+    modal = _guard(
+        lambda: script.build_modal(run, run.question, pending=pending, reason=reason),
+        None,
+    )
+    if isinstance(modal, dict):
+        try:
+            import ide_build_notes
+            ide_build_notes.set_pending_modal(modal)
+        except Exception:  # noqa: BLE001
+            pass
     what = "Before going on I need the user's OK." if pending is not None else "I need to ask the user."
     return (f"PAUSED ({script.panel} task {run.id}, {run.steps_used} steps so far). {what}\n"
             f"Ask the user: {run.question}\n"

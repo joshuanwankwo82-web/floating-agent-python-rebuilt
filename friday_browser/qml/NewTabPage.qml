@@ -86,24 +86,8 @@ Rectangle {
             TapHandler { onTapped: box.forceActiveFocus() }
         }
 
-        Text {
-            width: parent.width
-            horizontalAlignment: Text.AlignHCenter
-            wrapMode: Text.WordWrap
-            text: "Friday browses here too \u2014 ask him to research something and watch him work in his own tab."
-            color: theme.fg_faint
-            font.pixelSize: 12
-        }
+        Item { width: 1; height: 8 }
 
-        Item { width: 1; height: 6 }
-
-        Text {
-            visible: page.sites.length > 0
-            text: "Most visited"
-            color: theme.fg_dim
-            font.pixelSize: 12
-            font.bold: true
-        }
         Flow {
             id: tiles
             visible: page.sites.length > 0
@@ -146,14 +130,6 @@ Rectangle {
                     TapHandler { id: tileTap; onTapped: backend.load(backend.currentTabId, modelData.url) }
                 }
             }
-        }
-        Text {
-            visible: page.sites.length === 0
-            width: parent.width
-            horizontalAlignment: Text.AlignHCenter
-            text: "Sites you visit will show up here."
-            color: theme.fg_faint
-            font.pixelSize: 12
         }
     }
 }

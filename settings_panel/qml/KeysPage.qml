@@ -19,16 +19,21 @@ Item {
         RowLayout {
             id: subRow
             anchors { fill: parent; leftMargin: 14; rightMargin: 12 }
-            Text {
-                text: "Keys are masked. New models are checked automatically as you add them (the others keep their status). Check sends one tiny capped ping; Check all reads each provider\u2019s free model list first. Friday picks the best model for each step automatically (fast ones for quick replies, the strongest for planning, coding and review) and moves to the next best if one fails."
-                color: theme.fg_dim
-                font.pixelSize: 11
-                wrapMode: Text.WordWrap
-                Layout.fillWidth: true
-            }
+            spacing: 8
+            StatPill { label: "Connected"; value: backend.connectedCount; tint: theme.success }
+            StatPill { label: "Failed"; value: backend.notConnectedCount; tint: theme.danger }
+            StatPill { label: "Unchecked"; value: backend.notCheckedCount; tint: theme.fg_faint }
+            Item { Layout.fillWidth: true }
             AutoCheckChip { objectName: "autoCheckChip" }
             TokenMeter {}
-            FButton { objectName: "checkAllButton"; text: backend.checkingAll ? "Checking\u2026" : "Check all"; variant: "primary"; enabled: !backend.checkingAll; onClicked: backend.checkAll() }
+            FButton {
+                objectName: "checkAllButton"
+                text: backend.checkingAll ? "Checking\u2026" : "Check all"
+                variant: "primary"
+                spinning: backend.checkingAll
+                enabled: !backend.checkingAll
+                onClicked: backend.checkAll()
+            }
         }
     }
 
@@ -37,12 +42,8 @@ Item {
         visible: backend.loadError.length > 0
         anchors { top: sub.bottom; left: parent.left; right: parent.right; margins: 18 }
         spacing: 6
-        Text { text: "Settings couldn't fully load."; color: theme.danger; font.pixelSize: 13; font.bold: true }
+        Text { text: "Couldn't load settings"; color: theme.danger; font.pixelSize: 13; font.bold: true }
         Text { text: backend.loadError; color: theme.fg_dim; font.pixelSize: 11; wrapMode: Text.WordWrap; width: parent.width }
-        Text {
-            text: "Close this panel and try opening Settings again -- if it keeps happening, check the terminal Friday was started from for the full error."
-            color: theme.fg_faint; font.pixelSize: 10; wrapMode: Text.WordWrap; width: parent.width; topPadding: 4
-        }
     }
 
     // -- the list ------------------------------------------------------------
@@ -79,88 +80,63 @@ Item {
                     Qt.callLater(list.positionViewAtBeginning)
             }
 
-            RowLayout {
-                width: parent.width
-                Text {
-                    text: "Connected models & services"
-                    color: theme.fg_bright
-                    font.pixelSize: 14
-                    font.bold: true
-                    elide: Text.ElideRight
-                    Layout.fillWidth: true
-                }
-                FButton { text: "+ Add image provider"; onClicked: page.fieldDialog.openAdd("Image Generation", "Add image provider") }
-                FButton { text: "+ Add model"; onClicked: page.fieldDialog.openAdd(backend.addFaculty, "Add model") }
-            }
-
             // -- tabs: one per kind of model, with its count inside ---------
-            Item {
-                id: tabs
-                objectName: "categoryTabs"
-                width: parent.width
-                height: tabFlow.implicitHeight
-                readonly property var current: {
-                    const cats = backend.categories
-                    for (let i = 0; i < cats.length; ++i)
-                        if (cats[i].id === backend.category)
-                            return tabRepeater.count > i ? tabRepeater.itemAt(i) : null
-                    return null
-                }
-                // The selected tab's fill slides to whichever tab is picked
-                // (and follows it when the row wraps on narrow windows).
-                Rectangle {
-                    id: tabHighlight
-                    visible: tabs.current !== null
-                    x: tabs.current ? tabs.current.x : 0
-                    y: tabs.current ? tabs.current.y : 0
-                    width: tabs.current ? tabs.current.width : 0
-                    height: tabs.current ? tabs.current.height : 0
-                    radius: height / 2
-                    color: theme.accent
-                    Behavior on x { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
-                    Behavior on y { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
-                    Behavior on width { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
-                }
-                Flow {
-                    id: tabFlow
-                    width: parent.width
-                    spacing: 6
-                    Repeater {
-                        id: tabRepeater
-                        model: backend.categories
-                        CategoryTab {
-                            required property var modelData
-                            tabId: modelData.id
-                            label: modelData.label
-                            count: backend.categoryCounts[modelData.id] || 0
-                        }
-                    }
-                }
-            }
-            Text {
-                width: parent.width
-                text: "Friday tries task-matched chat models first, then other compatible chat models. Search, image, embedding, and local services are used only for supported tasks; video generation remains local."
-                color: theme.fg_faint
-                font.pixelSize: 11
-                wrapMode: Text.WordWrap
-            }
             RowLayout {
                 width: parent.width
                 spacing: 8
-                StatPill { label: "Connected"; value: backend.connectedCount; tint: theme.success }
-                StatPill { label: "Not connected"; value: backend.notConnectedCount; tint: theme.danger }
-                StatPill { label: "Not checked"; value: backend.notCheckedCount; tint: theme.fg_faint }
-                Item { Layout.fillWidth: true }
+                Item {
+                    id: tabs
+                    objectName: "categoryTabs"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: tabFlow.implicitHeight
+                    readonly property var current: {
+                        const cats = backend.categories
+                        for (let i = 0; i < cats.length; ++i)
+                            if (cats[i].id === backend.category)
+                                return tabRepeater.count > i ? tabRepeater.itemAt(i) : null
+                        return null
+                    }
+                    Rectangle {
+                        id: tabHighlight
+                        visible: tabs.current !== null
+                        x: tabs.current ? tabs.current.x : 0
+                        y: tabs.current ? tabs.current.y : 0
+                        width: tabs.current ? tabs.current.width : 0
+                        height: tabs.current ? tabs.current.height : 0
+                        radius: height / 2
+                        color: theme.accent
+                        Behavior on x { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+                        Behavior on y { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+                        Behavior on width { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+                    }
+                    Flow {
+                        id: tabFlow
+                        width: parent.width
+                        spacing: 6
+                        Repeater {
+                            id: tabRepeater
+                            model: backend.categories
+                            CategoryTab {
+                                required property var modelData
+                                tabId: modelData.id
+                                label: modelData.label
+                                count: backend.categoryCounts[modelData.id] || 0
+                            }
+                        }
+                    }
+                }
                 FButton {
-                    text: "Remove not connected (" + backend.notConnectedCount + ")"
+                    visible: backend.notConnectedCount > 0
+                    text: "Clear failed (" + backend.notConnectedCount + ")"
+                    compact: true
                     variant: "danger"
-                    enabled: backend.notConnectedCount > 0
                     onClicked: page.confirm.ask("Remove disconnected models",
-                        "Remove " + backend.notConnectedCount + " model connection"
-                        + (backend.notConnectedCount === 1 ? "" : "s")
-                        + " whose latest check failed? Models that haven't been checked are kept.",
+                        "Remove " + backend.notConnectedCount + " failed model connection"
+                        + (backend.notConnectedCount === 1 ? "" : "s") + "?",
                         () => backend.removeDisconnected())
                 }
+                FButton { text: "+ Image"; compact: true; onClicked: page.fieldDialog.openAdd("Image Generation", "Add image provider") }
+                FButton { text: "+ Model"; compact: true; variant: "primary"; onClicked: page.fieldDialog.openAdd(backend.addFaculty, "Add model") }
             }
         }
 
@@ -178,23 +154,23 @@ Item {
             spacing: 6
             Text {
                 visible: list.count === 0
-                text: backend.category === "all" ? "No connections added yet."
-                    : "No " + backend.category + " models added yet."
+                text: backend.category === "all" ? "No models connected"
+                    : "No " + backend.category + " models"
                 color: theme.fg_faint
                 font.pixelSize: 12
-                font.italic: true
             }
             RowLayout {
+                visible: list.count > 0
                 width: parent.width
                 spacing: 4
                 FButton { text: "All"; compact: true; variant: "ghost"; onClicked: backend.selectAll(true) }
                 FButton { text: "None"; compact: true; variant: "ghost"; onClicked: backend.selectAll(false) }
                 Item { Layout.fillWidth: true }
                 FButton {
-                    text: "Remove selected (" + backend.selectedCount + ")"
+                    visible: backend.selectedCount > 0
+                    text: "Remove (" + backend.selectedCount + ")"
                     compact: true
                     variant: "danger"
-                    enabled: backend.selectedCount > 0
                     onClicked: page.confirm.ask("Remove connections",
                         "Remove " + backend.selectedCount + " selected connection"
                         + (backend.selectedCount === 1 ? "" : "s") + "?",
@@ -301,19 +277,35 @@ Item {
         property int value
         property color tint
         implicitHeight: 24
-        implicitWidth: pillText.implicitWidth + 20
+        implicitWidth: pillRow.implicitWidth + 18
         radius: 12
         color: Qt.rgba(tint.r, tint.g, tint.b, 0.12)
         border.color: Qt.rgba(tint.r, tint.g, tint.b, 0.3)
-        Text {
-            id: pillText
+        Row {
+            id: pillRow
             anchors.centerIn: parent
-            text: parent.label + "  " + parent.value
-            color: parent.tint
-            font.pixelSize: 11
-            font.bold: true
+            spacing: 6
+            Rectangle {
+                width: 6; height: 6; radius: 3
+                anchors.verticalCenter: parent.verticalCenter
+                color: parent.parent.tint
+            }
+            Text {
+                id: pillText
+                anchors.verticalCenter: parent.verticalCenter
+                text: parent.parent.value
+                color: parent.parent.tint
+                font.pixelSize: 11
+                font.bold: true
+            }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: parent.parent.label
+                color: parent.parent.tint
+                opacity: 0.85
+                font.pixelSize: 10
+            }
         }
-        // Count changes give a tiny pop.
         onValueChanged: pop.restart()
         SequentialAnimation {
             id: pop

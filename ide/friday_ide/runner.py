@@ -387,6 +387,7 @@ class RunMixin:
                         url = find_url(line)
                         if url:
                             self._task_url_opened = True
+                            self.server_url = url
                             self._post("call", lambda u=url: self._server_ready(u))
                 rc = proc.wait()
                 proc.stdout.close()
@@ -410,6 +411,11 @@ class RunMixin:
             self.open_url(url)
 
     def open_url(self, url):
+        def _desktop_open(u=url):
+            from PySide6.QtCore import QUrl
+            from PySide6.QtGui import QDesktopServices
+            QDesktopServices.openUrl(QUrl(u))
+
         friday = sys.modules.get("agent_tools")
         opener = getattr(friday, "open_in_friday_browser", None)
         if opener is not None:
@@ -419,18 +425,33 @@ class RunMixin:
                 except Exception as exc:  # noqa: BLE001
                     msg = f"Couldn't open {url} in Friday's browser: {exc}"
                 if msg and str(msg).startswith("Couldn't"):
-                    self._post("term", f"[Browser] {msg}\n", "err")
+                    # Standalone launch_ide.py (or panels not running):
+                    # open in the user's system browser instead of failing.
+                    self._post("call", _desktop_open)
             threading.Thread(target=go, name="IDEOpenInBrowser", daemon=True).start()
             return
-        from PySide6.QtCore import QUrl
-        from PySide6.QtGui import QDesktopServices
-        QDesktopServices.openUrl(QUrl(url))
+        _desktop_open()
+
+    def _find_workspace_html(self):
+        for rel in ("index.html", "public/index.html", "dist/index.html",
+                    "frontend/index.html", "web/index.html", "src/index.html"):
+            cand = os.path.join(self.root_dir, *rel.split("/"))
+            if os.path.isfile(cand):
+                return cand
+        return None
 
     def open_in_browser(self):
         if self.server_url:
             return self.open_url(self.server_url)
         p = self._current_path()
+        if not (p and p.lower().endswith((".html", ".htm", ".svg"))):
+            p = self._find_workspace_html()
         if p and p.lower().endswith((".html", ".htm", ".svg")):
+            # Prefer serving over HTTP from its directory so module scripts,
+            # fetch(), relative assets and 3D models work without file:// CORS.
+            for t in detect_project_tasks(self.root_dir):
+                if t["kind"] in ("serve", "run"):
+                    return self.run_task(t)
             from PySide6.QtCore import QUrl
             return self.open_url(QUrl.fromLocalFile(os.path.abspath(p)).toString())
         return self.panel_error("No running server or HTML file to open.")

@@ -940,7 +940,8 @@ class AppPanelManager:
                 pass
 
     def open(self, name, url=None, content=None):
-        if " ".join(str(name or "").lower().split()) in (
+        norm_name = " ".join(str(name or "").lower().split())
+        if norm_name in (
                 "permissions", "permission", "my permissions", "friday permissions",
                 "friday's permissions", "settings permissions", "permissions settings"):
             # Settings -> Permissions (a page of Settings, not its own panel)
@@ -953,6 +954,22 @@ class AppPanelManager:
                 except Exception:  # noqa: BLE001
                     pass
                 return "Opened Settings \u2192 Permissions."
+            return msg
+        if norm_name in (
+                "skills", "my skills", "friday skills", "friday's skills",
+                "settings skills", "skills settings", "skill manager",
+                "skills manager", "skills installer", "install skills",
+                "manage skills"):
+            # Settings -> Skills (Agent Skills Installer & Manager)
+            msg = self.open("settings")
+            rec = self._live_panels().get("settings")
+            if rec is not None and rec.get("frame") is not None:
+                try:
+                    self._bridge.call(
+                        lambda: rec["frame"].show_page("skills"))
+                except Exception:  # noqa: BLE001
+                    pass
+                return "Opened Settings \u2192 Skills."
             return msg
         key = resolve_app_key(name)
         if key == "profile":

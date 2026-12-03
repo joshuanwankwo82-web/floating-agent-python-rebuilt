@@ -82,6 +82,50 @@ def make_glb(path):
     return total, len(j)
 
 
+def make_metallic_cm_glb(path):
+    """A 200-unit centimeter-scale 100%-metallic PBR quad with NO normals --
+    previously rendered completely dark/invisible due to missing PMREM
+    environment, missing normals, and unscaled object.scale."""
+    positions = struct.pack(
+        "<12f",
+        -100.0, -100.0, 0.0,
+        100.0, -100.0, 0.0,
+        100.0, 100.0, 0.0,
+        -100.0, 100.0, 0.0,
+    )
+    blob = positions + struct.pack("<6H", 0, 1, 2, 0, 2, 3)
+    js = {
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0, "name": "MetalQuad"}],
+        "meshes": [{"name": "MetalQuad", "primitives": [
+            {"attributes": {"POSITION": 0}, "indices": 1,
+             "material": 0, "mode": 4}]}],
+        "materials": [{"name": "chrome", "pbrMetallicRoughness": {
+            "baseColorFactor": [0.82, 0.86, 0.92, 1.0],
+            "metallicFactor": 1.0, "roughnessFactor": 0.18}}],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 4,
+             "type": "VEC3", "min": [-100.0, -100.0, 0.0],
+             "max": [100.0, 100.0, 0.0]},
+            {"bufferView": 1, "componentType": 5123, "count": 6,
+             "type": "SCALAR"}],
+        "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 48},
+                        {"buffer": 0, "byteOffset": 48, "byteLength": 12}],
+        "buffers": [{"byteLength": 60}],
+    }
+    j = json.dumps(js, separators=(",", ":")).encode()
+    j += b" " * ((4 - len(j) % 4) % 4)
+    blob += b"\0" * ((4 - len(blob) % 4) % 4)
+    total = 12 + 8 + len(j) + 8 + len(blob)
+    with open(path, "wb") as fh:
+        fh.write(b"glTF" + struct.pack("<II", 2, total) +
+                 struct.pack("<II", len(j), 0x4E4F534A) + j +
+                 struct.pack("<II", len(blob), 0x004E4942) + blob)
+    return total, len(j)
+
+
 FBX_ASCII = """; FBX 7.3.0 project file
 FBXHeaderExtension:  {
 \tFBXHeaderVersion: 1003
@@ -265,6 +309,38 @@ def part_b():
               len(app.buffers) == n_before - 1
               and all(b.get("kind") != "3d" or b["path"] == glb
                       for b in app.buffers))
+
+        # -- Studio lighting, auto-scale & WebGL pixel visibility ------------
+        metal_glb = os.path.join(ws, "chrome_cm.glb")
+        make_metallic_cm_glb(metal_glb)
+        app.open_file(metal_glb)
+        info_metal = wait_media_info("GLB")
+        from PySide6.QtCore import QObject
+        pane = app._win.findChild(QObject, "viewer3dPane")
+        lt = {}
+        if pane is not None:
+            deadline = time.time() + 5.0
+            while time.time() < deadline:
+                app.process_events()
+                raw_lt = str(pane.property("lightingJson") or "{}")
+                try:
+                    cand = json.loads(raw_lt)
+                except Exception:
+                    cand = {}
+                if cand.get("scaledMaxDim"):
+                    lt = cand
+                    break
+                time.sleep(0.05)
+        print(f"    [3D lighting telemetry] {lt}")
+        check("studio lighting rig + PMREM environment map are active",
+              "GLB" in info_metal
+              and lt.get("hasEnvironment") is True
+              and int(lt.get("lightCount") or 0) >= 7)
+        check("200-unit centimeter model is scaled cleanly into the 2.6-unit view box",
+              2.4 <= float(lt.get("scaledMaxDim") or 0.0) <= 2.8)
+        check("rendered 3D model pixels are visibly bright (not dark/invisible)",
+              int(lt.get("maxCenterLuma") or 0) >= 90
+              and int(lt.get("litCenterPixels") or 0) >= 40)
     finally:
         app._stop_background()
         try:

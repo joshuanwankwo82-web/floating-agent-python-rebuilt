@@ -70,6 +70,7 @@ own docstring).
 """
 import functools
 import json
+import os
 import re
 import time
 import uuid
@@ -327,6 +328,12 @@ def set_stop_check(check):
 
 
 def _stop_requested():
+    try:
+        from act_scripts import engine as _eng
+        if _eng._MANUAL_STOP.is_set():
+            return True
+    except Exception:  # noqa: BLE001
+        pass
     check = getattr(_STOP, "check", None)
     try:
         return bool(check and check())
@@ -348,7 +355,10 @@ def set_route_note_sink(sink):
 
 def note_route(text):
     """One short progress note about routing (a model failed and Friday
-    moved on, or reviews can't be independent). Never raises."""
+    moved on, or reviews can't be independent). Never raises, and stays
+    silent once Stop has been requested."""
+    if _stop_requested():
+        return
     text = str(text or "").strip()
     if not text:
         return
@@ -453,22 +463,74 @@ def call_model(role, provider_id, system_prompt, user_prompt, exclude=None,
 # Shared helpers: JSON extraction, mechanical verify, evidence/memory log
 # ---------------------------------------------------------------------------
 
+def _escape_json_string_controls(s):
+    """Escape raw unescaped control characters (\\n, \\r, \\t, <0x20) that
+    appear *inside* double-quoted JSON string literals so multi-line file
+    bodies emitted by permissive coding models parse cleanly without
+    altering outer JSON whitespace."""
+    out = []
+    in_str = False
+    esc = False
+    for ch in s:
+        if in_str:
+            if esc:
+                out.append(ch)
+                esc = False
+            elif ch == "\\":
+                out.append(ch)
+                esc = True
+            elif ch == '"':
+                out.append(ch)
+                in_str = False
+            elif ch == "\n":
+                out.append("\\n")
+            elif ch == "\r":
+                out.append("\\r")
+            elif ch == "\t":
+                out.append("\\t")
+            elif ord(ch) < 0x20:
+                out.append(f"\\u{ord(ch):04x}")
+            else:
+                out.append(ch)
+        else:
+            if ch == '"':
+                in_str = True
+            out.append(ch)
+    return "".join(out)
+
+
 def _extract_json(text):
     """Models don't always obey "respond with ONLY JSON" -- strips
-    markdown fences and pulls out the first {...}/[...] block before
-    trying json.loads, so a stray "Sure, here you go:" preamble doesn't
-    break parsing. Returns None (never raises) if nothing usable is
-    found, so every call site can apply its own documented degrade
-    path."""
+    `<think>...</think>` blocks and markdown fences, scans balanced JSON
+    objects/arrays via `raw_decode`, and repairs literal newlines/tabs
+    inside JSON string values. Returns None (never raises) if nothing
+    complete and usable is found."""
     if not text:
         return None
-    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip(), flags=re.MULTILINE)
-    match = re.search(r"(\{.*\}|\[.*\])", text, re.DOTALL)
-    candidate = match.group(1) if match else text
-    try:
-        return json.loads(candidate)
-    except Exception:  # noqa: BLE001
-        return None
+    cleaned = re.sub(
+        r"<think>.*?</think>", "", str(text), flags=re.DOTALL | re.IGNORECASE
+    ).strip()
+    cleaned = re.sub(
+        r"^```(?:json)?[ \t]*\n?|\n?\s*```$",
+        "",
+        cleaned,
+        flags=re.MULTILINE,
+    ).strip()
+
+    decoder = json.JSONDecoder()
+    for variant in (cleaned, _escape_json_string_controls(cleaned)):
+        try:
+            return json.loads(variant)
+        except Exception:  # noqa: BLE001
+            pass
+        for m in re.finditer(r"[\{\[]", variant):
+            try:
+                obj, _end = decoder.raw_decode(variant[m.start():])
+                if isinstance(obj, (dict, list)):
+                    return obj
+            except Exception:  # noqa: BLE001
+                continue
+    return None
 
 
 _FILE_BLOCK_RE = re.compile(
@@ -707,6 +769,8 @@ def _report_act_step(run_id, kind, payload):
     action lines under it). Spins up each pipeline phase as a
     visible row so a long multi-model run narrates itself step by step,
     exactly like the ordinary chat-panel tool loop does."""
+    if _stop_requested():
+        return
     try:
         import agent_tools  # lazy: act_script is itself imported lazily
         step_kind, prefix = _ACT_STEP_PREFIX.get(kind, ("tool", kind.title()))
@@ -1530,25 +1594,73 @@ steps>", "..."]}}
 """
 
 
+def _debug_workspace_inventory():
+    """Ground-truth workspace file list with byte sizes so Triage/Diagnose
+    never hallucinate missing build systems (e.g. Makefile/Gradle) inside a
+    plain HTML/CSS/JS or Python workspace."""
+    ws = _workspace_root()
+    if not ws or not os.path.isdir(ws):
+        return ""
+    skip = {".git", ".friday", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
+    rows = []
+    for dirpath, dirnames, filenames in os.walk(ws):
+        dirnames[:] = [d for d in dirnames if d not in skip]
+        for fn in sorted(filenames):
+            full = os.path.join(dirpath, fn)
+            rel = os.path.relpath(full, ws).replace("\\", "/")
+            try:
+                sz = os.path.getsize(full)
+            except OSError:
+                sz = -1
+            tag = "0 bytes (EMPTY)" if sz == 0 else f"{sz} bytes"
+            rows.append(f"  {rel} ({tag})")
+            if len(rows) >= 60:
+                break
+        if len(rows) >= 60:
+            break
+    if not rows:
+        return "(workspace is currently empty)"
+    host_note = (
+        "Host OS: Windows (cmd.exe / PowerShell -- NEVER emit Unix `find`, `grep`, `ls -la`, or `cat` as verify_command)."
+        if os.name == "nt"
+        else f"Host OS: {os.name}"
+    )
+    return f"{host_note}\nWorkspace files right now:\n" + "\n".join(rows)
+
+
 def _debug_read_evidence(paths):
     """Fresh host reads of the triaged files -- the ground truth every
     later stage reasons over."""
-    parts = []
+    inv = _debug_workspace_inventory()
+    parts = ([f"--- Workspace inventory ---\n{inv}"] if inv else [])
     for p in paths[:4]:
         parts.append(f"--- {p} ---\n{_read_file_or_note(p)[:4000]}")
     return "\n\n".join(parts) if parts else "(no files were implicated)"
+
+
+_UNIX_FIND_RE = re.compile(
+    r"^\s*find\s+\S+.*(?:-maxdepth|-mindepth|-name|-iname|-type)\b",
+    re.I,
+)
 
 
 def _debug_run_command(command):
     """Run the triaged verify command through the IDE's real terminal
     (visible to the user, permission-gated like every IDE tool). Never
     raises; returns (ran, output)."""
-    if not (command or "").strip():
+    cmd = (command or "").strip()
+    if not cmd:
         return False, "(no verify command)"
+    if os.name == "nt" and _UNIX_FIND_RE.search(cmd):
+        return (
+            False,
+            "(skipped Unix `find` on Windows -- C:\\Windows\\System32\\find.exe "
+            "is text-search only; use python -c or PowerShell Get-ChildItem)",
+        )
     try:
         import agent_tools
         out = str(agent_tools.call_tool(
-            "ide_run_terminal_command", {"command": command},
+            "ide_run_terminal_command", {"command": cmd},
             ide_scoped=True))
         if out.startswith("Agent Mode"):
             return False, out
@@ -1584,12 +1696,18 @@ def run_debug(user_request):
     run_id = uuid.uuid4().hex[:8]
     if not region_pool("debug"):
         return _NO_PROVIDER_MSG
+    if _stop_requested():
+        return "Stopped by the user."
     _single_model_notice()
 
     # -- Triage: what is the failure, what evidence, how to re-check ----
+    inv = _debug_workspace_inventory()
+    triage_input = f"{user_request}\n\n{inv}" if inv else user_request
     triage_provider = next(iter(available_providers("debug")), None)
     triage = call_model("debug", triage_provider, DEBUG_TRIAGE_SYSTEM,
-                        user_request)
+                        triage_input)
+    if _stop_requested():
+        return "Stopped by the user."
     triage_provider = triage.provider or triage_provider
     triage_data = _extract_json(triage.text) if triage.ok else None
     if not triage_data:
@@ -1615,6 +1733,8 @@ def run_debug(user_request):
     fixed = False
 
     for round_no in range(1, DEBUG_MAX_ROUNDS + 1):
+        if _stop_requested():
+            return "Stopped by the user."
         # -- Diagnose (never the model that verified the last failure) --
         attempts_block = ""
         if failed_attempts:
@@ -1735,6 +1855,9 @@ def run_debug(user_request):
             break
         failed_attempts.append({"root_cause": root_cause, "written": written,
                                 "new_output": cmd_output or why})
+
+    if _stop_requested():
+        return "Stopped by the user."
 
     # -- Cold review by yet another model --
     rounds_desc = "\n".join(rounds) or "(no rounds completed)"
@@ -2198,7 +2321,22 @@ def run_debate(user_request):
 # Entry point
 # ---------------------------------------------------------------------------
 
-def run_act_script(user_request, mode="auto"):
+_UNFINISHED_BUILD_FOLLOWUP_RE = re.compile(
+    r"\b(other\s+(?:build\s+)?files\s+are\s+(?:missing|empty)|"
+    r"files?\s+(?:are|is)\s+(?:missing|empty)|"
+    r"isn'?t\s+complete|not\s+complete|incomplete|"
+    r"finish\s+the\s+(?:build|portfolio|website|site|work|code|files)|"
+    r"complete\s+the\s+(?:build|portfolio|website|site|work|code|files)|"
+    r"write\s+the\s+(?:entire|rest|missing|empty|remaining|css|js))\b",
+    re.I,
+)
+_READONLY_INSPECT_RE = re.compile(
+    r"^\s*(?:re-?scan|list\s+every|report\s+exact\s+filenames|explain\s+why|check\s+whether)\b",
+    re.I,
+)
+
+
+def run_act_script(user_request, mode="auto", ide_scoped=False):
     """Friday's ACT Script entry point. `mode` is "auto" (Thinking
     classifies it) or one of "sequential"/"debug"/"fan_out"/"debate" to
     force a pipeline directly. Returns the final report/answer/artifact
@@ -2210,8 +2348,34 @@ def run_act_script(user_request, mode="auto"):
 
     route = mode if mode in ("sequential", "debug", "ide_task", "todo_task",
                              "dev_task", "fan_out", "debate") else None
+
+    ws = _workspace_root()
+    unfinished = {}
+    if ws and os.path.isdir(ws):
+        try:
+            import ide_build_notes
+            unfinished = ide_build_notes.inspect_unfinished_build(ws)
+        except Exception:  # noqa: BLE001
+            unfinished = {}
+
+    # If the open workspace has an unfinished DevScript build (e.g. 0-byte
+    # skeleton files) and the user asks why files are missing/empty or says
+    # the work isn't complete, continue the build (`dev_task`) instead of
+    # misrouting to C/Makefile `debug` or the To-Do list (`todo_task`).
+    if (
+        route is None
+        and unfinished.get("unfinished")
+        and _UNFINISHED_BUILD_FOLLOWUP_RE.search(user_request or "")
+        and not _READONLY_INSPECT_RE.search(user_request or "")
+    ):
+        route = "dev_task"
+
     if route is None:
         route, _ = thinking_classify(user_request)
+
+    if ide_scoped and route == "todo_task":
+        # The IDE coding chat never routes to the desktop To-Do list panel.
+        route = "dev_task" if unfinished.get("unfinished") else "ide_task"
 
     if route == "sequential":
         return run_sequential(user_request)

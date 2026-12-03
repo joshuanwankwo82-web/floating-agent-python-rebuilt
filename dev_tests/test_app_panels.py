@@ -523,14 +523,10 @@ def part_b():
           "Chrome (minimized)" in listing and "Scratchpad (minimized)" in listing)
 
     active_on = {f.__name__ for f in at.get_active_gemini_tools()}
-    check("124 tools active while Agent Mode is on (the old bundled "
-          "frontend-skill tool family -- ide_get_frontend_skill, "
-          "ide_get_frontend_design_research, ide_list_frontend_skills, "
-          "ide_get_frontend_skill_doc, ide_frontend_deal, "
-          "ide_frontend_check_page, ide_frontend_install_kit -- is "
-          "removed, replaced by the user's skills/dev/ library + "
-          "ide_get_dev_skill)",
-          len(active_on) == 124)
+    check("125 tools active while Agent Mode is on (124 base tools after "
+          "removing the old bundled frontend-skill family + 1 "
+          "ide_generate_image workspace styling-asset bridge)",
+          len(active_on) == 125)
     for name in ("open_app", "list_open_apps", "minimize_app", "restore_app",
                  "close_app", "add_task"):
         check(f"{name} still active while on", name in active_on)

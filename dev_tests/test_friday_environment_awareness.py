@@ -400,9 +400,12 @@ def part_e_frontend_skill():
               "is on",
               "ide_get_dev_skill" in
               {f.__name__ for f in at.get_active_gemini_tools()})
-        check("ide_get_dev_skill() answers (an empty workspace yields the "
-              "graceful no-skills message, not a crash)",
-              "No skill files yet" in at.ide_get_dev_skill("frontend"))
+        check("ide_get_dev_skill('frontend') serves Friday's shipped "
+              "frontend library even in an empty workspace",
+              "DESIGN-SYSTEM SKILL LIBRARY" in at.ide_get_dev_skill("frontend"))
+        check("ide_get_dev_skill('backend') yields the graceful no-skills "
+              "message when no backend skill files exist yet",
+              "No skill files yet" in at.ide_get_dev_skill("backend"))
     finally:
         _reset_agent_tools_state()
 

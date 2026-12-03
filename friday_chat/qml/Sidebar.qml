@@ -32,11 +32,7 @@ Rectangle {
                 border.color: chat.border
                 Icon { anchors.centerIn: parent; name: "spark"; size: 22; color: chat.accent }
             }
-            ColumnLayout {
-                spacing: 1
-                Text { text: "friday"; color: chat.text; font.pixelSize: 24; font.bold: true }
-                Text { text: "A little room to think."; color: chat.muted; font.pixelSize: 11 }
-            }
+            Text { text: "friday"; color: chat.text; font.pixelSize: 22; font.bold: true }
             Item { Layout.fillWidth: true }
         }
 

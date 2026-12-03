@@ -121,11 +121,11 @@ class ProfileLayoutTests(unittest.TestCase):
         src = inspect.getsource(settings_panel.SettingsPanel.__init__)
         self.assertIn('else "profile"', src)
         main_src = (ROOT / "settings_panel" / "__main__.py").read_text(encoding="utf-8")
-        self.assertIn('if a in ("permissions", "keys")), "profile")', main_src)
+        self.assertIn('if a in ("permissions", "keys", "skills")), "profile")', main_src)
 
     def test_switcher_lists_profile_first(self):
         qml = (ROOT / "settings_panel" / "qml" / "Main.qml").read_text(encoding="utf-8")
-        self.assertIn('[["profile", "Profile"], ["permissions", "Permissions"], ["keys", "Keys & Connect"]]', qml)
+        self.assertIn('[["profile", "Profile"], ["permissions", "Permissions"], ["keys", "Keys & Connect"], ["skills", "Skills"]]', qml)
 
     def test_keys_page_still_reachable(self):
         win = self.open("keys")

@@ -149,13 +149,10 @@ Rectangle {
                             running: row.status === "checking"
                         }
                     }
-                }
-                Text {
-                    text: row.statusText
-                    color: row.statusColor
-                    font.pixelSize: 11
-                    font.bold: true
-                    Behavior on color { ColorAnimation { duration: 260 } }
+                    HoverHandler { id: statusDotHover }
+                    ToolTip.visible: statusDotHover.hovered && row.statusText.length > 0
+                    ToolTip.delay: 350
+                    ToolTip.text: row.detail.length > 0 ? (row.statusText + " \u2014 " + row.detail) : row.statusText
                 }
             }
 
@@ -172,7 +169,7 @@ Rectangle {
                 Text {
                     objectName: "rowTokens"
                     visible: row.tokens.length > 0
-                    text: "\u03a3 " + row.tokens + " tokens"
+                    text: "\u03a3 " + row.tokens
                     color: theme.fg_dim
                     font.pixelSize: 10
                 }
@@ -186,9 +183,9 @@ Rectangle {
 
             Text {
                 id: detailText
-                text: row.detail.length > 150 ? row.detail.slice(0, 147) + "..." : row.detail
-                color: row.status === "connected" ? theme.success
-                     : row.status === "error" ? theme.danger : theme.fg_faint
+                readonly property bool showErr: row.status === "error" && row.detail.length > 0
+                text: showErr ? (row.detail.length > 150 ? row.detail.slice(0, 147) + "..." : row.detail) : ""
+                color: theme.danger
                 font.pixelSize: 11
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true
@@ -205,6 +202,7 @@ Rectangle {
             FButton {
                 text: "Check"
                 compact: true
+                spinning: row.status === "checking"
                 enabled: row.status !== "checking"
                 onClicked: backend.check(row.key)
             }
@@ -214,7 +212,7 @@ Rectangle {
                 onClicked: row.editRequested(row.key)
             }
             FButton {
-                text: "Remove"
+                text: "\u2715"
                 compact: true
                 variant: "danger"
                 onClicked: row.removeRequested(row.key)

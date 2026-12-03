@@ -32,6 +32,7 @@ import functools
 import inspect
 import json
 import os
+from pathlib import Path
 import socket
 import re
 import sys
@@ -197,6 +198,7 @@ _ide_thread = None          # the Qt GUI thread the IDE windows live on
                             # first time agent_mode_on() opens a window.
 _main_thread_bridge = None  # set once the IDE is open; see _run_on_main.
 _chat_handler = None        # set once by agent_overlay.py; see set_chat_handler
+_chat_stop_handler = None   # set once by agent_overlay.py; see set_chat_stop_handler
 _circle_rect_provider = None  # set once by agent_overlay.py; see
                             # set_circle_rect_provider
 _speak_label_handler = None  # set once by agent_overlay.py; see
@@ -287,6 +289,14 @@ def set_chat_handler(handler):
     anything without the IDE needing to know how Friday's brain works."""
     global _chat_handler
     _chat_handler = handler
+
+
+def set_chat_stop_handler(handler):
+    """Called once by agent_overlay.py: `handler()` cancels any in-flight
+    IDE chat turn started via `set_chat_handler` (when the user clicks
+    Stop or presses Esc in the IDE's chat composer)."""
+    global _chat_stop_handler
+    _chat_stop_handler = handler
 
 
 def set_ide_chat_notify_handler(handler):
@@ -429,6 +439,11 @@ def begin_ide_task_step_sequence():
     _ide_turn["actions"] = []
     _ide_turn["notes"] = []
     _ide_turn["started"] = time.time()
+    try:
+        from act_scripts import engine as _act_engine
+        _act_engine.clear_stop()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def report_ide_task_step(kind, label, status="in_progress", detail="",
@@ -440,6 +455,12 @@ def report_ide_task_step(kind, label, status="in_progress", detail="",
     approach); every other kind is one action line under it, sent as
     in_progress and then again (same step_id) as done/blocked. Silently
     does nothing if no panel is listening. Never raises."""
+    try:
+        from act_scripts import engine as _act_engine
+        if _act_engine.stop_requested():
+            return
+    except Exception:  # noqa: BLE001
+        pass
     if kind == "thought" and status != "in_progress":
         text = str(label or "").strip()
         if text:
@@ -469,7 +490,8 @@ _TOOL_STEP_KINDS = {
              "ide_analyze_folder_for_deletion"},
     "write": {"ide_write_file", "ide_create_file", "ide_edit_file",
               "ide_create_folder", "ide_rename", "ide_copy", "ide_move",
-              "ide_save_file", "ide_save_all", "ide_find_replace"},
+              "ide_save_file", "ide_save_all", "ide_find_replace",
+              "ide_generate_image"},
     "delete": {"ide_delete_file", "ide_delete_folder"},
     "undo": {"ide_undo", "ide_redo"},
     "git": {"ide_git_init", "ide_git_add", "ide_git_commit", "ide_git_push",
@@ -594,6 +616,10 @@ def _step_label_for_tool(name, args, status="in_progress"):
         return pick("Committing", "Committed")
     if name == "ide_clone_repository":
         return pick("Cloning ", "Cloned ") + _code(args.get("url"))
+    if name == "ide_generate_image":
+        return pick("Generating image ", "Generated image ") + (_code(args.get("path")) or "asset")
+    if name == "ide_get_dev_skill":
+        return pick("Loading the ", "Loaded the ") + (str(args.get("structure") or "dev") + " skill library")
     base = name[len("ide_"):] if name.startswith("ide_") else name
     words = base.replace("_", " ")
     label = words[:1].upper() + words[1:]
@@ -972,6 +998,51 @@ class _AgentHost:
             on_done(False, "Friday's chat handler isn't wired up this run.")
             return
         _chat_handler(text, on_done)
+
+    def resume_modal(self, tool_name, resume_id, answer, on_done):
+        """Resume a paused IDE / Dev Act Script directly when the user
+        submits an in-chat Pop Modal."""
+        try:
+            from act_scripts import engine as _act_engine
+            _act_engine.clear_stop()
+        except Exception:  # noqa: BLE001
+            pass
+
+        def _worker():
+            try:
+                if tool_name == "ide_run_dev_task":
+                    result = ide_run_dev_task(resume_id=resume_id, answer=answer)
+                elif tool_name == "ide_workspace_task":
+                    result = ide_workspace_task(resume_id=resume_id, answer=answer)
+                else:
+                    if _chat_handler is not None:
+                        _chat_handler(answer, on_done)
+                        return
+                    result = f"Unknown modal resume tool: {tool_name}"
+                text_out = str(result or "")
+                ok = not text_out.lstrip().startswith((
+                    "Couldn't run:",
+                    "Stopped:",
+                    "Stopped by the user",
+                    "Dev task error:",
+                    "Ide task error:",
+                ))
+                on_done(ok, text_out)
+            except Exception as exc:  # noqa: BLE001
+                on_done(False, str(exc))
+
+        threading.Thread(
+            target=_worker, name="friday-ide-modal-resume", daemon=True
+        ).start()
+
+    def stop_ask(self):
+        try:
+            from act_scripts import engine as _act_engine
+            _act_engine.request_stop()
+        except Exception:  # noqa: BLE001
+            pass
+        if _chat_stop_handler is not None:
+            _chat_stop_handler()
 
     def on_ide_closed(self, app=None):
         """Remove one workspace; its partner stays open and is promoted
@@ -2763,6 +2834,34 @@ def ide_create_folder(path: str) -> str:
         return f"Error creating that folder in the IDE: {exc}"
 
 
+def _read_shipped_skill_file(path: str):
+    """If `path` addresses `skills/installed/...` or `skills/dev/...`, return
+    its content from Friday's user-installed skill store or bundled `skills/dev/`
+    library (when present), else None."""
+    try:
+        import skill_manager
+        installed_hit = skill_manager.resolve_installed_skill_file(path)
+        if installed_hit is not None:
+            return installed_hit
+    except Exception:  # noqa: BLE001
+        pass
+    rel = str(path or "").strip().replace("\\", "/").lstrip("/")
+    if not rel.startswith("skills/dev/"):
+        return None
+    sub = rel[len("skills/dev/"):]
+    if not sub or ".." in sub.split("/"):
+        return None
+    base = os.path.abspath(_SHIPPED_SKILL_ROOT)
+    cand = os.path.abspath(os.path.join(base, *sub.split("/")))
+    try:
+        if os.path.commonpath([base, cand]) != base or not os.path.isfile(cand):
+            return None
+        with open(cand, encoding="utf-8") as fh:
+            return fh.read()
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def ide_read_file(path: str) -> str:
     """Read a file's content from inside the IDE's open workspace (Agent Mode must be on).
 
@@ -2774,6 +2873,9 @@ def ide_read_file(path: str) -> str:
     try:
         return _ide_app.fs.read(path)
     except Exception as exc:  # noqa: BLE001
+        shipped = _read_shipped_skill_file(path)
+        if shipped is not None:
+            return shipped
         return f"Error reading that file in the IDE: {exc}"
 
 
@@ -3593,7 +3695,7 @@ def ide_show_sidebar(view: str) -> str:
 
 
 def ide_open_in_browser() -> str:
-    """Open the current HTML file, or the IDE's currently running dev server, in Friday's own Browser panel (a new tab there) -- same as Run > Open in Browser (Agent Mode must be on). To inspect or test the page afterwards, use the browser_* tools: they work in that same Browser window."""
+    """Open the current HTML file, or the IDE's currently running dev server, in Friday's own Browser panel (a new tab there) -- same as Run > Open in Browser (Agent Mode must be on)."""
     if not is_agent_mode_on():
         return "Agent Mode / the IDE isn't open right now."
     try:
@@ -3601,20 +3703,121 @@ def ide_open_in_browser() -> str:
             server_url = getattr(_ide_app, "server_url", None)
             path = _ide_app._current_path()
             html = path and path.lower().endswith((".html", ".htm", ".svg"))
+            if not html and not server_url:
+                finder = getattr(_ide_app, "_find_workspace_html", None)
+                if callable(finder):
+                    path = finder()
+                    html = bool(path)
+                else:
+                    root = getattr(_ide_app, "root_dir", "") or ""
+                    for rel in ("index.html", "public/index.html",
+                                "dist/index.html", "frontend/index.html"):
+                        cand = os.path.join(root, *rel.split("/"))
+                        if os.path.isfile(cand):
+                            path = cand
+                            html = True
+                            break
             return server_url, (path if html else None)
 
         server_url, html_path = _run_on_main(_what)
         if not server_url and not html_path:
             return ("Nothing to open -- there's no running dev server and "
-                    "the active tab isn't an HTML/SVG file.")
-        target = server_url or ("file://" + os.path.abspath(html_path))
+                    "no HTML/SVG file in the workspace.")
+        if not server_url and html_path and hasattr(_ide_app, "run_project"):
+            launched = ide_launch_built_project()
+            if launched and "http" in launched:
+                return launched
+        target = server_url or Path(os.path.abspath(html_path)).as_uri()
         msg = open_in_friday_browser(target)
         if msg.startswith("Couldn't"):
             return msg
-        return (f"Opened {server_url or html_path} in Friday's Browser panel. "
-                "Use the browser_* tools to read or test it there.")
+        return f"Opened {server_url or html_path} in Friday's Browser panel ({target})."
     except Exception as exc:  # noqa: BLE001
         return f"Error opening the browser: {exc}"
+
+
+def ide_launch_built_project() -> str:
+    """Start the open workspace's detected run/serve task from its run
+    directory in the IDE and open the live URL in the browser. Safe no-op
+    when `_ide_app` is a headless test stub without `run_task`."""
+    if not is_agent_mode_on():
+        return ""
+    app = _ide_app
+    if app is None or not hasattr(app, "run_task") or not hasattr(app, "root_dir"):
+        return ""
+    try:
+        from friday_ide.core import detect_project_tasks
+    except Exception:  # noqa: BLE001
+        try:
+            from ide.friday_ide.core import detect_project_tasks
+        except Exception:  # noqa: BLE001
+            return ""
+    try:
+        def _pick_and_start():
+            root = getattr(app, "root_dir", "") or ""
+            if not root or not os.path.isdir(root):
+                return None, None
+            tasks = detect_project_tasks(root)
+            chosen = next((t for t in tasks if t["kind"] == "serve"), None)
+            if chosen is None:
+                chosen = next((t for t in tasks if t["kind"] == "run"), None)
+            if chosen is None:
+                return None, None
+            app.auto_open_browser = True
+            app.server_url = None
+            started = app.run_task(chosen)
+            return started, chosen.get("cwd") or root
+
+        task, run_cwd = _run_on_main(_pick_and_start)
+        if not task:
+            # Fallback: static HTML file in workspace with no task
+            finder = getattr(app, "_find_workspace_html", None)
+            html_path = _run_on_main(finder) if callable(finder) else None
+            if html_path and os.path.isfile(html_path):
+                uri = Path(os.path.abspath(html_path)).as_uri()
+                open_in_friday_browser(uri)
+                return f"Opened {os.path.basename(html_path)} in browser ({uri})."
+            return ""
+
+        on_main = threading.current_thread() is threading.main_thread()
+        pump_fn = getattr(app, "process_events", None) if on_main else None
+        deadline = time.monotonic() + 5.0
+        server_url = None
+        while time.monotonic() < deadline:
+            if callable(pump_fn):
+                try:
+                    pump_fn()
+                except Exception:  # noqa: BLE001
+                    pass
+            server_url = getattr(app, "server_url", None)
+            if server_url:
+                break
+            if getattr(app, "task_proc", None) is None and time.monotonic() > deadline - 4.2:
+                break
+            time.sleep(0.05)
+
+        if server_url:
+            # Ensure the browser opens even if _server_ready is still queued
+            if callable(pump_fn):
+                for _ in range(5):
+                    try:
+                        pump_fn()
+                    except Exception:  # noqa: BLE001
+                        break
+                    time.sleep(0.02)
+            # Verify the server answers HTTP from its run directory
+            http_note = ""
+            try:
+                import urllib.request
+                with urllib.request.urlopen(server_url, timeout=2.5) as resp:
+                    http_note = f", HTTP {resp.status}"
+            except Exception:  # noqa: BLE001
+                pass
+            return (f"Running '{task['label']}' from {run_cwd} -- opened "
+                    f"{server_url} in browser{http_note}.")
+        return f"Started '{task['label']}' from {run_cwd} in the IDE terminal."
+    except Exception as exc:  # noqa: BLE001
+        return f"Note: couldn't auto-launch project in browser ({exc})."
 
 
 def ide_clear_terminal() -> str:
@@ -3757,6 +3960,15 @@ def ide_undo() -> str:
         return "Agent Mode / the IDE isn't open right now."
     try:
         _run_on_main(_ide_app._undo)
+        try:
+            import ide_build_notes
+            ide_build_notes.record_change_or_revert(
+                getattr(_ide_app, "root_dir", ""),
+                "revert",
+                "User/agent reverted last edit via ide_undo.",
+            )
+        except Exception:  # noqa: BLE001
+            pass
         return "Undid the last edit."
     except Exception as exc:  # noqa: BLE001
         return f"Error undoing: {exc}"
@@ -4133,36 +4345,55 @@ def ide_get_storage_skill() -> str:
     return _read_own_skill_file("STORAGE_SKILL.md", "Friday's storage/database skill")
 
 
+def _collect_dev_skill_from_source(root_rel, list_fn, is_dir_fn, read_fn):
+    """Shared collector for `ide_get_dev_skill`: reads top-level `.md`
+    files in full and indexes 1-level / 2-level group `SKILL.md` files."""
+    parts, index = [], []
+    names = list(list_fn(root_rel) or [])
+    for n in sorted(names):
+        if n.lower().endswith(".md"):
+            rel = f"{root_rel}/{n}"
+            body = str(read_fn(rel)).strip()
+            parts.append(f"[{rel}]\n{body}")
+    for n in sorted(names):
+        if n.startswith(("_", ".")) or not is_dir_fn(f"{root_rel}/{n}"):
+            continue
+        base = f"{root_rel}/{n}"
+        entries = sorted(list_fn(base) or [])
+        md_entries = [s for s in entries if s.lower().endswith(".md")]
+        if any(s.lower() == "skill.md" for s in md_entries):
+            for s in md_entries:
+                rel = f"{base}/{s}"
+                body = str(read_fn(rel)).strip()
+                if s.lower() == "skill.md":
+                    fm_name, fm_desc = _skill_frontmatter(body)
+                    index.append(
+                        f"- [{rel}] {fm_name or n} -- "
+                        f"{fm_desc or body[:200]}")
+                else:
+                    parts.append(f"[{rel}]\n{body}")
+            continue
+        for s in entries:
+            sub = f"{base}/{s}"
+            if s.startswith(("_", ".")) or not is_dir_fn(sub):
+                continue
+            for g in sorted(list_fn(sub) or []):
+                if g.lower() != "skill.md":
+                    continue
+                rel = f"{sub}/{g}"
+                body = str(read_fn(rel)).strip()
+                fm_name, fm_desc = _skill_frontmatter(body)
+                index.append(
+                    f"- [{rel}] {fm_name or s} -- "
+                    f"{fm_desc or body[:200]}")
+    return parts, index
+
+
 def ide_get_dev_skill(structure: str) -> str:
     """Read one development structure's hand-written skill from the open
-    workspace (Agent Mode must be on). Two layers:
-
-    - skills/dev/<structure>/*.md (top level) and any other .md file
-      one level deep in a subfolder are INJECTED IN FULL.
-    - a subfolder's SKILL.md (the user's AI Agentic Skill Format --
-      e.g. skills/dev/frontend/color-token-system/SKILL.md) is INDEXED
-      ONLY: the loader lists its frontmatter name + description under a
-      DESIGN-SYSTEM SKILL LIBRARY block, and the reader pulls the full
-      SKILL.md with read_file when a step matches it. That keeps 13
-      ~20KB skills out of every prompt while their trigger
-      descriptions still ride along.
-    - a GROUP folder (a subfolder with NO SKILL.md of its own, e.g.
-      frontend/ui-design/ holding 21 trend skills) is recursed one
-      level further: each skill folder's SKILL.md inside it is indexed
-      the same way; everything else in the group stays on disk.
-
-    Folders starting with "_" (e.g. _docs/) are reference-only and
-    never read. Reference code (.css/.js/.html, src/, demo/,
-    references/) stays on disk -- a skill file names its path and you
-    read it on demand with ide_read_file.
-
-    The structures are fullstack, database, backend and frontend -- the
-    Development Act Script (ide_run_dev_task) injects the matching
-    structure's skill into each build phase. You (the assistant) do not
-    pick favourites here; the files are the user's own Friday-patterned
-    engineering standard, so follow them over your defaults. If none
-    exist yet, say so -- the script falls back to its built-in
-    senior-engineer baseline and the user writes the files by hand.
+    workspace, falling back automatically to Friday's own shipped
+    `skills/dev/<structure>/` library when the open workspace has none
+    (Agent Mode must be on).
 
     Args:
         structure: "fullstack", "database", "backend" or "frontend".
@@ -4175,58 +4406,47 @@ def ide_get_dev_skill(structure: str) -> str:
                 "or frontend.")
     root_rel = f"{_DEV_SKILL_ROOT}/{structure}"
     try:
-        names = list(_ide_app.fs.list(root_rel) or [])
+        parts, index = _collect_dev_skill_from_source(
+            root_rel,
+            lambda p: _ide_app.fs.list(p),
+            lambda p: _ide_app.fs.is_dir(p),
+            lambda p: _ide_app.fs.read(p),
+        )
     except Exception as exc:  # noqa: BLE001
         return f"Error reading the dev skills folder: {exc}"
-    parts, index = [], []
-    try:
-        for n in sorted(names):
-            if n.lower().endswith(".md"):
-                rel = f"{root_rel}/{n}"
-                body = str(_ide_app.fs.read(rel)).strip()
-                parts.append(f"[{rel}]\n{body}")
-    except Exception as exc:  # noqa: BLE001
-        return f"Error reading the dev skills folder: {exc}"
-    try:
-        for n in sorted(names):
-            if n.startswith(("_", ".")) or not _ide_app.fs.is_dir(
-                    f"{root_rel}/{n}"):
-                continue
-            base = f"{root_rel}/{n}"
-            entries = sorted(_ide_app.fs.list(base) or [])
-            md_entries = [s for s in entries if s.lower().endswith(".md")]
-            if any(s.lower() == "skill.md" for s in md_entries):
-                # a skill folder: SKILL.md is indexed, other .md injects
-                for s in md_entries:
-                    rel = f"{base}/{s}"
-                    body = str(_ide_app.fs.read(rel)).strip()
-                    if s.lower() == "skill.md":
-                        fm_name, fm_desc = _skill_frontmatter(body)
-                        index.append(
-                            f"- [{rel}] {fm_name or n} -- "
-                            f"{fm_desc or body[:200]}")
-                    else:
-                        parts.append(f"[{rel}]\n{body}")
-                continue
-            # a GROUP folder (e.g. frontend/ui-design/ holding 21 trend
-            # skills): the SKILL.md of each skill folder one level down
-            # is indexed; everything else in the group stays on disk
-            for s in entries:
-                sub = f"{base}/{s}"
-                if s.startswith(("_", ".")) or not _ide_app.fs.is_dir(sub):
-                    continue
-                for g in sorted(_ide_app.fs.list(sub) or []):
-                    if g.lower() != "skill.md":
-                        continue      # examples/, research/ on disk only
-                    rel = f"{sub}/{g}"
-                    body = str(_ide_app.fs.read(rel)).strip()
-                    fm_name, fm_desc = _skill_frontmatter(body)
-                    index.append(
-                        f"- [{rel}] {fm_name or s} -- "
-                        f"{fm_desc or body[:200]}")
-    except Exception as exc:  # noqa: BLE001
-        return f"Error reading the dev skills subfolders: {exc}"
+
     if not parts and not index:
+        shipped_dir = os.path.join(_SHIPPED_SKILL_ROOT, structure)
+        if os.path.isdir(shipped_dir):
+            def _ship_path(rel):
+                sub = rel[len(_DEV_SKILL_ROOT) + 1:]
+                return os.path.join(_SHIPPED_SKILL_ROOT, *sub.split("/"))
+
+            def _ship_list(rel):
+                d = _ship_path(rel)
+                return os.listdir(d) if os.path.isdir(d) else []
+
+            def _ship_isdir(rel):
+                return os.path.isdir(_ship_path(rel))
+
+            def _ship_read(rel):
+                with open(_ship_path(rel), encoding="utf-8") as fh:
+                    return fh.read()
+
+            try:
+                parts, index = _collect_dev_skill_from_source(
+                    root_rel, _ship_list, _ship_isdir, _ship_read)
+            except Exception as exc:  # noqa: BLE001
+                return f"Error reading the shipped dev skills folder: {exc}"
+
+    installed_block = ""
+    try:
+        import skill_manager
+        installed_block = skill_manager.format_installed_skills_for_dev_prompt(structure)
+    except Exception:  # noqa: BLE001
+        installed_block = ""
+
+    if not parts and not index and not installed_block:
         return (f"No skill files yet -- the folder "
                 f"{root_rel}/ has no .md files (top level or one level "
                 "of subfolders). The "
@@ -4235,12 +4455,16 @@ def ide_get_dev_skill(structure: str) -> str:
                 "senior-engineer baseline.")
     out = "\n\n".join(parts)
     if index:
-        out += ("\n\nDESIGN-SYSTEM SKILL LIBRARY -- one SKILL.md per "
+        if out:
+            out += "\n\n"
+        out += ("DESIGN-SYSTEM SKILL LIBRARY -- one SKILL.md per "
                 "system, listed by its frontmatter. These are NOT "
                 "pre-loaded: when the step you are doing now matches a "
                 "system, FIRST read that SKILL.md with read_file and "
                 "follow it (and the references/ files it names):\n"
                 + "\n".join(index))
+    if installed_block:
+        out = f"{out}\n\n{installed_block}" if out else installed_block
     return out
 
 
@@ -4594,7 +4818,9 @@ def ide_run_act_script(task_description: str, mode: str = "auto") -> str:
         return "Agent Mode / the IDE isn't open right now."
     try:
         import act_script
-        return act_script.run_act_script(task_description, mode=mode)
+        return act_script.run_act_script(
+            task_description, mode=mode, ide_scoped=True
+        )
     except Exception as exc:  # noqa: BLE001
         return f"Act Script error: {exc}"
 
@@ -5205,8 +5431,207 @@ def forget_project(project: str) -> str:
 import todo_data as _todo  # noqa: E402
 
 # Where the user's hand-written development skills live, relative to the
-# open workspace (the Development Act Script's loader reads them).
+# open workspace (the Development Act Script's loader reads them), plus
+# Friday's own shipped copy used as automatic read-only fallback.
 _DEV_SKILL_ROOT = "skills/dev"
+_FRIDAY_INSTALL_ROOT = os.path.dirname(os.path.abspath(__file__))
+_SHIPPED_SKILL_ROOT = os.path.join(_FRIDAY_INSTALL_ROOT, "skills", "dev")
+
+_BUILD_LEAD_RE = re.compile(
+    r"^\s*(?:(?:hey|hi|hello|ok(?:ay)?|friday|please|pls|kindly)[,!.\s]+)*"
+    r"(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?|"
+    r"(?:i\s+(?:want|need|would\s+like|'d\s+like)\s+(?:you\s+)?to\s+)|"
+    r"(?:let'?s|help\s+me(?:\s+to)?|go\s+ahead\s+and)\s+)?"
+    r"(?:(?:build|create|make|develop|design|scaffold|generate|code|write|"
+    r"start|set\s+up|spin\s+up|craft|implement)\s+)?"
+    r"(?:(?:me|us)\s+|for\s+(?:me|us)\s+)?"
+    r"(?:(?:a|an|the|my|our|new|fresh)\s+)?",
+    re.I,
+)
+_BUILD_TAIL_RE = re.compile(
+    r"\s+(?:with|using|that|which|featuring|having|for\s+my|in\s+(?:html|react|"
+    r"vue|svelte|next|python|flask|django|fastapi|node|typescript|javascript|"
+    r"plain|vanilla)|and\s+deploy|from\s+scratch)\b.*$",
+    re.I,
+)
+_STAY_HERE_RE = re.compile(
+    r"\b(?:in\s+this\s+(?:folder|directory|workspace|project|repo)|"
+    r"in\s+the\s+(?:current|open)\s+(?:folder|workspace|project))\b",
+    re.I,
+)
+_FRESH_PROJECT_REQUEST_RE = re.compile(
+    r"^\s*(?:please\s+)?(?:build|create|make|scaffold|generate|start|develop|spin\s+up)\s+"
+    r"(?:me\s+)?(?:a|an|my|new)\s+",
+    re.I,
+)
+
+
+def derive_project_folder_name(task: str) -> str:
+    """Derive a clean, human-readable folder name from a build request,
+    e.g. 'build me a web portfolio' -> 'web portfolio'."""
+    raw = str(task or "").strip().splitlines()[0] if str(task or "").strip() else ""
+    cleaned = _BUILD_LEAD_RE.sub("", raw)
+    cleaned = re.split(r"[,.;:!?\n\r]+", cleaned, maxsplit=1)[0]
+    cleaned = _BUILD_TAIL_RE.sub("", cleaned)
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', " ", cleaned)
+    words = [w for w in cleaned.split() if w]
+    while words and words[-1].lower() in {
+        "please", "pls", "now", "today", "quickly", "app",
+    } and len(words) > 2:
+        if words[-1].lower() == "app":
+            break
+        words.pop()
+    words = words[:5]
+    name = " ".join(words).strip(" ._-").lower()
+    return name[:48].strip(" ._-") or "new project"
+
+
+def ensure_build_workspace(task: str) -> str:
+    """Ensure a build task runs inside its own named workspace folder
+    (e.g. 'build me a web portfolio' -> creates & opens 'web portfolio').
+
+    No-ops when `_ide_app` is absent or a unit-test stub without `set_root`,
+    or when the user explicitly asked to build in the current folder."""
+    if not is_agent_mode_on():
+        return ""
+    app = _ide_app
+    if app is None or not hasattr(app, "set_root"):
+        return ""
+    if _STAY_HERE_RE.search(str(task or "")):
+        return getattr(app, "root_dir", "") or ""
+
+    folder_name = derive_project_folder_name(task)
+    cur_root = os.path.abspath(getattr(app, "root_dir", "") or "")
+    cur_base = os.path.basename(cur_root.rstrip("/\\"))
+    is_placeholder = (cur_base.startswith("friday-empty-")
+                      or bool(getattr(app, "_st", {}).get("noFolder")))
+    is_friday_repo = (os.path.normcase(cur_root)
+                      == os.path.normcase(os.path.abspath(_FRIDAY_INSTALL_ROOT)))
+
+    # Already inside a real workspace whose name matches this build request
+    if (not is_placeholder and not is_friday_repo
+            and cur_base.lower() == folder_name.lower()):
+        return cur_root
+
+    # Never switch away from an already-open, non-empty user project workspace
+    # on edit/continuation requests (e.g. "write the entire code the css and js",
+    # "the portfolio work isnt complete", "add a pricing section").
+    if not is_placeholder and not is_friday_repo and os.path.isdir(cur_root):
+        try:
+            has_files = any(
+                not e.startswith(".friday") for e in os.listdir(cur_root)
+            )
+        except OSError:
+            has_files = False
+        if has_files and not _FRESH_PROJECT_REQUEST_RE.search(str(task or "")):
+            return cur_root
+
+    # If the user intentionally opened a custom empty folder (not temp, not
+    # Friday's own source tree), only switch if we're on placeholder/Friday
+    # OR starting a fresh build whose folder doesn't match.
+    try:
+        import memory as _mem
+        parent = _mem.workspace_db_dir("created")
+    except Exception:  # noqa: BLE001
+        parent = os.path.join(os.path.expanduser("~"),
+                              ".friday", "workspace", "created")
+        os.makedirs(parent, exist_ok=True)
+
+    dest = os.path.join(parent, folder_name)
+    if os.path.exists(dest):
+        try:
+            existing_entries = [e for e in os.listdir(dest)
+                                if not e.startswith(".friday")]
+        except OSError:
+            existing_entries = []
+        if existing_entries:
+            idx = 2
+            while os.path.exists(f"{dest} {idx}") and os.listdir(f"{dest} {idx}"):
+                idx += 1
+            dest = f"{dest} {idx}"
+    os.makedirs(dest, exist_ok=True)
+
+    def _switch():
+        target_app = _ide_app
+        if target_app is not None and hasattr(target_app, "set_root"):
+            target_app.set_root(dest)
+            target_app.refresh_explorer()
+            target_app._index_workspace()
+
+    _run_on_main(_switch)
+    return dest
+
+
+def ide_generate_image(prompt: str, path: str = "assets/generated.png",
+                       aspect: str = "16:9") -> str:
+    """Generate a custom AI image for UI styling (hero art, project cards,
+    backgrounds, avatars, illustrations) and save it directly into the
+    open IDE workspace (Agent Mode must be on).
+
+    Sends the request directly to the AI models configured under
+    Settings -> Image (`Image Generation`), with automatic route and
+    model failover across the Image list. Never uses the Image panel UI
+    or the local procedural studio renderer.
+
+    Args:
+        prompt: Detailed visual description (subject, lighting, palette,
+            composition, mood -- avoid text inside the image unless needed).
+        path: Relative destination path inside the open workspace, e.g.
+            'assets/hero.png' or 'assets/project-1.jpg'.
+        aspect: '16:9', '4:3', '1:1', '3:4' or '9:16'.
+    """
+    if not is_agent_mode_on():
+        return "Agent Mode / the IDE isn't open right now."
+    if not _permissions.tool_allowed("generate_image"):
+        return ("Generating images is turned off in Settings -> Permissions "
+                "(Create images & videos).")
+    prompt = str(prompt or "").strip()
+    if not prompt:
+        return "Error: provide a detailed visual prompt for ide_generate_image."
+    rel_path = str(path or "assets/generated.png").strip().replace("\\", "/").lstrip("/")
+    if not os.path.splitext(rel_path)[1]:
+        rel_path += ".png"
+    aspect = str(aspect or "16:9").strip()
+    if aspect not in ("16:9", "4:3", "1:1", "3:4", "9:16"):
+        aspect = "16:9"
+
+    try:
+        dest_abs = _ide_app.fs.resolve(rel_path)
+    except Exception as exc:  # noqa: BLE001
+        return f"Error resolving image path '{rel_path}' in the workspace: {exc}"
+
+    try:
+        import ide_image_client
+        res = ide_image_client.generate_workspace_image(
+            prompt=prompt,
+            dest_abs=dest_abs,
+            aspect=aspect,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return f"Error generating AI image '{rel_path}': {exc}"
+
+    def _sync_ui():
+        if _ide_app is not None:
+            try:
+                _ide_app.fs._sync()
+            except Exception:  # noqa: BLE001
+                pass
+            for fn_name in ("refresh_explorer", "_index_workspace"):
+                fn = getattr(_ide_app, fn_name, None)
+                if callable(fn):
+                    try:
+                        fn()
+                    except Exception:  # noqa: BLE001
+                        pass
+
+    try:
+        _run_on_main(_sync_ui)
+    except Exception:  # noqa: BLE001
+        pass
+    size_kb = max(1, res.size_bytes // 1024)
+    return (f"Generated AI image at '{rel_path}' using {res.provider_name} "
+            f"({res.width}x{res.height}, {aspect}, {size_kb} KB, "
+            f"{res.elapsed_seconds:.1f}s).")
 
 
 def _long_due(task):
@@ -5696,6 +6121,7 @@ GEMINI_TOOLS = [
     ide_workspace_task,
     ide_run_dev_task,
     ide_get_dev_skill,
+    ide_generate_image,
 ]
 
 
@@ -5840,6 +6266,7 @@ TOOL_FUNCTIONS = {
     "ide_workspace_task": ide_workspace_task,
     "ide_run_dev_task": ide_run_dev_task,
     "ide_get_dev_skill": ide_get_dev_skill,
+    "ide_generate_image": ide_generate_image,
     "todo_run_task": todo_run_task,
 }
 
@@ -5918,6 +6345,7 @@ _AGENT_MODE_ONLY_TOOLS = {
     "ide_workspace_task",
     "ide_run_dev_task",
     "ide_get_dev_skill",
+    "ide_generate_image",
 }
 
 

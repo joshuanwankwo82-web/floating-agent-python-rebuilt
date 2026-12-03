@@ -43,9 +43,9 @@ Item {
                 Layout.rightMargin: 14
                 spacing: 6
                 Text {
+                    visible: dstate !== "idle"
                     Layout.fillWidth: true
-                    text: dstate === "idle" ? "Not running — opens the active .py file."
-                        : dstate === "paused" ? "Paused at " + ide.state.debugDetail
+                    text: dstate === "paused" ? "Paused at " + ide.state.debugDetail
                         : dstate === "running" ? "Running " + ide.state.debugDetail
                         : dstate === "ended" ? "Ended (" + ide.state.debugDetail + ")"
                         : "Error " + ide.state.debugDetail

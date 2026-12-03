@@ -138,7 +138,7 @@ class QuietVideoView(ctk.CTkFrame):
         self.prompt_box.delete("1.0", "end")
         brief = self.project.brief or DEFAULT_BRIEF
         self.prompt_box.insert("1.0", brief)
-        self.char_exit.configure(text=f"{len(brief)} characters")
+        self.char_exit.configure(text=f"{len(brief)}" if brief else "")
         latest = self.project.latest_job
         self.reference_image = None
         self._set_reference(None)
@@ -232,18 +232,10 @@ class QuietVideoView(ctk.CTkFrame):
         Tooltip(self.provider_badge, "MP4/GIF rendering is local; prompt text never leaves this panel.")
         actions = ctk.CTkFrame(header, fg_color="transparent")
         actions.grid(row=0, column=2, sticky="e")
-        self.header_action_button = PanelButton(
-            actions, text="Generate", image=self.icon_bank("video", C["accent_text"], 16),
-            command=self.render_action, width=124, height=36, corner_radius=10,
-            fg_color=C["accent"], hover_color=C["accent_hover"],
-            text_color=C["accent_text"], text_color_disabled=C["muted"],
-            font=self.font(11, "bold"))
-        self.header_action_button.grid(row=0, column=0, padx=(0, 10))
-        Tooltip(self.header_action_button, "Start or cancel the local render · Ctrl+Enter")
         icon_button(actions, "folder", self.choose_output_folder,
-                    "Choose render output folder").grid(row=0, column=1, padx=(0, 7))
+                    "Choose render output folder").grid(row=0, column=0, padx=(0, 7))
         icon_button(actions, "settings", self.show_output_status,
-                    "Storage and renderer details").grid(row=0, column=2)
+                    "Storage and renderer details").grid(row=0, column=1)
 
     def _build_project_rail(self):
         self.rail = ctk.CTkFrame(self.shell, fg_color=C["sidebar"], corner_radius=15,
@@ -255,13 +247,10 @@ class QuietVideoView(ctk.CTkFrame):
         top = ctk.CTkFrame(self.rail, fg_color="transparent")
         top.grid(row=0, column=0, sticky="ew", padx=15, pady=(16, 8))
         top.grid_columnconfigure(0, weight=1)
-        PanelLabel(top, text="Projects", font=self.font(19, "bold"),
+        PanelLabel(top, text="Projects", font=self.font(18, "bold"),
                      text_color=C["text"]).grid(row=0, column=0, sticky="w")
-        PanelLabel(top, text="Drafts, seeds and finished renders",
-                     font=self.font(10.5), text_color=C["muted"], anchor="w").grid(
-            row=1, column=0, sticky="w", pady=(1, 0))
         new_button = accent_button(top, "New", self.new_project, "plus", width=76)
-        new_button.grid(row=0, column=1, rowspan=2, sticky="e")
+        new_button.grid(row=0, column=1, sticky="e")
         ctk.CTkFrame(self.rail, height=1, corner_radius=0,
                      fg_color=C["border_soft"]).grid(row=2, column=0, sticky="ew", padx=16)
         self.project_list = VideoScrollFrame(self.rail, label_font=self.font(11), fg_color="transparent",
@@ -276,10 +265,6 @@ class QuietVideoView(ctk.CTkFrame):
                                          font=self.font(10.5), text_color=C["secondary"],
                                          anchor="w", justify="left", wraplength=225)
         self.storage_line.grid(row=0, column=0, sticky="w")
-        self.storage_hint = PanelLabel(lower, text="History contains project settings and output paths; no source images are copied.",
-                                         font=self.font(9.5), text_color=C["dim"],
-                                         anchor="w", justify="left", wraplength=225)
-        self.storage_hint.grid(row=1, column=0, sticky="w", pady=(3, 0))
 
     def _build_workbench(self):
         self.center = VideoScrollFrame(self.shell, label_font=self.font(11), fg_color="transparent",
@@ -288,12 +273,11 @@ class QuietVideoView(ctk.CTkFrame):
         self.center.grid(row=2, column=1, sticky="nsew", padx=18, pady=12)
         self.center.grid_columnconfigure(0, weight=1)
 
-        brief = section(self.center, "Creative brief",
-                        "Prompt text is used as the title and art seed in the local renderer. No AI request is made.")
+        brief = section(self.center, "Prompt")
         brief.grid(row=0, column=0, sticky="ew", pady=(0, 12))
         brief.grid_columnconfigure(0, weight=1)
         self.prompt_box = PanelTextbox(
-            brief, width=420, height=142, corner_radius=10, border_width=1,
+            brief, width=420, height=130, corner_radius=10, border_width=1,
             fg_color=C["background"], border_color=C["border"], text_color=C["body"],
             font=self.font(13), wrap="word")
         self.prompt_box.grid(row=1, column=0, columnspan=3, sticky="ew", padx=18, pady=(0, 8))
@@ -301,20 +285,19 @@ class QuietVideoView(ctk.CTkFrame):
         prompt_actions = ctk.CTkFrame(brief, fg_color="transparent")
         prompt_actions.grid(row=2, column=0, columnspan=3, sticky="ew", padx=18, pady=(0, 16))
         prompt_actions.grid_columnconfigure(0, weight=1)
-        self.char_exit = PanelLabel(prompt_actions, text="0 characters",
+        self.char_exit = PanelLabel(prompt_actions, text="",
                                       font=self.font(10), text_color=C["muted"])
         self.char_exit.grid(row=0, column=0, sticky="w")
-        suggestion = PanelButton(prompt_actions, text="Softer lighting", width=128,
+        suggestion = PanelButton(prompt_actions, text="+ Soft lighting", width=116,
                                    height=28, corner_radius=8, font=self.font(10),
                                    fg_color=C["surface"], hover_color=C["hover"],
                                    text_color=C["secondary"],
                                    command=lambda: self.apply_suggestion(
                                        "Slow perspective, soft edge light, quiet atmosphere"))
         suggestion.grid(row=0, column=1, sticky="e", padx=(5, 0))
-        Tooltip(suggestion, "Add a quiet cinematography note without sending anything.")
+        Tooltip(suggestion, "Append soft cinematography direction")
 
-        source = section(self.center, "Reference image",
-                         "Optional. If selected, the video uses pan/zoom of your local image; it is never copied or uploaded.")
+        source = section(self.center, "Reference")
         source.grid(row=1, column=0, sticky="ew", pady=(0, 12))
         source.grid_columnconfigure(0, weight=1)
         row = ctk.CTkFrame(source, fg_color="transparent")
@@ -336,7 +319,7 @@ class QuietVideoView(ctk.CTkFrame):
         self.clear_image_button.grid(row=0, column=2, padx=(8, 0))
         self.clear_image_button.grid_remove()
 
-        art = section(self.center, "Art direction", "Every control below affects the actual local renderer output.")
+        art = section(self.center, "Art direction")
         art.grid(row=2, column=0, sticky="ew", pady=(0, 12))
         art.grid_columnconfigure(0, weight=1)
         choices = ctk.CTkFrame(art, fg_color="transparent")
@@ -405,7 +388,7 @@ class QuietVideoView(ctk.CTkFrame):
         self._build_preview()
 
     def _build_preview(self):
-        preview = section(self.center, "Preview and console", "Posters refresh without starting a render; console lines report real encoder progress.")
+        preview = section(self.center, "Preview")
         preview.grid(row=4, column=0, sticky="nsew")
         preview.grid_columnconfigure(0, weight=1)
         preview.grid_rowconfigure(2, weight=1)
@@ -424,14 +407,14 @@ class QuietVideoView(ctk.CTkFrame):
         self.preview_card.grid(row=2, column=0, sticky="nsew", padx=18, pady=(0, 12))
         self.preview_card.grid_columnconfigure(0, weight=1)
         self.preview_card.grid_rowconfigure(0, weight=1)
-        self.preview_label = PanelLabel(self.preview_card, text="Poster preview appears here",
+        self.preview_label = PanelLabel(self.preview_card, text="",
                                           font=self.font(13), text_color=C["dim"])
         self.preview_label.grid(row=0, column=0, sticky="nsew", padx=2, pady=2)
-        self.console = PanelTextbox(preview, height=86, corner_radius=10, border_width=1,
+        self.console = PanelTextbox(preview, height=74, corner_radius=10, border_width=1,
                                      fg_color=C["background"], border_color=C["border_soft"],
                                      text_color=C["muted"], font=self.mono(10))
         self.console.grid(row=3, column=0, sticky="ew", padx=18, pady=(0, 16))
-        self.console.insert("1.0", "Local rendering engine ready. Connect a provider-backed renderer later in code if needed; this panel never fakes one.\n")
+        self.console.insert("1.0", "Ready.\n")
         self.console.configure(state="disabled")
 
     def _build_timing_bay(self):
@@ -440,28 +423,16 @@ class QuietVideoView(ctk.CTkFrame):
         self.timing.grid(row=2, column=2, sticky="nsew", padx=(0, 12), pady=12)
         self.timing.grid_propagate(False)
         self.timing.grid_columnconfigure(0, weight=1)
-        self.timing.grid_rowconfigure(3, weight=1)
-        PanelLabel(self.timing, text="Render queue", font=self.font(19, "bold"),
-                     text_color=C["text"]).grid(row=0, column=0, sticky="w", padx=18, pady=(16, 0))
-        PanelLabel(self.timing, text="Real files only · no hidden uploads",
-                     font=self.font(10.5), text_color=C["muted"], anchor="w").grid(
-            row=1, column=0, sticky="w", padx=18, pady=(0, 11))
+        self.timing.grid_rowconfigure(2, weight=1)
+        PanelLabel(self.timing, text="Outputs", font=self.font(18, "bold"),
+                     text_color=C["text"]).grid(row=0, column=0, sticky="w", padx=18, pady=(16, 10))
         ctk.CTkFrame(self.timing, height=1, corner_radius=0,
-                     fg_color=C["border_soft"]).grid(row=2, column=0, sticky="ew", padx=17)
+                     fg_color=C["border_soft"]).grid(row=1, column=0, sticky="ew", padx=17)
         self.queue_list = VideoScrollFrame(self.timing, label_font=self.font(11), fg_color="transparent",
                                                  corner_radius=0, scrollbar_button_color=C["surface"],
                                                  scrollbar_button_hover_color=C["hover"])
-        self.queue_list.grid(row=3, column=0, sticky="nsew", padx=10, pady=6)
+        self.queue_list.grid(row=2, column=0, sticky="nsew", padx=10, pady=6)
         self.queue_list.grid_columnconfigure(0, weight=1)
-        note = ctk.CTkFrame(self.timing, fg_color=C["surface"], corner_radius=11)
-        note.grid(row=4, column=0, sticky="ew", padx=15, pady=(5, 15))
-        note.grid_columnconfigure(0, weight=1)
-        PanelLabel(note, text="", image=self.icon_bank("info", C["warning"], 17),
-                     font=self.font(10)).grid(
-            row=0, column=0, padx=12, pady=12, sticky="ne")
-        PanelLabel(note, text="This panel renders the configured motion template locally. AI video generation requires a future, explicit backend integration.",
-                     font=self.font(10.2), text_color=C["secondary"], justify="left",
-                     wraplength=220, anchor="w").grid(row=0, column=1, padx=(0, 12), pady=10)
 
     def _build_statusbar(self):
         bar = ctk.CTkFrame(self.shell, fg_color="transparent", height=34)
@@ -470,9 +441,6 @@ class QuietVideoView(ctk.CTkFrame):
         self.status = PanelLabel(bar, text="Ready", font=self.mono(10.5),
                                    text_color=C["muted"], anchor="w")
         self.status.grid(row=0, column=0, sticky="w")
-        version = PanelLabel(bar, text="QUIET VIDEO · LOCAL UI", font=self.font(9, "bold"),
-                               text_color=C["dim"], anchor="e")
-        version.grid(row=0, column=1, sticky="e")
 
     # ------------------------------------------------------------------
     # Choice/state change handlers
@@ -488,7 +456,7 @@ class QuietVideoView(ctk.CTkFrame):
 
     def _on_brief_changed(self, _event=None):
         brief = self.prompt_box.get("1.0", "end-1c")
-        self.char_exit.configure(text=f"{len(brief)} characters")
+        self.char_exit.configure(text=f"{len(brief)}" if brief else "")
         self.project.touch(brief)
         self.last_preview_signature = None
         self._schedule_save()
@@ -716,8 +684,9 @@ class QuietVideoView(ctk.CTkFrame):
         self.render_cancel = threading.Event()
         self.current_progress = 0.0
         self.generate_button.configure(state="disabled", text="Rendering…")
-        self.header_action_button.configure(text="Cancel", image=self.icon_bank("stop", C["accent_text"], 14),
-                                            state="normal")
+        if getattr(self, "header_action_button", None) is not None:
+            self.header_action_button.configure(text="Cancel", image=self.icon_bank("stop", C["accent_text"], 14),
+                                                state="normal")
         self.cancel_button.configure(state="normal")
         self._console(f"Started {request.format.upper()} · {request.frame_count} frames · {request.seed}")
         self._refresh_projects()
@@ -798,9 +767,10 @@ class QuietVideoView(ctk.CTkFrame):
             self.render_cancel = None
             self.render_thread = None
             self.generate_button.configure(state="normal", text="Generate video locally")
-            self.header_action_button.configure(text="Generate",
-                                                image=self.icon_bank("video", C["accent_text"], 16),
-                                                state="normal")
+            if getattr(self, "header_action_button", None) is not None:
+                self.header_action_button.configure(text="Generate",
+                                                    image=self.icon_bank("video", C["accent_text"], 16),
+                                                    state="normal")
             self.cancel_button.configure(state="disabled")
             self._refresh_projects()
             self._refresh_jobs()
@@ -813,7 +783,8 @@ class QuietVideoView(ctk.CTkFrame):
             return
         self.render_cancel.set()
         self.cancel_button.configure(text="Cancelling…", state="disabled")
-        self.header_action_button.configure(text="Cancelling…", state="disabled")
+        if getattr(self, "header_action_button", None) is not None:
+            self.header_action_button.configure(text="Cancelling…", state="disabled")
         self._status("Cancelling current render…", warn=True)
 
     # ------------------------------------------------------------------

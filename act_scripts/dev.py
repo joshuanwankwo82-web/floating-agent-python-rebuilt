@@ -128,9 +128,10 @@ _TEST_RE = re.compile(
     r"go\s+test|cargo\s+test|phpunit|mvn\s+test|gradle\s+test|"
     r"dotnet\s+test|rspec)\b", re.I)
 _BUILD_OR_SERVE_RE = re.compile(
-    r"\b(npm\s+run\s+(build|dev|start|serve)|yarn\s+(build|dev|start)|"
-    r"vite\s+build|next\s+(build|dev|start)|flask\s+run|uvicorn|"
-    r"gunicorn|node\s+\S+\.(js|mjs|cjs)|python\s+\S+\.py)\b", re.I)
+    r"\b(?:npm\s+run\s+(?:build|dev|start|serve)\b|yarn\s+(?:build|dev|start)\b|"
+    r"vite\s+build\b|next\s+(?:build|dev|start)\b|flask\s+run\b|uvicorn\b|"
+    r"gunicorn\b|http\.server\b|node\s+\S+\.(?:js|mjs|cjs)\b|"
+    r"python3?\s+(?:-m\s+http\.server\b|-c\s|\S+\.py\b))", re.I)
 _MIGRATE_RE = re.compile(
     r"\b(migrate|migrations?|alembic|prisma\s+(migrate|db)|"
     r"sequelize|knex|flyway|liquibase|CREATE\s+TABLE|ALTER\s+TABLE|"
@@ -203,31 +204,45 @@ Levels: guided = the normal build; deep = many files or high stakes \
 
 PLAN_SYSTEM = """You are the Plan step of Friday's Development Act Script, \
 planning like a senior software engineer. Reply with ONLY JSON: \
-{"steps": [{"do": "one action in plain words, naming the exact file", \
+{"folders": ["assets", "src"], \
+"files": ["index.html", "styles.css", "script.js", "README.md", ".gitignore"], \
+"images": [{"path": "assets/hero.png", "prompt": "detailed visual prompt", "aspect": "16:9"}], \
+"steps": [{"do": "one action in plain words, naming the exact file", \
 "expect": "what the workspace shows after it"}]}. At most 12 steps, one \
 action each, in order.
 
-Plan like a senior engineer:
+Plan like a senior engineer following Friday's strict build order:
+- Draft the FULL development folder & file structure (`folders` and \
+`files`) for the identified build status (Front-end or Full-stack). \
+Friday automatically creates those folders and empty 0-byte files in \
+the IDE Explorer in Step 6 BEFORE your `steps` run -- so DO NOT waste \
+any step in `steps` creating folders or listing directories to check \
+the scaffold; start `steps` directly with writing file contents!
+- Schedule ALL file content writes (`write_file`) BEFORE image \
+generation (`generate_image`): first populate README.md, .gitignore, \
+markup, styles, scripts, backend/database modules, and any dependency \
+manifest; ONLY AFTER all file contents are written, generate bespoke \
+project images into `assets/` with `generate_image` (`images`), and \
+finish with verification commands.
 - Frontend FIRST on a full-stack build: build the screens the user \
 asked for against a MOCKED API client (one interface module, typed \
 stubs); the backend and database then implement it, the contracts \
 phase locks the shared shapes, and integration swaps the mocks for \
 real endpoints.
-- On frontend/full-stack builds schedule the reads: every design \
-system this UI touches gets its SKILL.md read BEFORE that UI is \
-written; a trend system when the ask names a look; motion components \
-when the ask names animation -- and states, feedback, responsiveness \
-and accessibility land before verify.
+- On frontend/full-stack builds follow the selected primary design \
+system from the DESIGN-SYSTEM SKILL LIBRARY AND apply the randomized \
+section UI styles & motion components across sections so every section \
+has distinct craft, visual depth, and motion -- NEVER bland unstyled \
+boilerplate.
 - One responsibility per file; small files that name their purpose.
-- Name exact paths in each step ("create backend/models.py", not "add \
+- Name exact paths in each step ("write backend/models.py", not "add \
 the models").
-- A last step that RUNS the tests (or starts the app and curls it) -- \
-a build that was never run isn't finished.
-- Include the compulsory files early: README.md, .gitignore and the \
-dependency manifest are part of the scaffold, not an afterthought.
-- When the structure skill includes a DESIGN-SYSTEM SKILL LIBRARY \
-index, plan the reads: every system the build touches gets its \
-SKILL.md read (read_file) before UI code is written for it."""
+- A last step that RUNS the tests (or starts/checks the app) -- \
+a build that was never run isn't finished (do NOT auto-open a browser \
+preview; the user launches live preview with the Run program button).
+- Include the compulsory files early: README.md and .gitignore (plus \
+the dependency manifest when the stack uses a package manager -- do NOT \
+invent a fake package.json or Makefile for a plain static HTML/CSS/JS site)."""
 
 DECIDE_SYSTEM = """You are the Act step of Friday's Development Act Script, \
 building in the folder open in Friday's IDE, one action at a time while \
@@ -243,9 +258,13 @@ Actions:
 - read_file {"path"}            (relative to the workspace root)
 - list_folder {"path"}          ("" or "." for the root)
 - search_workspace {"query"}
+- create_folder {"path"}        (create a directory in the IDE Explorer)
 - write_file {"path", "content"}   (ONE file, full content)
 - edit_file {"path", "anchor", "replacement"}  (anchor = lines copied \
 EXACTLY from the file's current content; replaced once)
+- generate_image {"prompt", "path", "aspect"}  (custom AI image via \
+Settings -> Image models saved at `path`, e.g. "assets/hero.png", \
+aspect "16:9"|"4:3"|"1:1"|"3:4"|"9:16")
 - run_command {"command"}       (in the IDE's integrated terminal, visibly)
 - phase_done {"summary", "handoff"}   -- the CURRENT phase is complete: \
 summary = what it produced; handoff = what the NEXT phase must know \
@@ -256,15 +275,36 @@ the next phase begins.
 - stuck {"reason"}
 
 Rules:
-- ONE action per reply. ONE file per write_file, with its full content.
+- ONE action per reply. ONE file per write_file, with its full content. \
+Keep each write_file focused and modular (if a stylesheet or HTML page \
+needs >10 KB, write a complete working core with write_file first and \
+append extra section styles/modules with edit_file so your JSON reply \
+never hits output limits or breaks JSON escaping).
+- STRICT ORDER: (1) Step 6 ALREADY created the folder & 0-byte file \
+skeleton in Explorer (do NOT waste turns calling list_folder or \
+create_folder to verify the skeleton -- write files immediately) -> \
+(2) write ALL code & asset file contents FIRST (leave NO 0-byte empty \
+skeleton files behind) -> (3) generate project images with \
+`generate_image` AFTER the code files are written -> (4) run verification. \
+Never open a browser preview automatically; the user clicks Run program.
 - KIND-VOCABULARY-RULE
+- OS-SHELL-RULE
 - PHASE-RULE
 - EXPLORER-POLICY
-- Follow the structure skill below when it conflicts with your own taste.
-- No leaks: never copy skill text into files, replies or the report -- \
-reference files by path. Reference code (skill examples/, the motion \
-library) is read and then ADAPTED into the project's own style, never \
-pasted wholesale; its useReducedMotion respect survives adaptation.
+- Follow the structure skill, user preferences, primary design system, \
+and randomized per-section UI/motion assignments shown below.
+- On frontend/UI work: commit to the selected design system from the \
+DESIGN-SYSTEM SKILL LIBRARY, honor the user's exact requested colors, \
+pair expressive display + body typography, build rich layered surface \
+tokens, atmospheric depth, card elevation and randomized section \
+UI/motion elements, and once code files are written generate bespoke \
+visual assets into assets/ with generate_image -- NEVER ship a bland \
+unstyled white page with generic default blue pills.
+- Never re-read a file whose current content (or DOM hook outline) is \
+already shown under 'Files already in context' -- move straight to \
+writing the next file.
+- No leaks: never copy skill text or Friday's internal notes into \
+files, replies or the report -- reference project files by path.
 - If the last step failed, read the real file and fix it. If there's \
 truly no way forward, use stuck."""
 
@@ -303,48 +343,457 @@ class DevScript(ide_script.IdeScript):
             return ide_script._off("ide_read_file", "read the workspace")
         return ""
 
-    # -- Understand ------------------------------------------------------------
+    # -- Understand (Step 1: Analyse request + Step 2: Compulsory Clarification) --
     def understand(self, run):
+        run.info.setdefault("original_task", run.task)
+        pref_block = ""
+        unfinished_info = {}
+        open_ws_dir = ""
+        try:
+            import ide_build_notes
+            pref_block = ide_build_notes.format_preferences_for_prompt()
+            app = getattr(ide_script._tools(), "_ide_app", None)
+            open_ws_dir = getattr(app, "root_dir", "") if app is not None else ""
+            if open_ws_dir and not bool(getattr(app, "_st", {}).get("noFolder")):
+                unfinished_info = ide_build_notes.inspect_unfinished_build(open_ws_dir)
+        except Exception:  # noqa: BLE001
+            pref_block = ""
+
+        is_resume_request = bool(
+            unfinished_info.get("unfinished")
+            and unfinished_info.get("has_clarification")
+            and not re.search(
+                r"\bbuild\s+(?:me\s+)?a\s+(?:new|different|second|another)\b",
+                run.task or "",
+                re.I,
+            )
+            and re.search(
+                r"\b(missing|empty|incomplete|finish|complete|continue|remaining|"
+                r"other\s+(?:build\s+)?files|rest\s+of|css|js|javascript|styles|portfolio|work\s+isn'?t)\b",
+                run.task or "",
+                re.I,
+            )
+        )
+
+        understand_user = f"Task: {run.task}"
+        if is_resume_request and unfinished_info.get("empty_files"):
+            understand_user += (
+                "\nUnfinished build in open workspace -- empty 0-byte files still needing code: "
+                + ", ".join(unfinished_info["empty_files"][:12])
+            )
+        if pref_block:
+            understand_user += f"\n\n{pref_block}"
         data, res = engine.ask_json(run, "Understand", "understand",
-                                    UNDERSTAND_SYSTEM, f"Task: {run.task}")
+                                    UNDERSTAND_SYSTEM, understand_user)
         if data is None and not res.ok:
             return f"Couldn't start the build: {res.error}"
         data = data or {}
         kind = str(data.get("kind") or "").strip().lower()
+        if is_resume_request and unfinished_info.get("kind") in _KNOWN_KINDS:
+            kind = unfinished_info["kind"]
         run.kind = kind if kind in _KNOWN_KINDS else _guess_kind(run.task)
         level = str(data.get("level") or "").strip().lower()
         run.level = level if level in engine.LEVELS else DEV_KINDS[run.kind]["level"]
         run.level_reason = str(data.get("level_reason") or "")[:120]
         run.done_when = str(data.get("done_when") or "")[:240]
-        run.info["stack"] = str(data.get("stack") or "")[:120]
+        run.info["stack"] = (
+            unfinished_info.get("stack")
+            if is_resume_request and unfinished_info.get("stack")
+            else str(data.get("stack") or "")[:120]
+        )
         run.info["phases"] = list(PHASES[run.kind])
         if run.kind == FULLSTACK and _DEPLOY_ASK_RE.search(run.task or ""):
             run.info["phases"].append("deploy")   # only when the ask asked
         run.info["phase"] = PHASES[run.kind][0]
         run.info["phase_index"] = 0
         run.info["snapshots"] = []
+
+        if is_resume_request and open_ws_dir:
+            try:
+                import ide_build_notes
+                run.info["clarification_done"] = True
+                run.info["clarification_answers"] = dict(
+                    unfinished_info.get("saved_answers") or {}
+                )
+                if unfinished_info.get("visual_vibe"):
+                    run.info["visual_vibe"] = unfinished_info["visual_vibe"]
+                run.info["workspace_folder"] = open_ws_dir
+                run.info["process_txt"] = ide_build_notes.workspace_process_path(
+                    open_ws_dir
+                )
+                empty_list = list(unfinished_info.get("empty_files") or [])
+                run.info["skeleton_code_pending"] = [
+                    f for f in empty_list if f not in COMPULSORY_FILES
+                ]
+                run.info["created_by_run"] = list(empty_list)
+                if unfinished_info.get("populated_files"):
+                    run.info["wrote_code_content"] = True
+                self._note_process(
+                    run,
+                    "CONTINUING UNFINISHED BUILD",
+                    f"Follow-up request: {run.task}\n"
+                    f"Remaining 0-byte files to populate: {', '.join(empty_list) or '(none)'}",
+                )
+                self._prepare_skills_and_design(run)
+                run.question = ""
+                return ""
+            except Exception:  # noqa: BLE001
+                pass
+
+        # Create Friday's private .txt work journal (only visible to Friday).
+        try:
+            import ide_build_notes
+            txt_path = ide_build_notes.init_process_file(
+                run.id,
+                run.info.get("original_task") or run.task,
+                {
+                    "kind": run.kind,
+                    "level": run.level,
+                    "stack": run.info["stack"] or "(awaiting clarification)",
+                    "done_when": run.done_when,
+                    "learned_preferences": pref_block or "(none recorded yet)",
+                },
+            )
+            run.info["process_txt"] = txt_path
+        except Exception:  # noqa: BLE001
+            pass
+
+        should_clarify = (
+            (self._has_interactive_chat(run) or bool(run.info.get("force_clarify")))
+            and not bool(run.info.get("clarification_done"))
+        )
+        if should_clarify:
+            try:
+                import ide_build_notes
+                modal = ide_build_notes.build_clarification_modal(
+                    run.info.get("original_task") or run.task,
+                    prelim_kind=run.kind,
+                    prelim_stack=run.info.get("stack") or "",
+                )
+                run.info["_clarification_modal"] = modal
+                run.info["defer_understood_until_clarified"] = True
+                q_lines = [
+                    f"Q{idx}. [{q['id']}] {q['question']}"
+                    for idx, q in enumerate(modal.get("questions") or [], 1)
+                ]
+                self._note_process(
+                    run,
+                    "2. COMPULSORY CLARIFICATION QUESTIONS (POP MODAL)",
+                    "\n".join(q_lines),
+                )
+                run.question = (
+                    "Before I create the project structure or write any code, "
+                    "please complete the Build Clarification modal in the chat box."
+                )
+                return ""
+            except Exception:  # noqa: BLE001
+                pass
+
+        self._ensure_workspace_and_promote_notes(run)
         question = str(data.get("question") or "").strip()
         run.question = question if question.lower() not in ("", "none", "null") else ""
         return ""
 
-    # -- Plan -------------------------------------------------------------------
+    def _note_process(self, run, heading, body):
+        """Append to Friday's private .txt build file (never shown to Explorer)."""
+        path = str(run.info.get("process_txt") or "")
+        if not path:
+            return
+        try:
+            import ide_build_notes
+            ide_build_notes.append_process_section(path, heading, body)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _ensure_workspace_and_promote_notes(self, run):
+        ensure_ws = getattr(ide_script._tools(), "ensure_build_workspace", None)
+        if callable(ensure_ws) and not run.info.get("workspace_folder"):
+            ws_dir = ensure_ws(run.info.get("original_task") or run.task)
+            if ws_dir:
+                import os as _os
+                ws_name = _os.path.basename(ws_dir.rstrip("/\\"))
+                run.info["workspace_folder"] = ws_dir
+                engine.progress(
+                    run,
+                    f"Workspace folder ready: {ws_name}",
+                    "Understand",
+                )
+        ws_dir = run.info.get("workspace_folder")
+        if ws_dir:
+            try:
+                import ide_build_notes
+                run.info["process_txt"] = ide_build_notes.promote_process_file(
+                    run.id, ws_dir
+                )
+            except Exception:  # noqa: BLE001
+                pass
+
+    def build_modal(self, run, question, pending=None, reason=""):
+        modal = run.info.pop("_clarification_modal", None)
+        if isinstance(modal, dict):
+            modal["resume_id"] = run.id
+            modal["tool_name"] = self.tool_name
+            return modal
+        return super().build_modal(run, question, pending=pending, reason=reason)
+
+    # -- Step 3 & Step 4: Save/analyse answers, draft process, load skills & randomize design --
+    def on_understand_answer(self, run, question, answer):
+        run.info["clarification_done"] = True
+        parsed = {}
+        try:
+            import ide_build_notes
+            parsed = ide_build_notes.parse_clarification_answers(answer)
+        except Exception:  # noqa: BLE001
+            parsed = {"raw": str(answer or "")}
+        run.info["clarification_answers"] = parsed
+
+        scope = str(parsed.get("scope") or "").lower()
+        if "full-stack" in scope or "fullstack" in scope or "full stack" in scope:
+            run.kind = FULLSTACK
+        elif "front-end" in scope or "frontend" in scope or "front end" in scope:
+            run.kind = FRONTEND
+        run.level = run.override or DEV_KINDS[run.kind]["level"]
+        run.info["phases"] = list(PHASES[run.kind])
+        if run.kind == FULLSTACK and _DEPLOY_ASK_RE.search(
+            (run.info.get("original_task") or "") + " " + str(answer or "")
+        ):
+            run.info["phases"].append("deploy")
+        run.info["phase"] = run.info["phases"][0]
+        run.info["phase_index"] = 0
+
+        if parsed.get("tech_stack"):
+            run.info["stack"] = str(parsed["tech_stack"])[:160]
+        if parsed.get("visual_vibe"):
+            run.info["visual_vibe"] = str(parsed["visual_vibe"])[:260]
+        if parsed.get("sections_actions"):
+            run.info["sections_actions"] = str(parsed["sections_actions"])[:320]
+        if parsed.get("goal_audience"):
+            run.info["goal_audience"] = str(parsed["goal_audience"])[:260]
+        if parsed.get("content_assets"):
+            run.info["content_assets"] = str(parsed["content_assets"])[:260]
+
+        # Open/create the project workspace folder now (named from original ask)
+        # and move Friday's private .txt into <workspace>/.friday/friday_build_process.txt.
+        self._ensure_workspace_and_promote_notes(run)
+
+        ans_lines = [f"- {k}: {v}" for k, v in parsed.items()] or [str(answer)]
+        draft_process = [
+            f"Build status locked: {DEV_KINDS[run.kind]['label']} ({run.kind})",
+            f"Preferred stack: {run.info.get('stack') or 'auto'}",
+            "Next steps drafted by Friday:",
+            "  Step 4 -> Read all skills for this build status + read design system + randomize section UI styles & motions.",
+            "  Step 5 -> Draft full folder, file, and image asset structure.",
+            "  Step 6 -> Create all folders and empty files in the IDE Explorer first.",
+            "  Step 7 -> Write full contents of every project file.",
+            "  Step 8 -> Generate custom AI project images via Settings -> Image.",
+            "  Step 9 -> Run verification checks (ask via pop modal if any framework install is needed; wait for Run program button before opening live preview).",
+        ]
+        self._note_process(
+            run,
+            "3. SAVED & ANALYSED ANSWERS + FRIDAY'S NEXT-STEP PROCESS",
+            "User answers:\n" + "\n".join(ans_lines) + "\n\n" + "\n".join(draft_process),
+        )
+        engine.progress(
+            run,
+            f"Clarification saved — {DEV_KINDS[run.kind]['label']} ({run.info.get('stack') or 'auto stack'})",
+            "Understand",
+        )
+        self._prepare_skills_and_design(run)
+        return ""
+
+    def _prepare_skills_and_design(self, run):
+        """Step 4: Read all provided skills for Front-end or Full-stack, read
+        the chosen design system SKILL.md, and randomize complementary UI
+        elements & motion components across sections."""
+        if run.info.get("_skills_prepared"):
+            return
+        run.info["_skills_prepared"] = True
+        structures = (
+            (FRONTEND,)
+            if run.kind == FRONTEND
+            else (FULLSTACK, FRONTEND, BACKEND, DATABASE)
+            if run.kind == FULLSTACK
+            else (run.kind,)
+        )
+        loaded_structures = []
+        for st in structures:
+            try:
+                txt = str(ide_script._tools().ide_get_dev_skill(st))
+                if txt and not txt.startswith(("No skill", "Error", "Agent Mode")):
+                    loaded_structures.append(f"{st} ({len(txt)} chars)")
+            except Exception:  # noqa: BLE001
+                pass
+
+        if run.kind in (FRONTEND, FULLSTACK):
+            try:
+                import ide_build_notes
+                sel = ide_build_notes.select_skills_and_randomized_design(
+                    run.kind,
+                    visual_vibe=run.info.get("visual_vibe") or run.task,
+                    sections_hint=run.info.get("sections_actions") or "",
+                )
+                run.info["design_selection"] = sel
+                primary_path = str(sel.get("primary_design_system") or "").strip()
+                if primary_path:
+                    body = self._read(primary_path)
+                    if not body.startswith("Error reading"):
+                        run.info["design_skill_excerpt"] = (
+                            f"[{primary_path} excerpt]\n" + body[:2600]
+                        )
+                self._note_process(
+                    run,
+                    "4. SKILLS READ, DESIGN SYSTEM & RANDOMIZED SECTION UI/MOTIONS",
+                    f"Skills read: {', '.join(loaded_structures) or '(baseline)'}\n"
+                    + (sel.get("summary_block") or ""),
+                )
+                if primary_path:
+                    engine.progress(
+                        run,
+                        f"Selected design system '{primary_path}' + randomized section UI & motion flair",
+                        "Plan",
+                    )
+            except Exception:  # noqa: BLE001
+                pass
+
+    # -- Plan (Step 5: Draft full structure + Step 6: Materialize in Explorer first) --
     def plan(self, run):
+        if run.info.get("clarification_done") and not run.info.get("_skills_prepared"):
+            self._prepare_skills_and_design(run)
         phases = run.info.get("phases") or PHASES[run.kind]
-        user = (f"Task: {run.task}\nKind: {DEV_KINDS[run.kind]['label']}\n"
+        extra_context = []
+        if run.info.get("clarification_answers"):
+            ans = run.info["clarification_answers"]
+            extra_context.append(
+                "Clarified requirements:\n"
+                + "\n".join(f"  - {k}: {v}" for k, v in ans.items())
+            )
+        if run.info.get("design_selection", {}).get("summary_block"):
+            extra_context.append(run.info["design_selection"]["summary_block"])
+        try:
+            import ide_build_notes
+            pref_txt = ide_build_notes.format_preferences_for_prompt()
+            if pref_txt:
+                extra_context.append(pref_txt)
+        except Exception:  # noqa: BLE001
+            pass
+
+        user = (f"Task: {run.info.get('original_task') or run.task}\n"
+                f"Kind: {DEV_KINDS[run.kind]['label']}\n"
                 f"Stack: {run.info.get('stack') or '(the model decides)'}\n"
                 f"Effort: {engine.LEVEL_LABELS[run.level]}\n"
                 f"Phase sequence: {' -> '.join(phases)}\n"
                 f"Done when: {run.done_when or 'the build is finished and verified'}\n"
-                f"Workspace right now:\n{self._root_listing()}")
+                + ("\n\n".join(extra_context) + "\n\n" if extra_context else "")
+                + f"Workspace right now:\n{self._root_listing()}")
         data, _res = engine.ask_json(run, "Plan", "planning", PLAN_SYSTEM, user)
+        data = data or {}
         steps = []
-        for s in (data or {}).get("steps") or []:
+        for s in data.get("steps") or []:
             if isinstance(s, dict) and s.get("do"):
                 steps.append({"do": str(s["do"])[:160],
                               "expect": str(s.get("expect") or "")[:160]})
             elif isinstance(s, str) and s.strip():
                 steps.append({"do": s.strip()[:160], "expect": ""})
+
+        folders = [
+            self._norm_rel_path(f)
+            for f in (data.get("folders") or [])
+            if isinstance(f, str) and self._norm_rel_path(f)
+        ]
+        files = [
+            self._norm_rel_path(f)
+            for f in (data.get("files") or [])
+            if isinstance(f, str) and self._norm_rel_path(f)
+        ]
+        images = [
+            img for img in (data.get("images") or [])
+            if isinstance(img, dict) and img.get("path")
+        ]
+        run.info["drafted_structure"] = {
+            "folders": folders,
+            "files": files,
+            "images": images,
+        }
+        self._note_process(
+            run,
+            "5. DRAFTED FULL DEVELOPMENT STRUCTURE",
+            f"Folders: {', '.join(folders) or '(root)'}\n"
+            f"Files: {', '.join(files) or '(from steps)'}\n"
+            f"Images: {', '.join(str(i.get('path')) for i in images) or '(none)'}\n"
+            + "Steps:\n"
+            + "\n".join(f"  {idx}. {st['do']}" for idx, st in enumerate(steps, 1)),
+        )
+        if folders or files:
+            self._materialize_structure_in_explorer(run, folders, files)
         return steps
+
+    def _materialize_structure_in_explorer(self, run, folders, files):
+        """Step 6: Create all drafted folders and empty files in the IDE
+        Explorer FIRST before Step 7 writes file contents."""
+        tools = ide_script._tools()
+        app = getattr(tools, "_ide_app", None)
+        fs = getattr(app, "fs", None) if app is not None else None
+        if fs is None or not (hasattr(fs, "resolve") or hasattr(fs, "abs")):
+            return
+        import os as _os
+        created_folders = []
+        created_files = []
+        code_pending = list(run.info.get("skeleton_code_pending") or [])
+        owned = run.info.setdefault("created_by_run", [])
+        image_exts = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico")
+        for folder in folders:
+            if folder.startswith(".friday") or ".." in folder.split("/"):
+                continue
+            try:
+                res = tools.ide_create_folder(folder)
+                if not ide_script._is_error(res):
+                    created_folders.append(folder)
+            except Exception:  # noqa: BLE001
+                pass
+        for rel in files:
+            if rel.startswith(".friday") or ".." in rel.split("/"):
+                continue
+            if rel.lower().endswith(image_exts):
+                # Image binaries are created in Step 8 via generate_image;
+                # ensure their parent folder exists in Explorer now.
+                parent = _os.path.dirname(rel)
+                if parent and parent not in created_folders:
+                    try:
+                        tools.ide_create_folder(parent)
+                        created_folders.append(parent)
+                    except Exception:  # noqa: BLE001
+                        pass
+                continue
+            try:
+                existing = self._read(rel)
+                if existing.startswith("Error reading"):
+                    res = tools.ide_create_file(rel, "")
+                    if not ide_script._is_error(res):
+                        created_files.append(rel)
+                        if rel not in owned:
+                            owned.append(rel)
+                        if rel not in COMPULSORY_FILES and rel not in code_pending:
+                            code_pending.append(rel)
+                elif not existing.strip():
+                    if rel not in owned:
+                        owned.append(rel)
+                    if rel not in COMPULSORY_FILES and rel not in code_pending:
+                        code_pending.append(rel)
+            except Exception:  # noqa: BLE001
+                pass
+        run.info["skeleton_code_pending"] = code_pending
+        if created_folders or created_files:
+            engine.progress(
+                run,
+                f"Created project skeleton in Explorer ({len(created_folders)} folder(s), {len(created_files)} file(s))",
+                "Plan",
+            )
+            self._note_process(
+                run,
+                "6. CREATED FILES & FOLDERS IN IDE EXPLORER FIRST",
+                f"Created folders: {', '.join(created_folders) or '(none)'}\n"
+                f"Created empty files: {', '.join(created_files) or '(none)'}",
+            )
 
     # -- Decide --------------------------------------------------------------------
     def decide(self, run, state):
@@ -352,6 +801,7 @@ class DevScript(ide_script.IdeScript):
             "KIND-VOCABULARY-RULE",
             ("This is a %s task. You may use only: %s."
              % (DEV_KINDS[run.kind]["label"], ", ".join(self._vocab(run)))))
+        system = system.replace("OS-SHELL-RULE", ide_script._host_os_shell_rule())
         system = system.replace(
             "PHASE-RULE",
             ("PHASE SEQUENCE: %s. You are in phase '%s' (%d of %d). Do the "
@@ -372,13 +822,48 @@ class DevScript(ide_script.IdeScript):
              "compulsory files (README.md, .gitignore, the dependency "
              "manifest) live at the root."))
         user = self._decide_prompt(run, state)
+        pending_list = run.info.get("skeleton_code_pending") or []
+        next_hint = pending_list[0] if pending_list else ""
         for _attempt in range(2):
             data, res = engine.ask_json(run, "Act", "coding", system, user,
                                         max_tokens=ide_script.ACT_MAX_TOKENS)
             if data is None:
-                run.info["_decide_error"] = (res.error if not res.ok else
-                                             "the model's replies weren't usable JSON")
-                return None
+                if res.ok:
+                    rescued = self._rescue_action_from_raw(
+                        run,
+                        str(run.info.get("_last_raw_reply") or res.text or ""),
+                        hint_file=next_hint,
+                    )
+                    if rescued is not None:
+                        return rescued
+                    target_note = f" ('{next_hint}')" if next_hint else ""
+                    compact_user = (
+                        user
+                        + f"\n\nRECOVERY: Your previous reply{target_note} exceeded "
+                        "the JSON output limit or contained unescaped characters "
+                        "inside `content`. Write ONLY ONE file right now, keep "
+                        "`content` clean and concise (under 8,500 chars -- you can "
+                        "append additional sections via `edit_file` on the next "
+                        "step), and reply with ONLY valid JSON."
+                    )
+                    data2, res2 = engine.ask_json(
+                        run, "Act", "coding", system, compact_user,
+                        max_tokens=ide_script.ACT_MAX_TOKENS,
+                    )
+                    if isinstance(data2, dict):
+                        data, res = data2, res2
+                    elif res2.ok:
+                        rescued2 = self._rescue_action_from_raw(
+                            run,
+                            str(run.info.get("_last_raw_reply") or res2.text or ""),
+                            hint_file=next_hint,
+                        )
+                        if rescued2 is not None:
+                            return rescued2
+                if data is None:
+                    run.info["_decide_error"] = (res.error if not res.ok else
+                                                 "the model's replies weren't usable JSON")
+                    return None
             kind = str(data.get("action") or "").strip().lower()
             kind = ide_script._ALIASES.get(kind, kind)
             if kind in self._vocab(run):
@@ -401,10 +886,38 @@ class DevScript(ide_script.IdeScript):
         return action
 
     def _decide_prompt(self, run, state):
-        lines = [f"Task: {run.task}",
+        lines = [f"Task: {run.info.get('original_task') or run.task}",
                  f"Kind: {DEV_KINDS[run.kind]['label']}",
                  f"Stack: {run.info.get('stack') or '(your call, from the ask)'}",
                  f"Done when: {run.done_when or 'the build is finished and verified'}"]
+        if run.info.get("clarification_answers"):
+            lines.append("User clarification answers (follow strictly):")
+            for k, v in run.info["clarification_answers"].items():
+                lines.append(f"  - {k}: {v}")
+        try:
+            import ide_build_notes
+            pref_txt = ide_build_notes.format_preferences_for_prompt()
+            if pref_txt:
+                lines.append(pref_txt)
+        except Exception:  # noqa: BLE001
+            pass
+        if run.info.get("design_selection", {}).get("summary_block"):
+            lines.append(run.info["design_selection"]["summary_block"])
+        if run.info.get("design_skill_excerpt") and run.info.get("phase") in (
+            "scaffold", "frontend", "integrate"
+        ):
+            lines.append(run.info["design_skill_excerpt"])
+        ds = run.info.get("drafted_structure") or {}
+        if ds.get("files") or ds.get("images"):
+            pending_code = run.info.get("skeleton_code_pending") or []
+            lines.append(
+                "Drafted development structure:\n"
+                f"  Files: {', '.join(ds.get('files') or [])}\n"
+                f"  Empty skeleton files still needing content (write these BEFORE generate_image): "
+                f"{', '.join(pending_code) or '(all populated — ready for Step 8 images / verification)'}\n"
+                f"  Planned Step 8 images: "
+                f"{', '.join(str(i.get('path')) for i in (ds.get('images') or [])) or '(as needed)'}"
+            )
         if run.plan:
             lines.append("Plan:")
             lines += [f"  {i}. {s['do']}"
@@ -436,6 +949,12 @@ class DevScript(ide_script.IdeScript):
         if state.get("root"):
             lines.append("Workspace root:\n  "
                          + state["root"].replace("\n", "\n  ")[:1200])
+        cached = self._format_file_cache(run)
+        if cached:
+            lines.append(cached)
+        if run.notes:
+            lines.append("Notes (follow these):")
+            lines += [f"  - {n}" for n in run.notes[-6:]]
         if run.log:
             lines.append("Steps so far:")
             for e in run.log[-10:]:
@@ -498,6 +1017,18 @@ class DevScript(ide_script.IdeScript):
         except Exception:  # noqa: BLE001
             return "(unknown)"
 
+    def _empty_skeleton_files(self, run):
+        """Return any Step-6 skeleton files (or resumed 0-byte project files)
+        that are still 0 bytes / whitespace-only on disk."""
+        pending = list(run.info.get("skeleton_code_pending") or [])
+        still_empty = []
+        for rel in pending:
+            body = self._read(rel)
+            if body.startswith("Error reading") or not body.strip():
+                still_empty.append(rel)
+        run.info["skeleton_code_pending"] = still_empty
+        return still_empty
+
     def _do_phase_done(self, run, a):
         phases = run.info.get("phases") or []
         idx = int(run.info.get("phase_index") or 0)
@@ -507,6 +1038,15 @@ class DevScript(ide_script.IdeScript):
         if not summary:
             return Outcome(False, "phase_done needs a summary of what the "
                                   "phase produced")
+        if phase in ("ui", "frontend"):
+            still_empty = self._empty_skeleton_files(run)
+            if still_empty:
+                return Outcome(
+                    False,
+                    f"Cannot close '{phase}' phase while skeleton file(s) are "
+                    f"still 0 bytes: {', '.join(still_empty[:8])}. Write their "
+                    "full contents with write_file first.",
+                )
         snap = {"phase": phase, "summary": summary[:240],
                 "handoff": handoff[:240],
                 "files": list(run.info.get("files_changed") or [])[-12:],
@@ -548,6 +1088,66 @@ class DevScript(ide_script.IdeScript):
         except Exception:  # noqa: BLE001
             pass
 
+    def _do_write_file(self, run, a):
+        path = str(a.get("path") or "")
+        content = str(a.get("content") or "")
+        norm = self._norm_rel_path(path)
+        out = super()._do_write_file(run, a)
+        if out.ok and norm:
+            pending = run.info.get("skeleton_code_pending")
+            if isinstance(pending, list) and norm in pending and content.strip():
+                pending.remove(norm)
+            if content.strip():
+                run.info["wrote_code_content"] = True
+            self._note_process(
+                run,
+                "7. WROTE FILE CONTENTS",
+                f"Wrote {norm} ({len(content)} chars).",
+            )
+        return out
+
+    def _do_edit_file(self, run, a):
+        out = super()._do_edit_file(run, a)
+        if out.ok:
+            norm = self._norm_rel_path(a.get("path") or "")
+            pending = run.info.get("skeleton_code_pending")
+            if isinstance(pending, list) and norm in pending:
+                pending.remove(norm)
+            run.info["wrote_code_content"] = True
+            self._note_process(
+                run,
+                "7. EDITED FILE CONTENTS",
+                f"Edited {norm}.",
+            )
+        return out
+
+    def _do_generate_image(self, run, a):
+        pending = self._empty_skeleton_files(run)
+        if pending:
+            return Outcome(
+                False,
+                "Step 7 comes before Step 8: populate the empty skeleton files "
+                f"({', '.join(pending[:5])}) with write_file BEFORE calling "
+                "generate_image.",
+            )
+        if run.info.get("clarification_done") and not run.info.get("wrote_code_content"):
+            return Outcome(
+                False,
+                "Step 7 comes before Step 8: write the project's code/markup "
+                "files first, then generate project images with generate_image.",
+            )
+        out = super()._do_generate_image(run, a)
+        if out.ok:
+            img_path = self._norm_rel_path(a.get("path") or "assets/generated.png")
+            run.info.setdefault("images_generated", []).append(img_path)
+            self._note_process(
+                run,
+                "8. GENERATED PROJECT IMAGE",
+                f"Generated {img_path} ({a.get('aspect') or '16:9'}): "
+                f"{str(a.get('prompt') or '')[:140]}",
+            )
+        return out
+
     # -- Ask first --------------------------------------------------------------------
     def ask_first_reason(self, run, action, state):
         """Inherited gates (overwrite non-empty file, destructive command,
@@ -562,6 +1162,13 @@ class DevScript(ide_script.IdeScript):
 
     # -- Check ---------------------------------------------------------------------------
     def accept_done(self, run, action, state):
+        still_empty = self._empty_skeleton_files(run)
+        if still_empty:
+            return False, (
+                "skeleton project file(s) are still 0 bytes on disk: "
+                + ", ".join(still_empty[:8])
+                + " -- write their full contents with write_file before declaring done"
+            )
         # the phase sequence must actually be walked
         phases = run.info.get("phases") or []
         done_phases = [s["phase"] for s in (run.info.get("snapshots") or [])]
@@ -581,8 +1188,15 @@ class DevScript(ide_script.IdeScript):
             text = self._read(path)
             if text.startswith("Error reading") or not text.strip():
                 missing.append(path)
-        if not any(not self._read(m).startswith("Error reading")
-                   for m in _MANIFESTS):
+        has_manifest = any(not self._read(m).startswith("Error reading")
+                           for m in _MANIFESTS)
+        has_static_html = (
+            run.kind == FRONTEND
+            and any(not self._read(h).startswith("Error reading")
+                    for h in ("index.html", "public/index.html",
+                              "dist/index.html", "src/index.html"))
+        )
+        if not has_manifest and not has_static_html:
             missing.append("a dependency manifest (" + ", ".join(_MANIFESTS[:4])
                            + ", ...)")
         if missing:
@@ -653,9 +1267,46 @@ class DevScript(ide_script.IdeScript):
             run.info["_report_provider"] = res.provider
             body = res.text.strip()
         footer = []
+        if run.info.get("workspace_folder"):
+            import os as _os
+            ws_p = run.info["workspace_folder"]
+            ws_name = _os.path.basename(ws_p.rstrip("/\\"))
+            footer.append(f"Workspace: {ws_name} ({ws_p})")
         if snaps:
             footer.append("Phases completed: "
                           + " -> ".join(s["phase"] for s in snaps))
+        if run.status == "done":
+            footer.append(
+                "Live preview: Ready — click the ▶ Run program button next to "
+                "'Review changes' in the IDE chat box when you want to launch it."
+            )
+            self._note_process(
+                run,
+                "9. VERIFICATION & COMPLETION",
+                f"Status: {run.status}\n"
+                f"Phases: {' -> '.join(s['phase'] for s in snaps)}\n"
+                f"Images generated: {', '.join(run.info.get('images_generated') or []) or '(none)'}",
+            )
+            try:
+                import ide_build_notes
+                sel = run.info.get("design_selection") or {}
+                primary_sys = str(sel.get("primary_design_system") or "")
+                ws_dir = run.info.get("workspace_folder") or getattr(
+                    getattr(ide_script._tools(), "_ide_app", None), "root_dir", ""
+                )
+                ide_build_notes.set_last_task_context({
+                    "workspace_dir": ws_dir or "",
+                    "task": (run.info.get("original_task") or run.task)[:200],
+                    "summary": body[:240],
+                    "kind": run.kind,
+                    "primary_design_system": primary_sys,
+                    "section_ui_skills": list(sel.get("section_ui_skills") or []),
+                    "motion_components": list(sel.get("motion_components") or []),
+                    "stack": run.info.get("stack") or "",
+                    "visual_vibe": run.info.get("visual_vibe") or "",
+                })
+            except Exception:  # noqa: BLE001
+                pass
         for c in (run.info.get("commands") or [])[-3:]:
             footer.append(f"Ran: {c['command']} -> "
                           + ide_script._norm(c["output"])[:160])

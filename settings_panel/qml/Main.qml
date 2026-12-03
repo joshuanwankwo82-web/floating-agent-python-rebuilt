@@ -20,9 +20,9 @@ ApplicationWindow {
 
     property string page: typeof initialPage === "string" && initialPage.length ? initialPage : "profile"
     // page order, left to right (the switch and the slide direction use it)
-    readonly property var pageOrder: ["profile", "permissions", "keys"]
+    readonly property var pageOrder: ["profile", "permissions", "keys", "skills"]
     readonly property int pageIndex: Math.max(0, pageOrder.indexOf(page))
-    readonly property var pageTitles: ({ profile: "Profile", permissions: "Permissions", keys: "AI Models" })
+    readonly property var pageTitles: ({ profile: "Profile", permissions: "Permissions", keys: "AI Models", skills: "Skills" })
     property bool isClosing: false
     readonly property bool managed: typeof host !== "undefined" && host !== null
     // Minimized panels become a pill under Friday's circle; standalone there
@@ -178,8 +178,9 @@ ApplicationWindow {
         // Segmented page switch with a sliding highlight.
         Rectangle {
             id: seg
+            objectName: "pageSwitcher"
             anchors { top: titlebar.bottom; topMargin: 10; horizontalCenter: parent.horizontalCenter }
-            width: 384; height: 34; radius: 17
+            width: 486; height: 34; radius: 17
             color: theme.panel
             border.color: theme.border
 
@@ -187,8 +188,8 @@ ApplicationWindow {
                 id: slider
                 objectName: "pageSlider"
                 y: 3; height: parent.height - 6
-                width: parent.width / 3 - 4
-                x: 3 + win.pageIndex * (parent.width - 6) / 3 + (win.pageIndex === 2 ? 1 : 0)
+                width: (parent.width - 6) / 4
+                x: 3 + win.pageIndex * ((parent.width - 6) / 4)
                 radius: 14
                 color: theme.accent
                 Behavior on x { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
@@ -196,19 +197,49 @@ ApplicationWindow {
             Row {
                 anchors.fill: parent
                 Repeater {
-                    model: [["profile", "Profile"], ["permissions", "Permissions"], ["keys", "Keys & Connect"]]
+                    model: [["profile", "Profile"], ["permissions", "Permissions"], ["keys", "Keys & Connect"], ["skills", "Skills"]]
                     delegate: Item {
+                        id: segTab
                         required property var modelData
-                        width: seg.width / 3; height: seg.height
-                        Text {
+                        objectName: "pageTab_" + modelData[0]
+                        width: seg.width / 4; height: seg.height
+                        readonly property bool tabBusy: modelData[0] === "skills" && backend.skillBusy
+                        Row {
                             anchors.centerIn: parent
-                            text: modelData[1]
-                            font.pixelSize: 12
-                            font.bold: true
-                            color: win.page === modelData[0] ? theme.editor : theme.fg_dim
-                            Behavior on color { ColorAnimation { duration: 220 } }
+                            spacing: 5
+                            Item {
+                                objectName: "pageTabSpinner_" + segTab.modelData[0]
+                                visible: segTab.tabBusy
+                                width: 11; height: 11
+                                anchors.verticalCenter: parent.verticalCenter
+                                RotationAnimation on rotation {
+                                    running: segTab.tabBusy && win.visible
+                                    from: 0; to: 360; duration: 850
+                                    loops: Animation.Infinite
+                                }
+                                Repeater {
+                                    model: 8
+                                    Rectangle {
+                                        required property int index
+                                        width: 1.6; height: 3.2; radius: 0.8
+                                        x: 4.7 + 3.6 * Math.sin(index * Math.PI / 4)
+                                        y: 3.9 - 3.6 * Math.cos(index * Math.PI / 4)
+                                        rotation: index * 45
+                                        color: win.page === segTab.modelData[0] ? theme.editor : theme.warn
+                                        opacity: 0.25 + 0.75 * index / 7
+                                    }
+                                }
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: segTab.modelData[1]
+                                font.pixelSize: 12
+                                font.bold: true
+                                color: win.page === segTab.modelData[0] ? theme.editor : theme.fg_dim
+                                Behavior on color { ColorAnimation { duration: 220 } }
+                            }
                         }
-                        TapHandler { onTapped: win.page = modelData[0] }
+                        TapHandler { onTapped: win.page = segTab.modelData[0] }
                         HoverHandler { cursorShape: Qt.PointingHandCursor }
                     }
                 }
@@ -221,6 +252,19 @@ ApplicationWindow {
             anchors { top: seg.bottom; topMargin: 10; left: parent.left; right: parent.right; bottom: parent.bottom }
             clip: true
 
+            SkillsPage {
+                id: skillsPage
+                objectName: "skillsPage"
+                width: pages.width; height: pages.height
+                confirm: confirm
+                readonly property bool shown: win.page === "skills"
+                x: shown ? 0 : 48
+                opacity: shown ? 1 : 0
+                visible: opacity > 0.01
+                enabled: shown
+                Behavior on x { NumberAnimation { duration: 300; easing.type: Easing.OutCubic } }
+                Behavior on opacity { NumberAnimation { duration: 220 } }
+            }
             KeysPage {
                 id: keysPage
                 objectName: "keysPage"

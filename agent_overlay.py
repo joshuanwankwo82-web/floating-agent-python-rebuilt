@@ -1609,20 +1609,48 @@ IDE_CHAT_PROGRESS_GUIDANCE = (
     "anything. Your real actions (writing files, running commands, tests) "
     "already appear under your message by themselves, with their results, "
     "so don't repeat file contents or list every file there. "
-    "2) Test what you build: run it, run its tests, and for web pages open "
-    "them in the browser preview; report real exit codes and errors. For a "
-    "website or app screen, follow the user's own frontend standard in the "
-    "open workspace: call ide_get_dev_skill(\"frontend\") first -- it "
-    "returns the build roadmap (steps 1-10), the 13-system design index, "
-    "the 21 trend/motion skills and the motion component catalog; name the "
-    "project type (landing, marketing, SPA or web app) and the systems you "
-    "will follow in your first progress update; then read each matched "
-    "system's SKILL.md -- and each motion component's .tsx -- with "
-    "ide_read_file as you reach that work, ADAPTING the bundled reference "
-    "code into the project's own style (never pasting it wholesale, never "
-    "breaking its useReducedMotion respect), and verify the built page by "
-    "actually building or serving it -- say in the summary what you could "
-    "not check. "
+    "2) MANDATORY BUILD WORKFLOW: For ANY new website, portfolio, landing "
+    "page, web app, backend, database, or multi-file software build, ALWAYS "
+    "delegate to ide_run_dev_task(task=<the user's request>) FIRST instead of "
+    "manually improvising files out of order. ide_run_dev_task enforces "
+    "Friday's strict 8-step engineering sequence: (1) analyse request -> "
+    "(2) record Friday's private internal build journal & open the compulsory "
+    "Build Clarification Pop Modal in the chat box -> (3) save/analyse "
+    "answers & draft next steps in Friday's private journal -> (4) read all "
+    "provided skills for Front-end or Full-stack, read the selected design "
+    "system SKILL.md, and randomize complementary UI elements & motion "
+    "components across sections -> (5) draft the full development structure "
+    "-> (6) create all folders and empty files in the IDE Explorer FIRST -> "
+    "(7) write all file contents -> (8) generate bespoke AI project images "
+    "via Settings -> Image -> run verification checks (asking via a Framework "
+    "Install Pop Modal with your reason before installing any framework/"
+    "package). UNFINISHED BUILD CONTINUATION: If a build in the open "
+    "workspace was interrupted and has 0-byte empty skeleton files (or the "
+    "user says 'the other files are missing', 'the other build files are "
+    "empty', 'the portfolio/website work isn't complete', or 'finish the CSS "
+    "and JS'), call ide_run_dev_task(task=<the user's message>) to resume and "
+    "populate those remaining empty files -- NEVER send missing/empty "
+    "skeleton files to ide_run_act_script(mode='debug'), NEVER invent a "
+    "Makefile for a static web project, and NEVER route IDE coding work to a "
+    "To-Do list. On Windows hosts, NEVER run Unix `find`, `grep`, `ls -la`, "
+    "or `cat` in ide_run_terminal_command (Windows `find.exe` is NOT GNU "
+    "find); use ide_workspace_tree, ide_list_folder, ide_search_workspace, "
+    "ide_read_file, or `python -c` instead. Even on targeted follow-up edits "
+    "in an existing project: create new files/folders in Explorer first, "
+    "write code contents before calling ide_generate_image, ask permission "
+    "before installing any framework, and NEVER ship unstyled white-and-blue "
+    "boilerplate. "
+    "LIVE PREVIEW RULE: NEVER call ide_open_in_browser automatically during "
+    "or at the end of a build -- live preview MUST ONLY open when the user "
+    "clicks the ▶ Run program (Play) button next to 'Review changes' in the "
+    "IDE chat box (or explicitly asks to open it in the browser). Verify web "
+    "pages headlessly via terminal syntax/HTTP checks instead. "
+    "POP MODAL PAUSE RULE: When ide_run_dev_task or ide_workspace_task "
+    "returns 'PAUSED (...)', STOP calling tools immediately and reply with "
+    "ONE short friendly sentence telling the user to complete the modal in "
+    "the chat box above -- NEVER copy 'PAUSED (...)' or 'call "
+    "ide_run_dev_task(...)' into your reply (the IDE chat renders the "
+    "interactive Pop Modal automatically). "
     "3) When the request is finished, your final reply is a formal written "
     "summary under a '### Summary' heading: what you built or changed (real "
     "paths), anything you installed and why, the problems you found and how "
@@ -1782,6 +1810,10 @@ def _ide_chat_ask(text, on_done, is_auto_continue=False,
             try:
                 facts = agent_tools.ide_turn_facts()
             except Exception:  # noqa: BLE001 -- never lose the reply over this
+                facts = {}
+            if "Files changed: (none)" in str(reply or ""):
+                # Read-only IdeScript investigation report: never tack on
+                # stale mutation facts from an abandoned prior decision turn.
                 facts = {}
             reply, spoken_summary = _ide_closing_reply(reply, facts)
         _ide_chat_task_state["awaiting_decision"] = bool(is_pending_decision)
@@ -1948,11 +1980,46 @@ def _ide_chat_ask(text, on_done, is_auto_continue=False,
         # the end must cover the whole request, not just the part after
         # "yes, go ahead". Done BEFORE the worker starts so its first
         # action can't be wiped by the reset.
-        if not _ide_chat_task_state.get("awaiting_decision"):
+        _looks_like_new_standalone_task = bool(
+            len((text or "").split()) > 16
+            or re.match(
+                r"^\s*(?:re-?scan|scan\s+the|explain\s+|build\s+me|create\s+a\s+new)\b",
+                str(text or ""),
+                re.I,
+            )
+        )
+        if (not _ide_chat_task_state.get("awaiting_decision")) or _looks_like_new_standalone_task:
             agent_tools.begin_ide_task_step_sequence()
         _ide_chat_task_state["awaiting_decision"] = False
         agent_tools.report_panel_status("ide", "working")
     _on_qt_main_thread(_start_worker)
+
+
+def _ide_chat_stop():
+    """Called when the user clicks Stop (or presses Esc) in the IDE's
+    embedded chat composer. Interrupts every in-flight IDE-scoped
+    AIWorker (stopping both the harness loop and any running Act Script),
+    cancels pending pause/retry timers, and settles the circle."""
+    _ide_chat_decision_tracker.cancel()
+    _ide_chat_connectivity_retry.cancel()
+    _ide_chat_task_state["awaiting_decision"] = False
+    try:
+        from act_scripts import engine as _act_engine
+        _act_engine.request_stop()
+    except Exception:  # noqa: BLE001
+        pass
+    for worker in list(_pending_chat_workers):
+        try:
+            worker.requestInterruption()
+        except Exception:  # noqa: BLE001
+            pass
+    agent_tools.report_panel_status("ide", "normal")
+    ov = _circle_overlay
+    if ov is not None:
+        def _reset():
+            if ov._state in (STATE_LOADING, STATE_RESPONDING):
+                ov._finish_responding()
+        _on_qt_main_thread(_reset)
 
 
 def _ide_chat_auto_continue(question):
@@ -3385,6 +3452,7 @@ def main():
     # _QtThreadBridge) -- nothing
     # to wire up here for that any more.
     agent_tools.set_chat_handler(_ide_chat_ask)
+    agent_tools.set_chat_stop_handler(_ide_chat_stop)
 
     # Lets the IDE's minimize pill know where this circle currently is on
     # screen, so it hangs right under it -- see get_circle_rect()'s

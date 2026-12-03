@@ -178,4 +178,66 @@ Rectangle {
         IdeMenuItem { text: "Reveal in Explorer"; enabled: tabMenu.tabPath !== ""; run: () => ide.call("reveal_in_tree", [tabMenu.tabPath]) }
         IdeMenuItem { text: "Reveal in File Manager"; enabled: tabMenu.tabPath !== ""; run: () => ide.call("reveal_in_file_manager", [tabMenu.tabPath]) }
     }
+
+    // Drag & drop files/folders onto the editor/empty canvas to import
+    // into the workspace root and open immediately.
+    DropArea {
+        id: editorDrop
+        objectName: "editorDropArea"
+        anchors.fill: parent
+        z: 40
+        onEntered: (drag) => {
+            if (!drag.hasUrls) drag.accepted = false
+        }
+        onDropped: (drop) => {
+            if (!drop.hasUrls) return
+            const urls = []
+            for (let i = 0; i < drop.urls.length; ++i)
+                urls.push(drop.urls[i].toString())
+            ide.call("drop_paths", [urls, ""])
+            drop.acceptProposedAction()
+        }
+        Rectangle {
+            objectName: "dropOverlay"
+            anchors.fill: parent
+            anchors.margins: 8
+            radius: 12
+            visible: editorDrop.containsDrag
+            color: Qt.rgba(0.08, 0.11, 0.17, 0.72)
+            border.width: 1.5
+            border.color: ide.colors.accent
+            Rectangle {
+                anchors.centerIn: parent
+                width: Math.min(parent.width - 40, 320)
+                height: 112
+                radius: 14
+                color: ide.colors.panel
+                border.color: ide.colors.border
+                ColumnLayout {
+                    anchors.centerIn: parent
+                    spacing: 8
+                    Rectangle {
+                        Layout.alignment: Qt.AlignHCenter
+                        width: 38; height: 38; radius: 11
+                        color: ide.colors.input
+                        border.color: ide.colors.border
+                        Icon { anchors.centerIn: parent; width: 18; height: 18; name: "upload"; color: ide.colors.accent }
+                    }
+                    Text {
+                        Layout.alignment: Qt.AlignHCenter
+                        text: "Drop files or folders into workspace"
+                        color: ide.colors.fg
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                    }
+                    Text {
+                        Layout.alignment: Qt.AlignHCenter
+                        text: ide.state.noFolder ? "Creates or opens a workspace automatically" : ("Adds to " + ide.state.workspaceName)
+                        color: ide.colors.fg_faint
+                        font.pixelSize: 11
+                    }
+                }
+            }
+        }
+    }
 }

@@ -382,12 +382,13 @@ class TestSettingsWiringPins(unittest.TestCase):
         self.src = _src(self.SRC)
 
     def test_nav_and_pages(self):
-        self.assertIn('PAGES = ("profile", "permissions", "keys")', self.src)
+        self.assertIn('PAGES = ("profile", "permissions", "keys", "skills")', self.src)
         self.assertIn("def show_page(self, name):", self.src)
         self.assertIn("initial_page", self.src)
         main_qml = _src("settings_panel/qml/Main.qml")
         self.assertIn('"Keys & Connect"', main_qml)
         self.assertIn('"Profile"', main_qml)
+        self.assertIn('"Skills"', main_qml)
 
     def test_backend_removal_goes_through_the_encrypted_store(self):
         backend = _src("settings_panel/backend.py")

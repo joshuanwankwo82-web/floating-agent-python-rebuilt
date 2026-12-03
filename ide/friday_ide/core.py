@@ -1038,38 +1038,55 @@ def _pm(root):
 def _has(root, *names):
     return any(os.path.exists(os.path.join(root, n)) for n in names)
 
-def detect_project_tasks(root):
-    """Every build/run task we can infer from the workspace root."""
+_STATIC_SERVE_CMD = (
+    '"{py}" -u -c "import http.server,socketserver; '
+    "s=socketserver.ThreadingTCPServer(('127.0.0.1',0),"
+    "http.server.SimpleHTTPRequestHandler); "
+    "print(f'Serving HTTP at http://127.0.0.1:{s.server_address[1]}/',"
+    'flush=True); s.serve_forever()"'
+)
+
+_RUN_SUBDIRS = ("frontend", "web", "client", "app", "backend", "server",
+                "public", "dist", "src")
+
+
+def detect_project_tasks(root, _sub=False):
+    """Every build/run task we can infer from the workspace root (or a
+    runnable child directory when the root itself only holds docs/config)."""
     T = []
-    def add(label, cmd, kind="run"):
-        T.append({"label": label, "cmd": cmd, "cwd": root, "kind": kind})
+
+    def add(label, cmd, kind="run", cwd=None):
+        T.append({"label": label, "cmd": cmd, "cwd": cwd or root, "kind": kind})
 
     # ---------------- Node / web ----------------
     pj = os.path.join(root, "package.json")
     if os.path.exists(pj):
         pm = _pm(root)
+        pm_available = shutil.which(pm) is not None
         runner = f"{pm} run" if pm != "bun" else "bun run"
         try:
-            data = json.load(open(pj, encoding="utf-8"))
+            with open(pj, encoding="utf-8") as _fh:
+                data = json.load(_fh)
         except Exception:
             data = {}
         scripts = data.get("scripts", {}) or {}
-        order = ["dev", "start", "serve", "build", "preview", "test", "lint"]
-        seen = []
-        for name in order:
-            if name in scripts:
-                seen.append(name)
-        for name in scripts:
-            if name not in seen:
-                seen.append(name)
-        for name in seen:
-            kind = ("build" if name in ("build", "compile", "dist")
-                    else "test" if name in ("test", "lint") else "run")
-            add(f"{pm}: {name}", f"{runner} {name}", kind)
-        if not scripts:
-            add(f"{pm}: install", f"{pm} install", "build")
-        if not _has(root, "node_modules"):
-            add(f"{pm}: install deps", f"{pm} install", "build")
+        if pm_available:
+            order = ["dev", "start", "serve", "build", "preview", "test", "lint"]
+            seen = []
+            for name in order:
+                if name in scripts:
+                    seen.append(name)
+            for name in scripts:
+                if name not in seen:
+                    seen.append(name)
+            for name in seen:
+                kind = ("build" if name in ("build", "compile", "dist")
+                        else "test" if name in ("test", "lint") else "run")
+                add(f"{pm}: {name}", f"{runner} {name}", kind)
+            if not scripts:
+                add(f"{pm}: install", f"{pm} install", "build")
+            if not _has(root, "node_modules"):
+                add(f"{pm}: install deps", f"{pm} install", "build")
 
     # ---------------- Python ----------------
     if _has(root, "manage.py"):
@@ -1142,9 +1159,24 @@ def detect_project_tasks(root):
             f"docker build -t {os.path.basename(root).lower()} .", "build")
 
     # ---------------- static site ----------------
-    if _has(root, "index.html") and not os.path.exists(pj):
-        add("Serve static site (:5500)",
-            '"{py}" -m http.server 5500', "serve")
+    has_runnable = any(t["kind"] in ("run", "serve") for t in T)
+    if _has(root, "index.html") and not has_runnable:
+        add("Serve static site", _STATIC_SERVE_CMD, "serve", cwd=root)
+        has_runnable = True
+
+    # ---------------- runnable subdirectory fallback ----------------
+    if not _sub and not has_runnable and os.path.isdir(root):
+        for sub_name in _RUN_SUBDIRS:
+            sub_dir = os.path.join(root, sub_name)
+            if not os.path.isdir(sub_dir):
+                continue
+            for st in detect_project_tasks(sub_dir, _sub=True):
+                if st["kind"] in ("run", "serve"):
+                    add(f"{st['label']} ({sub_name}/)", st["cmd"],
+                        st["kind"], cwd=st["cwd"])
+                    has_runnable = True
+            if has_runnable:
+                break
     return T
 
 def detect_file_task(path, py=None):

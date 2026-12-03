@@ -16,6 +16,7 @@ import QtWebEngine
 // Layout mirrors MediaView.qml: full-bleed viewer + 36px footer bar.
 Rectangle {
     id: v3d
+    objectName: "viewer3dPane"
     color: ide.colors.editor
 
     readonly property string modelUrl: ide.state.modelUrl
@@ -25,6 +26,7 @@ Rectangle {
     property string formatLabel: ""
     property int parts: 0
     property string readyFor: ""        // modelUrl whose ready was reported
+    property string lightingJson: "{}"
 
     onModelUrlChanged: {
         v3d.loadState = modelUrl ? "loading" : "idle"
@@ -32,10 +34,12 @@ Rectangle {
         v3d.parts = 0
         v3d.formatLabel = ""
         v3d.readyFor = ""
+        v3d.lightingJson = "{}"
     }
 
     WebEngineView {
         id: view
+        objectName: "viewer3dWeb"
         anchors.fill: parent
         anchors.bottomMargin: 36
         visible: v3d.loadState !== "error"
@@ -63,6 +67,7 @@ Rectangle {
                 if (s.name !== "" && s.name !== v3d.modelFile) return
                 v3d.formatLabel = s.format || ""
                 v3d.parts = s.parts || 0
+                if (s.lighting) v3d.lightingJson = JSON.stringify(s.lighting)
                 if (s.status === "ready" && v3d.readyFor !== v3d.modelUrl) {
                     v3d.readyFor = v3d.modelUrl
                     v3d.loadState = "ready"

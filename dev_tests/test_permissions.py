@@ -213,7 +213,7 @@ class PageTests(_Fresh):
 
     def test_page_sits_between_profile_and_keys(self):
         import settings_panel
-        self.assertEqual(settings_panel.PAGES, ("profile", "permissions", "keys"))
+        self.assertEqual(settings_panel.PAGES, ("profile", "permissions", "keys", "skills"))
 
     def test_page_lists_every_permission_and_follows_changes(self):
         import settings_panel

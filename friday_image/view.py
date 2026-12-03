@@ -364,7 +364,7 @@ class QuietImageView(ctk.CTkFrame):
         self.prompt_box.delete("1.0", "end")
         brief = self.project.brief or DEFAULT_BRIEF
         self.prompt_box.insert("1.0", brief)
-        self.char_count.configure(text=f"{len(brief)} characters")
+        self.char_count.configure(text=f"{len(brief)}" if brief else "")
         self.reference_image = None
         self._set_reference(None)
         latest = self.project.latest_job
@@ -473,13 +473,10 @@ class QuietImageView(ctk.CTkFrame):
         top = ctk.CTkFrame(self.rail, fg_color="transparent")
         top.grid(row=0, column=0, sticky="ew", padx=15, pady=(16, 8))
         top.grid_columnconfigure(0, weight=1)
-        PanelLabel(top, text="Projects", font=self.font(19, "bold"),
+        PanelLabel(top, text="Projects", font=self.font(18, "bold"),
                    text_color=C["text"]).grid(row=0, column=0, sticky="w")
-        PanelLabel(top, text="Drafts, seeds and finished images",
-                   font=self.font(10.5), text_color=C["muted"], anchor="w").grid(
-            row=1, column=0, sticky="w", pady=(1, 0))
         accent_button(top, "New", self.new_project, "plus", width=76).grid(
-            row=0, column=1, rowspan=2, sticky="e")
+            row=0, column=1, sticky="e")
         ctk.CTkFrame(self.rail, height=1, corner_radius=0,
                      fg_color=C["border_soft"]).grid(row=2, column=0, sticky="ew", padx=16)
         self.project_list = ImageScrollFrame(
@@ -494,11 +491,6 @@ class QuietImageView(ctk.CTkFrame):
                                        font=self.font(10.5), text_color=C["secondary"],
                                        anchor="w", justify="left", wraplength=225)
         self.storage_line.grid(row=0, column=0, sticky="w")
-        self.storage_hint = PanelLabel(
-            lower, text="History contains project settings and output paths; no source images are copied.",
-            font=self.font(9.5), text_color=C["dim"], anchor="w", justify="left",
-            wraplength=225)
-        self.storage_hint.grid(row=1, column=0, sticky="w", pady=(3, 0))
 
     def _build_workbench(self):
         self.center = ImageScrollFrame(
@@ -507,8 +499,7 @@ class QuietImageView(ctk.CTkFrame):
         self.center.grid(row=2, column=1, sticky="nsew", padx=18, pady=12)
         self.center.grid_columnconfigure(0, weight=1)
 
-        brief = section(self.center, "Creative brief",
-                        "Your brief is sent to the chosen cloud provider to create the image.")
+        brief = section(self.center, "Prompt")
         brief.grid(row=0, column=0, sticky="ew", pady=(0, 12))
         brief.grid_columnconfigure(0, weight=1)
         self.prompt_box = PanelTextbox(
@@ -522,19 +513,18 @@ class QuietImageView(ctk.CTkFrame):
         prompt_actions.grid(row=2, column=0, columnspan=3, sticky="ew",
                             padx=18, pady=(0, 16))
         prompt_actions.grid_columnconfigure(0, weight=1)
-        self.char_count = PanelLabel(prompt_actions, text="0 characters",
+        self.char_count = PanelLabel(prompt_actions, text="",
                                      font=self.font(10), text_color=C["muted"])
         self.char_count.grid(row=0, column=0, sticky="w")
         suggestion = PanelButton(
-            prompt_actions, text="Softer palette", width=126, height=28, corner_radius=8,
+            prompt_actions, text="+ Soft palette", width=116, height=28, corner_radius=8,
             font=self.font(10), fg_color=C["surface"], hover_color=C["hover"],
             text_color=C["secondary"],
             command=lambda: self.apply_suggestion("Soft palette, quiet forms, breathing room"))
         suggestion.grid(row=0, column=1, sticky="e", padx=(5, 0))
-        Tooltip(suggestion, "Add a quiet art note without sending anything.")
+        Tooltip(suggestion, "Append soft palette art direction")
 
-        source = section(self.center, "Reference image",
-                         "Reserved for a future image-to-image provider; cloud text-to-image engines ignore it.")
+        source = section(self.center, "Reference")
         source.grid(row=1, column=0, sticky="ew", pady=(0, 12))
         source.grid_columnconfigure(0, weight=1)
         row = ctk.CTkFrame(source, fg_color="transparent")
@@ -556,8 +546,7 @@ class QuietImageView(ctk.CTkFrame):
         self.clear_image_button.grid(row=0, column=2, padx=(8, 0))
         self.clear_image_button.grid_remove()
 
-        art = section(self.center, "Art direction",
-                      "Cloud engines honor prompt, aspect, quality, seed and format; the other presets stay inert.")
+        art = section(self.center, "Art direction")
         art.grid(row=2, column=0, sticky="ew", pady=(0, 12))
         art.grid_columnconfigure(0, weight=1)
         choices = ctk.CTkFrame(art, fg_color="transparent")
@@ -605,8 +594,7 @@ class QuietImageView(ctk.CTkFrame):
         icon_button(seed_controls, "refresh", self.new_seed, "New random art seed",
                     width=34, size=15).grid(row=0, column=1, padx=(6, 0))
 
-        engine = section(self.center, "Engine",
-                         "Pick one provider, or compare two on the same brief.")
+        engine = section(self.center, "Engine")
         engine.grid(row=3, column=0, sticky="ew", pady=(0, 8))
         engine.grid_columnconfigure(0, weight=1)
         toggles = ctk.CTkFrame(engine, fg_color="transparent")
@@ -680,30 +668,17 @@ class QuietImageView(ctk.CTkFrame):
         self.bay.grid(row=2, column=2, sticky="nsew", padx=(0, 12), pady=12)
         self.bay.grid_propagate(False)
         self.bay.grid_columnconfigure(0, weight=1)
-        self.bay.grid_rowconfigure(3, weight=1)
-        PanelLabel(self.bay, text="Image queue", font=self.font(19, "bold"),
+        self.bay.grid_rowconfigure(2, weight=1)
+        PanelLabel(self.bay, text="Outputs", font=self.font(18, "bold"),
                    text_color=C["text"]).grid(row=0, column=0, sticky="w",
-                   padx=18, pady=(16, 0))
-        PanelLabel(self.bay, text="Real files only · no hidden uploads",
-                   font=self.font(10.5), text_color=C["muted"], anchor="w").grid(
-            row=1, column=0, sticky="w", padx=18, pady=(0, 11))
+                   padx=18, pady=(16, 10))
         ctk.CTkFrame(self.bay, height=1, corner_radius=0,
-                     fg_color=C["border_soft"]).grid(row=2, column=0, sticky="ew", padx=17)
+                     fg_color=C["border_soft"]).grid(row=1, column=0, sticky="ew", padx=17)
         self.queue_list = ImageScrollFrame(
             self.bay, label_font=self.font(11), fg_color="transparent", corner_radius=0,
             scrollbar_button_color=C["surface"], scrollbar_button_hover_color=C["hover"])
-        self.queue_list.grid(row=3, column=0, sticky="nsew", padx=10, pady=6)
+        self.queue_list.grid(row=2, column=0, sticky="nsew", padx=10, pady=6)
         self.queue_list.grid_columnconfigure(0, weight=1)
-        note = ctk.CTkFrame(self.bay, fg_color=C["surface"], corner_radius=11)
-        note.grid(row=4, column=0, sticky="ew", padx=15, pady=(5, 15))
-        note.grid_columnconfigure(0, weight=1)
-        PanelLabel(note, text="", image=self.icon_bank("info", C["warning"], 17),
-                   font=self.font(10)).grid(row=0, column=0, padx=12,
-                   pady=12, sticky="ne")
-        self.engine_note = PanelLabel(note, text=self._engine_note_text(),
-                                      font=self.font(10.2), text_color=C["secondary"],
-                                      justify="left", wraplength=220, anchor="w")
-        self.engine_note.grid(row=0, column=1, padx=(0, 12), pady=10)
 
     def _build_statusbar(self):
         bar = ctk.CTkFrame(self.shell, fg_color="transparent", height=34)
@@ -712,8 +687,6 @@ class QuietImageView(ctk.CTkFrame):
         self.status = PanelLabel(bar, text="Ready", font=self.mono(10.5),
                                  text_color=C["muted"], anchor="w")
         self.status.grid(row=0, column=0, sticky="w")
-        PanelLabel(bar, text="QUIET IMAGE · LOCAL UI", font=self.font(9, "bold"),
-                   text_color=C["dim"], anchor="e").grid(row=0, column=1, sticky="e")
 
     # ------------------------------------------------------------------
     # Choice/state change handlers
@@ -729,7 +702,7 @@ class QuietImageView(ctk.CTkFrame):
 
     def _on_brief_changed(self, _event=None):
         brief = self.prompt_box.get("1.0", "end-1c")
-        self.char_count.configure(text=f"{len(brief)} characters")
+        self.char_count.configure(text=f"{len(brief)}" if brief else "")
         self.project.touch(brief)
         self.last_preview_signature = None
         self._refresh_projects()

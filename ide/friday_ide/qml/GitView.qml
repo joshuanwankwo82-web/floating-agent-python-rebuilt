@@ -21,8 +21,6 @@ Item {
                 visible: !st.gitRepo
                 Layout.fillWidth: true
                 spacing: 8
-                Text { text: "A fresh start."; color: ide.colors.fg; font.pixelSize: 15; font.bold: true }
-                Text { Layout.fillWidth: true; text: "Initialize Git here to track your work."; color: ide.colors.fg_dim; font.pixelSize: 12; wrapMode: Text.WordWrap }
                 FlatButton { Layout.fillWidth: true; primary: true; text: "Initialize Repository"; onClicked: ide.call("git_init_repository", []) }
             }
             // ---- changes ----
@@ -32,7 +30,7 @@ Item {
                 Text { Layout.fillWidth: true; text: "CHANGES (" + st.gitChanges + ")"; color: ide.colors.fg_dim; font.pixelSize: 10; font.bold: true }
                 IconButton { icon: "refresh"; tip: "Refresh"; width: 22; height: 22; iconSize: 13; onClicked: ide.call("refresh_git_view", []) }
             }
-            Text { visible: st.gitRepo && st.gitChanges === 0; text: "Your workspace is clean."; color: ide.colors.fg_dim; font.pixelSize: 12 }
+            Text { visible: st.gitRepo && st.gitChanges === 0; text: "Clean working tree"; color: ide.colors.fg_faint; font.pixelSize: 11 }
             Repeater {
                 model: st.gitRepo ? changesModel : null
                 delegate: Rectangle {

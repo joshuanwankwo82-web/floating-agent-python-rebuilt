@@ -100,58 +100,56 @@ Item {
                         spacing: 16
 
                         Rectangle {                         // shield badge
-                            Layout.preferredWidth: 52
-                            Layout.preferredHeight: 52
-                            Layout.alignment: Qt.AlignTop
-                            radius: 14
+                            Layout.preferredWidth: 42
+                            Layout.preferredHeight: 42
+                            Layout.alignment: Qt.AlignVCenter
+                            radius: 12
                             color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.14)
                             border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.35)
-                            PermIcon { anchors.centerIn: parent; width: 28; height: 28; name: "shield"; color: theme.accent; lineWidth: 1.5 }
+                            PermIcon { anchors.centerIn: parent; width: 22; height: 22; name: "shield"; color: theme.accent; lineWidth: 1.5 }
                         }
 
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 4
-                            Text {
-                                text: "Permissions"
-                                color: theme.fg_bright
-                                font.pixelSize: 20
-                                font.bold: true
-                            }
-                            Text {
-                                Layout.fillWidth: true
-                                text: "You decide what Friday may do. Changes take effect right away \u2014 a switched-off ability is never offered to the AI. Under each switch you can see what he actually used."
-                                color: theme.fg_dim
-                                font.pixelSize: 12
-                                wrapMode: Text.WordWrap
-                                lineHeight: 1.15
-                            }
-                            Rectangle {                     // this page is the user's alone
-                                objectName: "permissionsOwnerNote"
-                                Layout.topMargin: 4
-                                implicitWidth: ownerRow.implicitWidth + 18
-                                implicitHeight: 24
-                                radius: 12
-                                color: theme.input
-                                border.color: theme.border
-                                Row {
-                                    id: ownerRow
-                                    anchors.centerIn: parent
-                                    spacing: 6
-                                    PermIcon { anchors.verticalCenter: parent.verticalCenter; width: 13; height: 13; name: "lock"; color: theme.fg_dim; lineWidth: 1.8 }
-                                    Text {
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        text: "Only you can change this page \u2014 Friday can't open or edit his own permissions."
-                                        color: theme.fg_dim
-                                        font.pixelSize: 11
+                            RowLayout {
+                                spacing: 10
+                                Text {
+                                    text: "Permissions"
+                                    color: theme.fg_bright
+                                    font.pixelSize: 18
+                                    font.bold: true
+                                }
+                                Rectangle {
+                                    objectName: "permissionsOwnerNote"
+                                    implicitWidth: ownerRow.implicitWidth + 14
+                                    implicitHeight: 22
+                                    radius: 11
+                                    color: theme.input
+                                    border.color: theme.border
+                                    Row {
+                                        id: ownerRow
+                                        anchors.centerIn: parent
+                                        spacing: 5
+                                        PermIcon { anchors.verticalCenter: parent.verticalCenter; width: 12; height: 12; name: "lock"; color: theme.fg_dim; lineWidth: 1.8 }
+                                        Text {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: "User-locked"
+                                            color: theme.fg_dim
+                                            font.pixelSize: 10
+                                        }
                                     }
+                                    HoverHandler { id: ownerHover }
+                                    ToolTip.visible: ownerHover.hovered
+                                    ToolTip.delay: 350
+                                    ToolTip.text: "Only you can toggle permissions; Friday cannot edit this page."
                                 }
                             }
                         }
 
                         // allowed counter
                         ColumnLayout {
-                            Layout.alignment: Qt.AlignTop
+                            Layout.alignment: Qt.AlignVCenter
                             spacing: 0
                             Text {
                                 objectName: "permissionsCount"
@@ -161,14 +159,14 @@ Item {
                                 text: shown + "<font color='" + theme.fg_faint + "'> / " + page.total + "</font>"
                                 textFormat: Text.StyledText
                                 color: theme.fg_bright
-                                font.pixelSize: 24
+                                font.pixelSize: 22
                                 font.bold: true
                             }
                             Text {
                                 Layout.alignment: Qt.AlignRight
-                                text: "allowed"
+                                text: "active"
                                 color: theme.fg_faint
-                                font.pixelSize: 11
+                                font.pixelSize: 10
                             }
                         }
                     }
@@ -256,9 +254,9 @@ Item {
 
                         FButton {
                             objectName: "permissionsClearUsage"
-                            text: "Clear activity"
+                            visible: Object.keys(page.usage).length > 0
+                            text: "Clear log"
                             compact: true
-                            enabled: Object.keys(page.usage).length > 0
                             onClicked: backend.clearPermissionUsage()
                         }
                         FButton {
@@ -270,12 +268,12 @@ Item {
                         }
                         FButton {
                             objectName: "permissionsAllOff"
-                            text: "Turn all off"
+                            text: "All off"
                             compact: true
                             variant: "danger"
                             enabled: page.allowed > 0
                             onClicked: page.confirm.ask("Turn off every permission?",
-                                "Friday will only be able to chat \u2014 no voice, web, files, apps or coding until you switch things back on here.",
+                                "Friday will only be able to chat until you re-enable permissions here.",
                                 () => backend.setAllPermissions(false))
                         }
                     }
@@ -326,7 +324,7 @@ Item {
                                 Layout.fillWidth: true
                             }
                             Text {
-                                text: groupCard.groupOn + " of " + groupCard.modelData.permissions.length + " on"
+                                text: groupCard.groupOn + " / " + groupCard.modelData.permissions.length
                                 color: theme.fg_faint
                                 font.pixelSize: 11
                             }
@@ -353,26 +351,10 @@ Item {
                 Layout.topMargin: 30
                 visible: page.shownTotal === 0
                 horizontalAlignment: Text.AlignHCenter
-                text: page.query.length ? "No permission matches \u201c" + page.query + "\u201d."
-                    : page.filter === "off" ? "Everything is allowed." : "Everything is switched off."
+                text: page.query.length ? "No matches"
+                    : page.filter === "off" ? "All permissions allowed" : "No permissions in this filter"
                 color: theme.fg_faint
                 font.pixelSize: 12
-            }
-
-            // footer
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.topMargin: 2
-                Layout.leftMargin: 6
-                spacing: 6
-                PermIcon { Layout.preferredWidth: 13; Layout.preferredHeight: 13; name: "lock"; color: theme.fg_faint; lineWidth: 1.8 }
-                Text {
-                    Layout.fillWidth: true
-                    text: "Saved on this device only. Friday checks these before every action \u2014 including ones he was already asked to do."
-                    color: theme.fg_faint
-                    font.pixelSize: 11
-                    wrapMode: Text.WordWrap
-                }
             }
         }
     }
@@ -457,10 +439,11 @@ Item {
                 }
                 Text {                                // what Friday actually used
                     objectName: "permUsage_" + (row.perm.id || "")
-                    Layout.fillWidth: true
                     readonly property var u: page.usage[row.perm.id]
+                    visible: !!(u && u.count)
+                    Layout.fillWidth: true
                     text: page.usageText(row.perm.id)
-                    color: (u && u.count) ? theme.fg : theme.fg_faint
+                    color: theme.accent
                     font.pixelSize: 10
                     elide: Text.ElideRight
                 }
